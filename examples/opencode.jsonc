@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-agent-teams",
+      "options": {
+        "enabled": true,
+        "maxMembers": 8,
+        "maxTasks": 256,
+        "maxMessageBytes": 65536,
+        "defaultAgent": "general",
+        "defaultDelivery": "queue",
+        "waitTimeoutMs": 30000
+      }
+    }
+  ]
+}

@@ -1,0 +1,199 @@
+/**
+ * Domain types for the OpenCode Agent Teams plugin.
+ *
+ * Everything stored in `ctx.storage` must be plain JSON. Keep these types
+ * serializable: no functions, classes, or undefined-only required fields.
+ */
+
+export type Delivery = "steer" | "queue";
+
+export type AgentMode = "subagent" | "primary" | "all";
+
+export interface ModelRef {
+  id: string;
+  providerID: string;
+  variant?: string;
+}
+
+export interface TeamConfig {
+  /** Opt-in switch. The plugin can be installed while disabled. */
+  enabled: boolean;
+  /** Maximum teammates per team, including starting/stopping members. */
+  maxMembers: number;
+  /** Maximum non-deleted tasks per team. */
+  maxTasks: number;
+  /** Maximum UTF-8 bytes in one peer message. */
+  maxMessageBytes: number;
+  /** Agent used when `team_spawn` omits `agent`. */
+  defaultAgent: string;
+  /** Default delivery when `team_send` omits `delivery`. */
+  defaultDelivery: Delivery;
+  /** Default `team_wait` timeout. */
+  waitTimeoutMs: number;
+}
+
+export type MemberStatus =
+  | "starting"
+  | "running"
+  | "inactive"
+  | "failed"
+  | "removed";
+
+export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
+
+export interface TeamMember {
+  name: string;
+  sessionID: string;
+  agent: string;
+  model?: ModelRef;
+  description: string;
+  status: MemberStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TaskOwner {
+  sessionID: string;
+  name: string;
+}
+
+export interface TeamTask {
+  id: string;
+  revision: number;
+  subject: string;
+  description: string;
+  status: TaskStatus;
+  owner?: TaskOwner;
+  blockedBy: string[];
+  writeScopes: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type MessageStatus = "queued" | "delivered" | "failed";
+
+export interface TeamMessage {
+  id: string;
+  from: TaskOwner;
+  to: TaskOwner;
+  text: string;
+  status: MessageStatus;
+  createdAt: number;
+  deliveredAt?: number;
+}
+
+export interface TeamRecord {
+  /** Bump only when a migration is available. */
+  schemaVersion: 1;
+  /** The lead session ID, which is also the team ID. */
+  id: string;
+  leadSessionID: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  members: TeamMember[];
+  tasks: TeamTask[];
+  messages: TeamMessage[];
+  nextTaskNumber: number;
+  nextMessageNumber: number;
+}
+
+export interface Actor {
+  sessionID: string;
+  name: string;
+  isLead: boolean;
+}
+
+export interface SpawnInput {
+  name?: string;
+  agent?: string;
+  task: string;
+  description?: string;
+  model?: ModelRef;
+}
+
+export interface SendInput {
+  to: string;
+  message: string;
+  delivery?: Delivery;
+}
+
+export interface CreateTaskInput {
+  subject: string;
+  description?: string;
+  blockedBy?: string[];
+  writeScopes?: string[];
+}
+
+export type TaskUpdateAction =
+  | "claim"
+  | "complete"
+  | "release"
+  | "reopen"
+  | "edit"
+  | "reassign"
+  | "delete";
+
+export interface UpdateTaskInput {
+  id: string;
+  revision: number;
+  action: TaskUpdateAction;
+  subject?: string;
+  description?: string;
+  blockedBy?: string[];
+  writeScopes?: string[];
+  owner?: string;
+}
+
+export interface TeamSummary {
+  teamID: string;
+  title: string;
+  lead: { sessionID: string; name: "lead" };
+  members: Array<{
+    name: string;
+    sessionID: string;
+    agent: string;
+    status: MemberStatus;
+    description: string;
+  }>;
+  capacity: {
+    running: number;
+    limit: number;
+  };
+  tasks: {
+    total: number;
+    pending: number;
+    in_progress: number;
+    completed: number;
+  };
+  messages: {
+    queued: number;
+    delivered: number;
+  };
+  warnings: Array<{
+    taskA: string;
+    taskB: string;
+    scopes: string[];
+  }>;
+}
+
+export interface WaitResult {
+  timedOut: boolean;
+  team: TeamSummary;
+}
+
+export class TeamError extends Error {
+  readonly code: string;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: string, message: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = "TeamError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export function nowMs(): number {
+  return Date.now();
+}

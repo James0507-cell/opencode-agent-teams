@@ -1,0 +1,19 @@
+# Documentation index
+
+| Document | Purpose |
+|---|---|
+| [01-research.md](01-research.md) | Research questions, sources, API validation, and design conclusions. |
+| [02-product-requirements.md](02-product-requirements.md) | Problem, goals, user stories, requirements, scope, success metrics. |
+| [03-architecture.md](03-architecture.md) | Components, data model, flows, concurrency, permissions, failure handling. |
+| [04-implementation-plan.md](04-implementation-plan.md) | Phased plan, work breakdown, acceptance criteria, release checklist. |
+| [05-tool-contracts.md](05-tool-contracts.md) | Model-facing tool inputs, outputs, errors, and permission actions. |
+| [06-testing-and-validation.md](06-testing-and-validation.md) | Test strategy, current test results, live integration evidence, gaps. |
+| [07-roadmap-and-risks.md](07-roadmap-and-risks.md) | Roadmap, risks, mitigations, open questions. |
+| [adr/](adr/) | Architecture decision records. |
+
+## Start here
+
+1. Read the root [README](../README.md) for the feature set and install steps.
+2. Read [02-product-requirements.md](02-product-requirements.md) for what the plugin promises.
+3. Read [03-architecture.md](03-architecture.md) before changing the core.
+4. Run `bun run check` before opening a change.

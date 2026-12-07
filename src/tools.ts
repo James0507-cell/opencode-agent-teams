@@ -1,0 +1,427 @@
+import type { TeamService } from "./service";
+import { TeamError, type TeamConfig } from "./types";
+
+export interface ToolContextLike {
+  sessionID: string;
+  agent: string;
+  messageID: string;
+  id: string;
+  signal: AbortSignal;
+}
+
+export interface ToolEditorLike {
+  add(tool: ToolDefinition): void;
+}
+
+export interface PermissionLike {
+  assert(input: {
+    sessionID: string;
+    agent?: string;
+    action: string;
+    resources: string[];
+    save?: string[];
+    source?: { type: "tool"; messageID: string; id: string };
+    metadata?: Record<string, unknown>;
+  }): Promise<void>;
+}
+
+interface ToolResult {
+  content: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  input: Record<string, unknown>;
+  execute: (input: any, context: ToolContextLike) => Promise<ToolResult>;
+}
+
+const MODEL_SCHEMA = {
+  type: "object",
+  properties: {
+    providerID: { type: "string" },
+    id: { type: "string" },
+    variant: { type: "string" },
+  },
+  required: ["providerID", "id"],
+  additionalProperties: false,
+};
+
+const SPAWN_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    name: {
+      type: "string",
+      description:
+        "Unique teammate name: 1-32 lower-case letters, digits, or hyphens, starting with a letter, not 'lead'.",
+    },
+    agent: {
+      type: "string",
+      description: "OpenCode agent ID with mode subagent or all. Defaults to the configured agent.",
+    },
+    task: {
+      type: "string",
+      description: "Complete assignment, including context, output, and completion criteria.",
+    },
+    description: {
+      type: "string",
+      description: "Short display description for the roster and task board.",
+    },
+    model: {
+      ...MODEL_SCHEMA,
+      description: "Optional model override for this teammate.",
+    },
+  },
+  required: ["task"],
+  additionalProperties: false,
+};
+
+const SEND_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    to: {
+      type: "string",
+      description: "Teammate name, or 'lead' when a teammate messages the team lead.",
+    },
+    message: {
+      type: "string",
+      description: "Self-contained message. The receiver does not automatically see your context.",
+    },
+    delivery: {
+      type: "string",
+      enum: ["steer", "queue"],
+      description:
+        "steer delivers before the receiver's next model call; queue waits until it finishes current work.",
+    },
+  },
+  required: ["to", "message"],
+  additionalProperties: false,
+};
+
+const WAIT_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    timeout_ms: {
+      type: "integer",
+      minimum: 1000,
+      maximum: 300000,
+      description: "How long to wait for the next team activity. Defaults to the configured timeout.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const INTERRUPT_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    to: {
+      type: "string",
+      description: "Teammate name to interrupt. Lead-only.",
+    },
+  },
+  required: ["to"],
+  additionalProperties: false,
+};
+
+const TASK_CREATE_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    subject: { type: "string", description: "Short task title." },
+    description: {
+      type: "string",
+      description: "Details, expected result, and completion criteria.",
+    },
+    blocked_by: {
+      type: "array",
+      items: { type: "string" },
+      description: "Task IDs that must be completed before this task can be claimed.",
+    },
+    write_scopes: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Workspace-relative path prefixes this task expects to modify. Advisory only.",
+    },
+  },
+  required: ["subject"],
+  additionalProperties: false,
+};
+
+const TASK_LIST_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    status: {
+      type: "string",
+      enum: ["pending", "in_progress", "completed"],
+      description: "Filter by task status.",
+    },
+    owner: {
+      type: "string",
+      description: "Filter by owner name, or 'lead'.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const TASK_GET_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    id: { type: "string", description: "Task ID such as task-1." },
+  },
+  required: ["id"],
+  additionalProperties: false,
+};
+
+const TASK_UPDATE_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    id: { type: "string", description: "Task ID such as task-1." },
+    revision: {
+      type: "integer",
+      minimum: 1,
+      description: "The revision you read. Stale revisions are rejected.",
+    },
+    action: {
+      type: "string",
+      enum: [
+        "claim",
+        "complete",
+        "release",
+        "reopen",
+        "edit",
+        "reassign",
+        "delete",
+      ],
+      description: "The transition to apply.",
+    },
+    subject: { type: "string" },
+    description: { type: "string" },
+    blocked_by: { type: "array", items: { type: "string" } },
+    write_scopes: { type: "array", items: { type: "string" } },
+    owner: {
+      type: "string",
+      description: "Target owner for reassign: a teammate name or 'lead'.",
+    },
+  },
+  required: ["id", "revision", "action"],
+  additionalProperties: false,
+};
+
+function ok(value: unknown): ToolResult {
+  return {
+    content: JSON.stringify(value),
+    metadata: { ok: true },
+  };
+}
+
+function fail(error: TeamError): ToolResult {
+  return {
+    content: JSON.stringify({
+      ok: false,
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { details: error.details } : {}),
+      },
+    }),
+    metadata: { ok: false, code: error.code },
+  };
+}
+
+async function guarded(work: () => Promise<unknown>): Promise<ToolResult> {
+  try {
+    return ok(await work());
+  } catch (error) {
+    if (error instanceof TeamError) return fail(error);
+    throw error;
+  }
+}
+
+async function assertPermission(
+  permission: PermissionLike,
+  context: ToolContextLike,
+  action: string,
+  resources: string[],
+): Promise<void> {
+  await permission.assert({
+    sessionID: context.sessionID,
+    agent: context.agent,
+    action,
+    resources,
+    save: resources,
+    source: { type: "tool", messageID: context.messageID, id: context.id },
+  } as any);
+}
+
+export function registerTeamTools(
+  editor: ToolEditorLike,
+  service: TeamService,
+  config: TeamConfig,
+  permission: PermissionLike,
+): void {
+  editor.add({
+    name: "team_spawn",
+    description:
+      "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation.",
+    input: SPAWN_INPUT,
+    execute: async (input, context) => {
+      await assertPermission(permission, context, "subagent", [
+        input.agent ?? config.defaultAgent,
+      ]);
+      return guarded(async () => {
+        const result = await service.spawn(context.sessionID, {
+          name: input.name,
+          agent: input.agent,
+          task: input.task,
+          description: input.description,
+          model: input.model,
+        });
+        return {
+          ok: true,
+          member: result.member,
+          team: result.summary,
+        };
+      });
+    },
+  });
+
+  editor.add({
+    name: "team_list",
+    description:
+      "Show the team roster, member status, task counts, queued/delivered messages, and write-scope warnings. Safe to call from the lead or any teammate.",
+    input: { type: "object", properties: {}, additionalProperties: false },
+    execute: async (_input, context) =>
+      guarded(async () => ({ ok: true, team: await service.list(context.sessionID) })),
+  });
+
+  editor.add({
+    name: "team_send",
+    description:
+      "Send a durable message to the lead or another teammate. A running target receives steer/queue input; an idle target is resumed. Returns after inbox acceptance, not a reply.",
+    input: SEND_INPUT,
+    execute: async (input, context) => {
+      await assertPermission(permission, context, "team", [`send:${input.to}`]);
+      return guarded(async () => {
+        const result = await service.send(context.sessionID, {
+          to: input.to,
+          message: input.message,
+          delivery: input.delivery,
+        });
+        return {
+          ok: true,
+          messageID: result.messageID,
+          to: result.to,
+          team: result.summary,
+        };
+      });
+    },
+  });
+
+  editor.add({
+    name: "team_wait",
+    description:
+      "Wait for the next team event (member status change or message) or a timeout. Event-driven; do not poll. Returns a fresh team summary.",
+    input: WAIT_INPUT,
+    execute: async (input, context) =>
+      guarded(async () => {
+        const result = await service.wait(
+          context.sessionID,
+          typeof input.timeout_ms === "number" ? input.timeout_ms : undefined,
+          context.signal,
+        );
+        return {
+          ok: true,
+          timedOut: result.timedOut,
+          team: result.team,
+        };
+      }),
+  });
+
+  editor.add({
+    name: "team_interrupt",
+    description:
+      "Interrupt a teammate's current turn. Lead-only. Queued messages stay parked; the teammate remains available for follow-ups.",
+    input: INTERRUPT_INPUT,
+    execute: async (input, context) => {
+      await assertPermission(permission, context, "team", [
+        `interrupt:${input.to}`,
+      ]);
+      return guarded(async () => {
+        const result = await service.interrupt(context.sessionID, input.to);
+        return { ok: true, member: result.member, team: result.summary };
+      });
+    },
+  });
+
+  editor.add({
+    name: "team_task_create",
+    description:
+      "Create a shared task on the team board. Any member can create tasks; dependencies must be completed before a task can be claimed.",
+    input: TASK_CREATE_INPUT,
+    execute: async (input, context) => {
+      await assertPermission(permission, context, "team", ["task:create"]);
+      return guarded(async () => {
+        const result = await service.createTask(context.sessionID, {
+          subject: input.subject,
+          description: input.description,
+          blockedBy: input.blocked_by,
+          writeScopes: input.write_scopes,
+        });
+        return { ok: true, task: result.task, team: result.summary };
+      });
+    },
+  });
+
+  editor.add({
+    name: "team_task_list",
+    description:
+      "List shared tasks, optionally filtered by status or owner. Also returns advisory write-scope overlap warnings.",
+    input: TASK_LIST_INPUT,
+    execute: async (input, context) =>
+      guarded(async () => {
+        const result = await service.listTasks(context.sessionID, {
+          status: input.status,
+          owner: input.owner,
+        });
+        return { ok: true, ...result };
+      }),
+  });
+
+  editor.add({
+    name: "team_task_get",
+    description:
+      "Read one shared task by ID, including its revision, owner, dependencies, and write scopes.",
+    input: TASK_GET_INPUT,
+    execute: async (input, context) =>
+      guarded(async () => {
+        const result = await service.getTask(context.sessionID, input.id);
+        return { ok: true, ...result };
+      }),
+  });
+
+  editor.add({
+    name: "team_task_update",
+    description:
+      "Apply a compare-and-set task transition. Read the task first and pass its current revision. Claim, complete, release, reopen, edit, reassign, or delete.",
+    input: TASK_UPDATE_INPUT,
+    execute: async (input, context) => {
+      await assertPermission(permission, context, "team", [
+        `task:${input.id}:${input.action}`,
+      ]);
+      return guarded(async () => {
+        const result = await service.updateTask(context.sessionID, {
+          id: input.id,
+          revision: input.revision,
+          action: input.action,
+          subject: input.subject,
+          description: input.description,
+          blockedBy: input.blocked_by,
+          writeScopes: input.write_scopes,
+          owner: input.owner,
+        });
+        return { ok: true, task: result.task, team: result.summary };
+      });
+    },
+  });
+}

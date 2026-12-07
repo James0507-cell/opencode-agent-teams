@@ -1,0 +1,393 @@
+import {
+  TeamError,
+  type Actor,
+  type CreateTaskInput,
+  type TaskOwner,
+  type TeamRecord,
+  type TeamTask,
+  type UpdateTaskInput,
+} from "./types";
+
+const MAX_SUBJECT_LENGTH = 200;
+const MAX_DESCRIPTION_LENGTH = 20_000;
+const ACTIVE_STATUSES = new Set(["pending", "in_progress"]);
+
+export function findTask(team: TeamRecord, id: string): TeamTask | undefined {
+  return team.tasks.find((task) => task.id === id);
+}
+
+export function requireTask(team: TeamRecord, id: string): TeamTask {
+  const task = findTask(team, id);
+  if (!task) throw new TeamError("TASK_NOT_FOUND", `Task "${id}" not found.`);
+  return task;
+}
+
+export function normalizeWriteScopes(scopes: readonly string[] | undefined): string[] {
+  if (!scopes) return [];
+  const normalized = new Set<string>();
+  for (const raw of scopes) {
+    const value = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+    if (!value) {
+      throw new TeamError("INVALID_WRITE_SCOPE", "Write scopes cannot be empty.");
+    }
+    if (
+      value.startsWith("/") ||
+      /^[a-zA-Z]:\//.test(value) ||
+      value.split("/").includes("..")
+    ) {
+      throw new TeamError(
+        "INVALID_WRITE_SCOPE",
+        `Write scope "${raw}" must be a workspace-relative path without "..".`,
+      );
+    }
+    normalized.add(value.replace(/\/+$/, ""));
+  }
+  return [...normalized].sort();
+}
+
+function cleanSubject(subject: string): string {
+  const value = subject.trim();
+  if (!value) throw new TeamError("INVALID_TASK", "Task subject cannot be empty.");
+  if (value.length > MAX_SUBJECT_LENGTH) {
+    throw new TeamError(
+      "INVALID_TASK",
+      `Task subject must be at most ${MAX_SUBJECT_LENGTH} characters.`,
+    );
+  }
+  return value;
+}
+
+function cleanDescription(description: string | undefined): string {
+  const value = (description ?? "").trim();
+  if (value.length > MAX_DESCRIPTION_LENGTH) {
+    throw new TeamError(
+      "INVALID_TASK",
+      `Task description must be at most ${MAX_DESCRIPTION_LENGTH} characters.`,
+    );
+  }
+  return value;
+}
+
+/**
+ * Validate that every dependency exists and that adding these edges to
+ * `taskID` cannot create a cycle. Existing tasks are assumed valid.
+ */
+export function validateBlockedBy(
+  tasks: readonly TeamTask[],
+  taskID: string | undefined,
+  blockedBy: readonly string[],
+): string[] {
+  const deps = [...new Set(blockedBy.map((id) => id.trim()).filter(Boolean))];
+  const byID = new Map(tasks.map((task) => [task.id, task]));
+
+  for (const dep of deps) {
+    if (dep === taskID) {
+      throw new TeamError("TASK_CYCLE", "A task cannot block itself.");
+    }
+    const target = byID.get(dep);
+    if (!target) {
+      throw new TeamError(
+        "TASK_DEPENDENCY_NOT_FOUND",
+        `Blocking task "${dep}" does not exist.`,
+      );
+    }
+    if (target.status === "deleted") {
+      throw new TeamError(
+        "TASK_DEPENDENCY_DELETED",
+        `Blocking task "${dep}" is deleted.`,
+      );
+    }
+  }
+
+  if (!taskID) return deps;
+
+  const edges = new Map<string, readonly string[]>();
+  for (const task of tasks) {
+    edges.set(task.id, task.id === taskID ? deps : task.blockedBy);
+  }
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+
+  const walk = (id: string): void => {
+    if (visiting.has(id)) {
+      throw new TeamError("TASK_CYCLE", "Task dependencies contain a cycle.");
+    }
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const next of edges.get(id) ?? []) walk(next);
+    visiting.delete(id);
+    visited.add(id);
+  };
+
+  walk(taskID);
+  return deps;
+}
+
+export function dependenciesSatisfied(
+  task: TeamTask,
+  tasks: readonly TeamTask[],
+): boolean {
+  const byID = new Map(tasks.map((item) => [item.id, item]));
+  return task.blockedBy.every((id) => byID.get(id)?.status === "completed");
+}
+
+export function isTaskReady(task: TeamTask, tasks: readonly TeamTask[]): boolean {
+  return task.status === "pending" && dependenciesSatisfied(task, tasks);
+}
+
+export function createTask(
+  team: TeamRecord,
+  input: CreateTaskInput,
+  now: number,
+  maxTasks: number,
+): TeamTask {
+  const active = team.tasks.filter((task) => task.status !== "deleted");
+  if (active.length >= maxTasks) {
+    throw new TeamError(
+      "TASK_LIMIT",
+      `The team task board is full (${maxTasks} non-deleted tasks).`,
+    );
+  }
+
+  const subject = cleanSubject(input.subject);
+  const description = cleanDescription(input.description);
+  const blockedBy = validateBlockedBy(team.tasks, undefined, input.blockedBy ?? []);
+  const writeScopes = normalizeWriteScopes(input.writeScopes);
+  const id = `task-${team.nextTaskNumber}`;
+  team.nextTaskNumber += 1;
+
+  const task: TeamTask = {
+    id,
+    revision: 1,
+    subject,
+    description,
+    status: "pending",
+    blockedBy,
+    writeScopes,
+    createdAt: now,
+    updatedAt: now,
+  };
+  team.tasks.push(task);
+  team.updatedAt = now;
+  return task;
+}
+
+function requireOwner(task: TeamTask, actor: Actor, action: string): void {
+  if (actor.isLead) return;
+  if (task.owner?.sessionID !== actor.sessionID) {
+    throw new TeamError(
+      "TASK_FORBIDDEN",
+      `Only the task owner or the lead may ${action} task "${task.id}".`,
+    );
+  }
+}
+
+/**
+ * Apply one compare-and-set task transition. The caller serializes access per
+ * team (see `KeyedMutex`), so a read-check-write is atomic within one server.
+ */
+export function updateTask(
+  team: TeamRecord,
+  input: UpdateTaskInput,
+  actor: Actor,
+  now: number,
+): TeamTask {
+  const task = requireTask(team, input.id);
+  if (task.revision !== input.revision) {
+    throw new TeamError(
+      "TASK_STALE_REVISION",
+      `Task "${task.id}" is at revision ${task.revision}, not ${input.revision}.`,
+      { currentRevision: task.revision },
+    );
+  }
+  if (task.status === "deleted" && input.action !== "reopen") {
+    throw new TeamError("TASK_DELETED", `Task "${task.id}" is deleted.`);
+  }
+
+  switch (input.action) {
+    case "claim": {
+      if (task.status !== "pending") {
+        throw new TeamError(
+          "TASK_NOT_PENDING",
+          `Task "${task.id}" is ${task.status}; only pending tasks can be claimed.`,
+        );
+      }
+      if (!dependenciesSatisfied(task, team.tasks)) {
+        throw new TeamError(
+          "TASK_BLOCKED",
+          `Task "${task.id}" still has incomplete dependencies.`,
+        );
+      }
+      task.owner = { sessionID: actor.sessionID, name: actor.name };
+      task.status = "in_progress";
+      break;
+    }
+    case "complete": {
+      if (task.status !== "in_progress") {
+        throw new TeamError(
+          "TASK_NOT_IN_PROGRESS",
+          `Task "${task.id}" is ${task.status}; only in-progress tasks can be completed.`,
+        );
+      }
+      requireOwner(task, actor, "complete");
+      task.status = "completed";
+      break;
+    }
+    case "release": {
+      if (task.status !== "in_progress") {
+        throw new TeamError(
+          "TASK_NOT_IN_PROGRESS",
+          `Task "${task.id}" is ${task.status}; only in-progress tasks can be released.`,
+        );
+      }
+      requireOwner(task, actor, "release");
+      task.status = "pending";
+      task.owner = undefined;
+      break;
+    }
+    case "reopen": {
+      if (task.status !== "completed") {
+        throw new TeamError(
+          "TASK_NOT_COMPLETED",
+          `Task "${task.id}" is ${task.status}; only completed tasks can be reopened.`,
+        );
+      }
+      task.status = "pending";
+      task.owner = undefined;
+      break;
+    }
+    case "edit": {
+      requireOwner(task, actor, "edit");
+      const nextSubject =
+        input.subject !== undefined ? cleanSubject(input.subject) : task.subject;
+      const nextDescription =
+        input.description !== undefined
+          ? cleanDescription(input.description)
+          : task.description;
+      const nextBlockedBy =
+        input.blockedBy !== undefined
+          ? validateBlockedBy(team.tasks, task.id, input.blockedBy)
+          : task.blockedBy;
+      if (
+        task.status === "in_progress" &&
+        input.blockedBy !== undefined &&
+        !dependenciesSatisfied(
+          { ...task, blockedBy: nextBlockedBy },
+          team.tasks,
+        )
+      ) {
+        throw new TeamError(
+          "TASK_BLOCKED",
+          `Task "${task.id}" cannot be edited into a blocked in-progress state.`,
+        );
+      }
+      task.subject = nextSubject;
+      task.description = nextDescription;
+      task.blockedBy = nextBlockedBy;
+      if (input.writeScopes !== undefined) {
+        task.writeScopes = normalizeWriteScopes(input.writeScopes);
+      }
+      break;
+    }
+    case "reassign": {
+      if (!actor.isLead) {
+        throw new TeamError("TASK_FORBIDDEN", "Only the lead may reassign tasks.");
+      }
+      if (!input.owner) {
+        throw new TeamError("TASK_OWNER_REQUIRED", "Reassign requires an owner.");
+      }
+      const owner = resolveOwner(team, input.owner);
+      if (task.status === "completed" || task.status === "deleted") {
+        throw new TeamError(
+          "TASK_NOT_ASSIGNABLE",
+          `Task "${task.id}" is ${task.status} and cannot be reassigned.`,
+        );
+      }
+      task.owner = owner;
+      task.status = "in_progress";
+      break;
+    }
+    case "delete": {
+      requireOwner(task, actor, "delete");
+      task.status = "deleted";
+      task.owner = undefined;
+      break;
+    }
+    default: {
+      throw new TeamError(
+        "TASK_ACTION_UNKNOWN",
+        `Unknown task action "${(input as UpdateTaskInput).action}".`,
+      );
+    }
+  }
+
+  task.revision += 1;
+  task.updatedAt = now;
+  team.updatedAt = now;
+  return task;
+}
+
+export function resolveOwner(team: TeamRecord, name: string): TaskOwner {
+  if (name === "lead") {
+    return { sessionID: team.leadSessionID, name: "lead" };
+  }
+  const member = team.members.find((item) => item.name === name);
+  if (!member) {
+    throw new TeamError("TASK_OWNER_NOT_FOUND", `Unknown teammate "${name}".`);
+  }
+  return { sessionID: member.sessionID, name: member.name };
+}
+
+export function writeScopeWarnings(team: TeamRecord): Array<{
+  taskA: string;
+  taskB: string;
+  scopes: string[];
+}> {
+  const active = team.tasks.filter((task) => task.status === "in_progress");
+  const warnings: Array<{ taskA: string; taskB: string; scopes: string[] }> = [];
+  for (let i = 0; i < active.length; i += 1) {
+    for (let j = i + 1; j < active.length; j += 1) {
+      const a = active[i]!;
+      const b = active[j]!;
+      const overlaps = new Set<string>();
+      for (const left of a.writeScopes) {
+        for (const right of b.writeScopes) {
+          if (left.startsWith(right) || right.startsWith(left)) {
+            overlaps.add(left.length <= right.length ? left : right);
+          }
+        }
+      }
+      if (overlaps.size > 0) {
+        warnings.push({
+          taskA: a.id,
+          taskB: b.id,
+          scopes: [...overlaps].sort(),
+        });
+      }
+    }
+  }
+  return warnings;
+}
+
+export function visibleTasks(team: TeamRecord): TeamTask[] {
+  return team.tasks.filter((task) => task.status !== "deleted");
+}
+
+export function taskSummary(team: TeamRecord): {
+  total: number;
+  pending: number;
+  in_progress: number;
+  completed: number;
+} {
+  const tasks = visibleTasks(team);
+  return {
+    total: tasks.length,
+    pending: tasks.filter((task) => task.status === "pending").length,
+    in_progress: tasks.filter((task) => task.status === "in_progress").length,
+    completed: tasks.filter((task) => task.status === "completed").length,
+  };
+}
+
+export function isActiveStatus(status: TeamTask["status"]): boolean {
+  return ACTIVE_STATUSES.has(status);
+}

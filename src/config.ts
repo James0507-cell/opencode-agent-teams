@@ -1,0 +1,73 @@
+import { TeamError, type Delivery, type TeamConfig } from "./types";
+
+export const DEFAULT_CONFIG: TeamConfig = {
+  enabled: true,
+  maxMembers: 8,
+  maxTasks: 256,
+  maxMessageBytes: 64 * 1024,
+  defaultAgent: "general",
+  defaultDelivery: "queue",
+  waitTimeoutMs: 30_000,
+};
+
+function clampInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+function stringOption(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+
+function deliveryOption(value: unknown, fallback: Delivery): Delivery {
+  return value === "steer" || value === "queue" ? value : fallback;
+}
+
+/**
+ * Read plugin options from `opencode.json(c)`.
+ *
+ * Unknown keys are ignored so the plugin can grow without breaking existing
+ * configurations. Invalid values fall back to safe defaults.
+ */
+export function readConfig(
+  options: Readonly<Record<string, unknown>> | undefined,
+): TeamConfig {
+  const o = options ?? {};
+  return {
+    enabled: o.enabled !== false,
+    maxMembers: clampInt(o.maxMembers, DEFAULT_CONFIG.maxMembers, 1, 32),
+    maxTasks: clampInt(o.maxTasks, DEFAULT_CONFIG.maxTasks, 1, 1024),
+    maxMessageBytes: clampInt(
+      o.maxMessageBytes,
+      DEFAULT_CONFIG.maxMessageBytes,
+      1024,
+      1024 * 1024,
+    ),
+    defaultAgent: stringOption(o.defaultAgent, DEFAULT_CONFIG.defaultAgent),
+    defaultDelivery: deliveryOption(
+      o.defaultDelivery,
+      DEFAULT_CONFIG.defaultDelivery,
+    ),
+    waitTimeoutMs: clampInt(
+      o.waitTimeoutMs,
+      DEFAULT_CONFIG.waitTimeoutMs,
+      1_000,
+      300_000,
+    ),
+  };
+}
+
+export function assertEnabled(config: TeamConfig): void {
+  if (!config.enabled) {
+    throw new TeamError(
+      "TEAM_DISABLED",
+      "Agent Teams is disabled for this OpenCode installation.",
+    );
+  }
+}
