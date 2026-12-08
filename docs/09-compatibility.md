@@ -13,7 +13,7 @@
 
 `package.json` pins the tested OpenCode version in `engines.opencode` and uses `@opencode/plugin@2.4.5`. A wider range is not claimed until it is tested.
 
-Live validation in this release covers plugin loading, `team_list`, `team_spawn`, assignment delivery, `team_wait` invocation, and the automatic child report. Peer messaging, live task-board flows, interrupt/remove/disband, permission deny/ask, and restart hydration are covered by automated tests but not yet live-validated. See [Testing and validation](06-testing-and-validation.md).
+Live validation in this release covers plugin loading, `team_list`, `team_spawn`, assignment delivery, `team_wait` invocation, and the automatic child report. Peer messaging, live task-board flows, interrupt/remove/disband, permission deny/ask, restart hydration, and worktree isolation are covered by automated tests but not yet live-validated. See [Testing and validation](06-testing-and-validation.md).
 
 ## 2. APIs used
 
