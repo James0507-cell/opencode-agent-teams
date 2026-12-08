@@ -14,8 +14,6 @@ Use the names returned by team_spawn or team_list as owner values. The lead can 
 Task changes do not wake agents. Use team_send when another agent needs to act on an update.`;
 }
 
-export const TEAM_POLICY = teamPolicy();
-
 export const PARENT_CONTEXT_LABEL =
   "Parent context excerpt (not a fork; text only)";
 

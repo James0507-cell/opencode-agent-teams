@@ -109,7 +109,8 @@ function userText(message: {
 
 /**
  * Keep the most recent whole messages that fit the budget. If the newest
- * message alone is too large, keep its beginning and mark the excerpt.
+ * message alone is too large, keep its end (the conclusion) and mark the
+ * excerpt as truncated from the beginning.
  */
 function composeConversation(
   blocks: string[],
@@ -130,7 +131,7 @@ function composeConversation(
   const recent = recentBlocks(blocks, contentBudget);
   if (recent.length === 0) {
     const newest = blocks[blocks.length - 1]!;
-    return `${CONVERSATION_TRUNCATION_MARKER}${CONVERSATION_SEPARATOR}${newest.slice(0, contentBudget)}`;
+    return `${CONVERSATION_TRUNCATION_MARKER}${CONVERSATION_SEPARATOR}${newest.slice(-contentBudget)}`;
   }
   return `${CONVERSATION_TRUNCATION_MARKER}${CONVERSATION_SEPARATOR}${recent.join(CONVERSATION_SEPARATOR)}`;
 }

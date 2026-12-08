@@ -207,6 +207,33 @@ describe("team service", () => {
     expect(prompt).toContain("x".repeat(100));
   });
 
+  test("does not create a worktree when context seeding is aborted", async () => {
+    const runtime = new FakeRuntime();
+    const controller = new AbortController();
+    runtime.onConversation = () => controller.abort();
+    const service = new TeamService({
+      store: new MemoryTeamStore(),
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+
+    await expect(
+      service.spawn(
+        "ses_lead",
+        {
+          name: "reviewer",
+          task: "Review the diff",
+          worktree: true,
+          seedContext: true,
+        },
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(runtime.createdWorktrees).toEqual([]);
+  });
+
   test("rejects primary-only agents and duplicate names", async () => {
     const { service } = setup();
     await expect(
@@ -1158,6 +1185,15 @@ describe("team service", () => {
     const summary = await memberService.list(reviewer.member.sessionID);
     expect(summary.members[0]?.worktree).toBe(worktree);
 
+    // A non-owning location must not write background status events for the
+    // lead's team; a stale write could resurrect removed state.
+    await memberService.handleEvent({
+      type: "session.execution.interrupted",
+      created: 200,
+      data: { sessionID: reviewer.member.sessionID },
+    });
+    expect((await store.get("ses_lead"))?.members[0]?.status).toBe("running");
+
     const created = await memberService.createTask(reviewer.member.sessionID, {
       subject: "Worktree task",
     });
@@ -1262,6 +1298,100 @@ describe("team service", () => {
     ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
   });
 
+  test("reconciles the budget flag with the current cost cap after restart", async () => {
+    const { runtime, store } = setup(3, { maxMemberCostUsd: 0.01 });
+    const first = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberCostUsd: 0.01 },
+      now: () => 100,
+    });
+    const reviewer = await first.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const stored = await store.get("ses_lead");
+    stored!.members[0]!.cost = 0.02;
+    stored!.members[0]!.budgetExceeded = true;
+    await store.put(stored!);
+    runtime.sessions.get(reviewer.member.sessionID)!.cost = 0.02;
+
+    const relaxed = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberCostUsd: 10 },
+      now: () => 200,
+    });
+    await relaxed.hydrate();
+    const after = await store.get("ses_lead");
+    expect(after?.members[0]?.budgetExceeded).toBeUndefined();
+    expect(after?.members[0]?.lastError).toBeUndefined();
+    await expect(
+      relaxed.send("ses_lead", { to: "reviewer", message: "more work" }),
+    ).resolves.toMatchObject({ to: "reviewer" });
+  });
+
+  test("re-arms the budget flag from persisted cost when the cap is lowered", async () => {
+    const { runtime, store } = setup();
+    const first = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberCostUsd: 0 },
+      now: () => 100,
+    });
+    const reviewer = await first.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const stored = await store.get("ses_lead");
+    stored!.members[0]!.cost = 0.02;
+    await store.put(stored!);
+    runtime.sessions.get(reviewer.member.sessionID)!.cost = 0.02;
+
+    const strict = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberCostUsd: 0.01 },
+      now: () => 200,
+    });
+    await strict.hydrate();
+    expect((await store.get("ses_lead"))?.members[0]?.budgetExceeded).toBe(
+      true,
+    );
+    await expect(
+      strict.send("ses_lead", { to: "reviewer", message: "more work" }),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+  });
+
+  test("keeps a budget-failed member failed through its interrupt event", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+
+    await service.handleEvent({
+      type: "session.usage.updated",
+      created: 200,
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0.02,
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    });
+    await service.handleEvent({
+      type: "session.execution.interrupted",
+      created: 201,
+      data: { sessionID: reviewer.member.sessionID },
+    });
+
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.status).toBe("failed");
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.lastError).toContain("Cost cap exceeded");
+    expect(runtime.interrupts).toContain(reviewer.member.sessionID);
+  });
+
   test("hydrate refreshes usage from session info", async () => {
     const { runtime, store, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
@@ -1331,6 +1461,47 @@ describe("team service", () => {
     const unparseable = await service.getResult("ses_lead", "reviewer");
     expect(unparseable.valid).toBe(false);
     expect(unparseable.errors?.[0]?.message).toContain("not valid JSON");
+  });
+
+  test("validates schemas with $id and rejects async schemas", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        $id: "https://example.com/review",
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "ok" }),
+    );
+    const result = await service.getResult("ses_lead", "reviewer");
+    expect(result.valid).toBe(true);
+    expect(result.json).toEqual({ summary: "ok" });
+
+    // A second schema with the same $id must not collide in Ajv.
+    await service.spawn("ses_lead", {
+      name: "second",
+      task: "Return a summary",
+      resultSchema: {
+        $id: "https://example.com/review",
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+
+    await expect(
+      service.spawn("ses_lead", {
+        name: "async",
+        task: "Return a summary",
+        resultSchema: { $async: true, type: "object" },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESULT_SCHEMA" });
   });
 
   test("reads an unstructured result and exposes parsed JSON when present", async () => {

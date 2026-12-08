@@ -149,7 +149,11 @@ export function projectTeamState(
     (member) => member.status === "starting" || member.status === "running",
   ).length;
 
-  const members = team.members
+  const members = [...team.members]
+    .sort(
+      (a, b) =>
+        Number(a.status === "removed") - Number(b.status === "removed"),
+    )
     .slice(0, TEAM_STATE_LIMITS.members)
     .map((member): TeamStateMember => {
       const description = capText(

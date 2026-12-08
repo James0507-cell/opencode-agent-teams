@@ -17,7 +17,7 @@ import {
   newGeneration,
   type TeamStore,
 } from "./store";
-import { KeyedMutex, TeamNotifier, delay } from "./sync";
+import { TeamNotifier, delay, sharedTeamLocks } from "./sync";
 import { pruneMessages } from "./messages";
 import type { TeamRuntime } from "./runtime";
 import {
@@ -53,7 +53,7 @@ import {
 } from "./types";
 
 const MAX_ASSIGNMENT_LENGTH = 100_000;
-const ajv = new Ajv({ allErrors: true, strict: false });
+const ajv = new Ajv({ allErrors: true, strict: false, addUsedSchema: false });
 
 /** Live usage events report cache counters as `cache.{read,write}`. */
 function normalizeEventTokens(tokens: {
@@ -96,7 +96,7 @@ export class TeamService {
   private readonly reconnectDelayMs: number;
   private readonly location?: string;
   private readonly newGeneration: () => string;
-  private readonly locks = new KeyedMutex();
+  private readonly locks = sharedTeamLocks;
   private readonly sessionIndex = new Map<string, string>();
 
   constructor(options: TeamServiceOptions) {
@@ -227,6 +227,12 @@ export class TeamService {
       "resultSchema",
     );
     if (requestedResultSchema) {
+      if (requestedResultSchema.$async === true) {
+        throw new TeamError(
+          "INVALID_RESULT_SCHEMA",
+          "Async JSON Schemas are not supported for teammate results.",
+        );
+      }
       try {
         ajv.compile(requestedResultSchema);
       } catch (error) {
@@ -294,6 +300,29 @@ export class TeamService {
       }
 
       const task = taskText;
+
+      // The handoff is optional and text-only. Never fail the spawn because the
+      // parent transcript could not be read; fall back to a fresh assignment.
+      // Read it before creating a worktree so an abort here cannot leak one.
+      let parentContext: string | undefined;
+      if (seedContext) {
+        try {
+          const excerpt = (
+            await this.runtime.getConversationText(
+              actor.sessionID,
+              this.config.maxSeedContextChars,
+              signal,
+            )
+          )?.trim();
+          if (excerpt) {
+            parentContext = excerpt.slice(0, this.config.maxSeedContextChars);
+          }
+        } catch {
+          // Context seeding is best-effort; the assignment is still complete.
+        }
+        throwIfAborted(signal);
+      }
+
       let worktree: string | undefined;
       if (requestedWorktree) {
         try {
@@ -315,27 +344,13 @@ export class TeamService {
             { cause: String(error) },
           );
         }
-      }
-
-      // The handoff is optional and text-only. Never fail the spawn because the
-      // parent transcript could not be read; fall back to a fresh assignment.
-      let parentContext: string | undefined;
-      if (seedContext) {
-        try {
-          const excerpt = (
-            await this.runtime.getConversationText(
-              actor.sessionID,
-              this.config.maxSeedContextChars,
-              signal,
-            )
-          )?.trim();
-          if (excerpt) {
-            parentContext = excerpt.slice(0, this.config.maxSeedContextChars);
-          }
-        } catch {
-          // Context seeding is best-effort; the assignment is still complete.
+        if (signal?.aborted) {
+          const worktreeRemoveError = await this.removeWorktreeBestEffort(worktree);
+          throw new TeamError("ABORTED", "Teammate creation was aborted.", {
+            worktree,
+            ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
+          });
         }
-        throwIfAborted(signal);
       }
 
       let created: { sessionID: string };
@@ -1249,6 +1264,16 @@ export class TeamService {
         this.sessionIndex.delete(sessionID);
         return;
       }
+      // Only the team's own location owns background status/usage writes. A
+      // worktree-location instance may serve team tools, but a stale event
+      // write here could resurrect a removed member or a disbanded team.
+      if (
+        team.location !== undefined &&
+        this.location !== undefined &&
+        team.location !== this.location
+      ) {
+        return;
+      }
 
       if (sessionID === team.leadSessionID) {
         if (nextStatus === "removed") {
@@ -1293,13 +1318,17 @@ export class TeamService {
       }
 
       let dirty = false;
+      const budgetFailed =
+        member.budgetExceeded === true && this.isOverBudget(member);
       if (nextStatus === "removed") {
         this.markMemberRemoved(team, member);
         team.updatedAt = this.now();
         dirty = true;
-      } else {
+      } else if (!budgetFailed) {
         // A failed turn stays visible through a following idle status, but a
         // later successful/interrupted execution or a new busy turn clears it.
+        // A budget-failed member keeps its status and cap error until the cap
+        // is raised or the member is removed.
         const preserveFailure =
           member.status === "failed" &&
           nextStatus === "inactive" &&
@@ -1788,11 +1817,7 @@ export class TeamService {
     }
   }
 
-  /**
-   * Mark a member removed and clean up everything that would otherwise point at
-   * a session that can no longer act: release its in-progress tasks and fail
-   * queued messages addressed to it.
-   */
+  /** Refresh a member's cached cost/tokens from session info and re-arm the cap. */
   private applyUsage(
     member: TeamMember,
     session: NonNullable<Awaited<ReturnType<TeamRuntime["getSession"]>>>,
@@ -1817,8 +1842,35 @@ export class TeamService {
         dirty = true;
       }
     }
+    if (this.reconcileBudget(member)) dirty = true;
     if (dirty) member.usageUpdatedAt = this.now();
     return dirty;
+  }
+
+  private isOverBudget(member: TeamMember): boolean {
+    const cap = this.config.maxMemberCostUsd;
+    return cap > 0 && (member.cost ?? 0) >= cap;
+  }
+
+  /**
+   * Recompute the sticky budget flag from the current cost and cap. Raising the
+   * cap (or disabling it) clears the flag and the cap-specific error.
+   */
+  private reconcileBudget(member: TeamMember): boolean {
+    const exceeded = this.isOverBudget(member);
+    if (exceeded) {
+      if (member.budgetExceeded !== true) {
+        member.budgetExceeded = true;
+        return true;
+      }
+      return false;
+    }
+    if (member.budgetExceeded !== true) return false;
+    member.budgetExceeded = undefined;
+    if (member.lastError?.startsWith("Cost cap exceeded:")) {
+      member.lastError = undefined;
+    }
+    return true;
   }
 
   private async handleUsage(
@@ -1831,17 +1883,22 @@ export class TeamService {
     await this.locks.run(teamID, async () => {
       const team = await this.store.get(teamID);
       if (!team) return;
+      if (
+        team.location !== undefined &&
+        this.location !== undefined &&
+        team.location !== this.location
+      ) {
+        return;
+      }
       const member = team.members.find((item) => item.sessionID === sessionID);
       if (!member || member.status === "removed") return;
-
       member.cost = cost;
       member.tokens = { ...tokens };
       member.usageUpdatedAt = this.now();
+      this.reconcileBudget(member);
 
-      const cap = this.config.maxMemberCostUsd;
-      if (cap > 0 && cost >= cap) {
-        member.budgetExceeded = true;
-        member.lastError = `Cost cap exceeded: $${cost.toFixed(4)} >= $${cap.toFixed(4)}.`;
+      if (member.budgetExceeded) {
+        member.lastError = `Cost cap exceeded: $${cost.toFixed(4)} >= $${this.config.maxMemberCostUsd.toFixed(4)}.`;
         if (member.status === "starting" || member.status === "running") {
           member.status = "failed";
           member.updatedAt = this.now();
@@ -1870,7 +1927,7 @@ export class TeamService {
   private assertTargetBudget(team: TeamRecord, targetName: string): void {
     if (targetName === "lead") return;
     const member = this.findActiveMember(team, targetName);
-    if (member?.budgetExceeded) {
+    if (member && this.isOverBudget(member)) {
       throw new TeamError(
         "MEMBER_BUDGET_EXCEEDED",
         `Teammate "${targetName}" exceeded the configured cost cap and cannot receive more work until the cap is raised or the team is reset.`,
@@ -1878,10 +1935,14 @@ export class TeamService {
     }
   }
 
+  /**
+   * Mark a member removed and release its in-progress tasks and queued mail.
+   */
   private markMemberRemoved(
     team: TeamRecord,
     member: TeamMember,
-  ): { releasedTasks: string[]; failedMessages: number } {    if (member.status !== "removed") {
+  ): { releasedTasks: string[]; failedMessages: number } {
+    if (member.status !== "removed") {
       member.status = "removed";
       member.removedAt = this.now();
       member.updatedAt = this.now();
@@ -2038,7 +2099,7 @@ export class TeamService {
           : {}),
         ...(member.cost !== undefined ? { cost: member.cost } : {}),
         ...(member.tokens ? { tokens: member.tokens } : {}),
-        ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
+        ...(this.isOverBudget(member) ? { budgetExceeded: true } : {}),
         hasResultSchema: member.resultSchema !== undefined,
         ...(member.worktree ? { worktree: member.worktree } : {}),
         ...(member.seededContext ? { seededContext: true } : {}),

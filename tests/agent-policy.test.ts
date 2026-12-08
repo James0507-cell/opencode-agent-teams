@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  isActionAvailable,
   isToolAvailable,
   missingTeamTools,
   type PermissionRule,
@@ -59,6 +60,26 @@ describe("agent tool policy", () => {
         { action: "team_send", resource: "*", effect: "ask" },
       ]),
     ).toBe(true);
+  });
+
+  test("detects a coarse team-action denial even when tool names are allowed", () => {
+    const coarseDeny: PermissionRule[] = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "team", resource: "*", effect: "deny" },
+    ];
+    expect(isToolAvailable("team_send", coarseDeny)).toBe(true);
+    expect(isActionAvailable("team", "send", coarseDeny)).toBe(false);
+    expect(missingTeamTools(coarseDeny)).toEqual([
+      "team_send",
+      "team_task_update",
+    ]);
+    expect(
+      missingTeamTools([
+        ...coarseDeny,
+        { action: "team", resource: "send", effect: "allow" },
+        { action: "team", resource: "task:update", effect: "allow" },
+      ]),
+    ).toEqual([]);
   });
 
   test("undefined or empty rulesets are allowed for compatibility", () => {

@@ -20,6 +20,7 @@ import {
   type TeamStateOutput,
 } from "./rpc";
 import type { TeamState, TeamStateMember, TeamStateTask } from "./state";
+import { errorText, looksUnavailable } from "./tui-error";
 
 const PANEL_NAME = "agent-teams";
 const REFRESH_MS = 2_000;
@@ -29,18 +30,6 @@ type LoadResult =
   | { status: "loading" }
   | { status: "ready"; output: TeamStateOutput }
   | { status: "error"; message: string; unavailable: boolean };
-
-function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return String(error);
-}
-
-function looksUnavailable(message: string): boolean {
-  return /rpc\.(method_not_found|unavailable)|method[_ ]not[_ ]found|not available|unknown rpc|404/i.test(
-    message,
-  );
-}
 
 function messageCount(state: TeamState): number {
   return (
@@ -436,8 +425,6 @@ function TeamPanel(props: {
 export default Plugin.define({
   id: "opencode-agent-teams.tui",
   async setup(context) {
-    const rpc = context.client.rpc(TeamRpc);
-
     const load = async (sessionID: string): Promise<LoadResult> => {
       const teamID = context.data.session.root(sessionID);
       if (!teamID) {
@@ -448,9 +435,13 @@ export default Plugin.define({
         };
       }
       try {
-        const output = await rpc.state(
+        // Read the client per call: the host replaces it after a server restart.
+        const output = await context.client.rpc(TeamRpc).state(
           { teamID },
-          { location: context.location },
+          {
+            location:
+              context.data.session.get(teamID)?.location ?? context.location,
+          },
         );
         return { status: "ready", output };
       } catch (error) {

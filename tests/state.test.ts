@@ -232,6 +232,23 @@ describe("projectTeamState", () => {
     expect(JSON.stringify(state).length).toBeLessThan(64_000);
   });
 
+  test("keeps active members ahead of removed tombstones at the cap", () => {
+    const team = makeTeam();
+    team.members = [
+      ...Array.from({ length: TEAM_STATE_LIMITS.members }, (_, index) =>
+        member(`old${index}`, { status: "removed" }),
+      ),
+      member("active", { status: "running" }),
+    ];
+
+    const state = projectTeamState(team);
+
+    expect(state.memberCount).toBe(TEAM_STATE_LIMITS.members + 1);
+    expect(state.members).toHaveLength(TEAM_STATE_LIMITS.members);
+    expect(state.members[0]?.name).toBe("active");
+    expect(state.truncated.members).toBe(true);
+  });
+
   test("reports in-progress write-scope overlaps as warnings", () => {
     const team = makeTeam();
     team.tasks = [

@@ -21,6 +21,13 @@ export class KeyedMutex {
   }
 }
 
+/**
+ * One lock table per process. OpenCode can load the plugin again for another
+ * location (for example a worktree); sharing the table keeps those instances
+ * from overwriting each other's read-modify-write cycles in the same process.
+ */
+export const sharedTeamLocks = new KeyedMutex();
+
 export type WaitOutcome = "signaled" | "timeout" | "aborted";
 
 interface Waiter {

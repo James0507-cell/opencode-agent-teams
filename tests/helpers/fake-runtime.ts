@@ -22,6 +22,8 @@ export class FakeRuntime implements TeamRuntime {
   readonly conversations = new Map<string, string>();
   /** Fallback conversation text for any session without a map entry. */
   conversation?: string;
+  /** Optional hook to simulate work happening while the parent is read. */
+  onConversation?: () => void;
   readonly conversationRequests: Array<{
     sessionID: string;
     maxChars: number;
@@ -124,6 +126,7 @@ export class FakeRuntime implements TeamRuntime {
     maxChars: number,
   ): Promise<string | undefined> {
     this.conversationRequests.push({ sessionID, maxChars });
+    this.onConversation?.();
     const text = this.conversations.get(sessionID) ?? this.conversation;
     if (!text) return undefined;
     const budget = Math.max(0, Math.floor(maxChars));

@@ -146,13 +146,3 @@ export function createTeamStateHandler(
     };
   };
 }
-
-/** Shape guard for clients that receive unvalidated JSON. */
-export function isTeamState(value: unknown): value is TeamState {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    (value as TeamState).schemaVersion === 1 &&
-    typeof (value as TeamState).teamID === "string"
-  );
-}

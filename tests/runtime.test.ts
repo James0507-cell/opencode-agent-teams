@@ -309,6 +309,19 @@ describe("OpenCode runtime adapter", () => {
     expect(text!.length).toBeLessThanOrEqual(80);
   });
 
+  test("keeps the end of an oversized newest message", async () => {
+    const newest = `user: ${"a".repeat(300)}CONCLUSION`;
+    const { ctx } = makeContext([{ type: "user", text: newest }]);
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    const text = await runtime.getConversationText("ses_child", 120);
+
+    expect(text).toContain("truncated");
+    expect(text).toContain("CONCLUSION");
+    expect(text).not.toContain("a".repeat(200));
+    expect(text!.length).toBeLessThanOrEqual(120);
+  });
+
   test("returns undefined when the conversation has no text", async () => {
     const { ctx } = makeContext([
       { type: "user", text: "   " },

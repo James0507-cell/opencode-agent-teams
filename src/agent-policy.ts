@@ -6,17 +6,6 @@ export interface PermissionRule {
   effect: PermissionEffect;
 }
 
-/**
- * Tools a teammate needs to participate in team coordination. `team_send`
- * lets it report, and the task tools let it claim/complete shared work.
- */
-export const REQUIRED_TEAMMATE_TOOLS = [
-  "team_list",
-  "team_send",
-  "team_task_list",
-  "team_task_update",
-] as const;
-
 function ruleMatches(
   rule: PermissionRule,
   toolName: string,
@@ -28,6 +17,37 @@ function ruleMatches(
     rule.resource.startsWith(`${toolName}:`) ||
     rule.resource.startsWith(`${toolName}/`);
   return actionMatches && resourceMatches;
+}
+
+function actionRuleMatches(
+  rule: PermissionRule,
+  action: string,
+  resource: string,
+): boolean {
+  const actionMatches = rule.action === "*" || rule.action === action;
+  const resourceMatches =
+    rule.resource === "*" ||
+    rule.resource === resource ||
+    rule.resource.startsWith(`${resource}:`) ||
+    rule.resource.startsWith(`${resource}/`);
+  return actionMatches && resourceMatches;
+}
+
+/**
+ * Evaluate a coarse plugin action (for example `team`/`send`). Last matching
+ * rule wins; `ask` still leaves the action available.
+ */
+export function isActionAvailable(
+  action: string,
+  resource: string,
+  permissions: readonly PermissionRule[] | undefined,
+): boolean {
+  if (!permissions || permissions.length === 0) return true;
+  let effect: PermissionEffect | undefined;
+  for (const rule of permissions) {
+    if (actionRuleMatches(rule, action, resource)) effect = rule.effect;
+  }
+  return effect !== "deny";
 }
 
 /**
@@ -50,7 +70,23 @@ export function isToolAvailable(
 export function missingTeamTools(
   permissions: readonly PermissionRule[] | undefined,
 ): string[] {
-  return REQUIRED_TEAMMATE_TOOLS.filter(
-    (tool) => !isToolAvailable(tool, permissions),
-  );
+  const required: Array<{
+    tool: string;
+    actions: ReadonlyArray<readonly [action: string, resource: string]>;
+  }> = [
+    { tool: "team_list", actions: [] },
+    { tool: "team_send", actions: [["team", "send"]] },
+    { tool: "team_task_list", actions: [] },
+    { tool: "team_task_update", actions: [["team", "task:update"]] },
+  ];
+  return required
+    .filter(
+      (check) =>
+        !isToolAvailable(check.tool, permissions) ||
+        check.actions.some(
+          ([action, resource]) =>
+            !isActionAvailable(action, resource, permissions),
+        ),
+    )
+    .map((check) => check.tool);
 }
