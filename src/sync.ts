@@ -45,6 +45,12 @@ export class TeamNotifier {
     }
   }
 
+  notifyAll(): void {
+    for (const teamID of [...this.waiters.keys()]) {
+      this.notify(teamID);
+    }
+  }
+
   wait(teamID: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       if (signal?.aborted) {
@@ -89,4 +95,23 @@ export class TeamNotifier {
     set.delete(waiter);
     if (set.size === 0) this.waiters.delete(teamID);
   }
+}
+
+/** Abortable delay used by the event-stream reconnect loop. */
+export function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }

@@ -54,8 +54,12 @@ export interface TeamMember {
   updatedAt: number;
   /** Set when the lead removes the member or its session disappears. */
   removedAt?: number;
+  /** Last event timestamp applied to this member's status. */
+  lastEventAt?: number;
   /** Last durable event sequence applied to this member's status. */
   lastEventSeq?: number;
+  /** Last execution failure message, cleared when a new turn starts. */
+  lastError?: string;
 }
 
 export interface TaskOwner {
@@ -161,6 +165,7 @@ export interface TeamSummary {
     agent: string;
     status: MemberStatus;
     description: string;
+    lastError?: string;
   }>;
   capacity: {
     running: number;

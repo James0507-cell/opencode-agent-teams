@@ -6,8 +6,13 @@ function makeContext() {
     agentGet: [] as unknown[],
     sessionGet: [] as unknown[],
     create: [] as unknown[],
+    createOptions: [] as unknown[],
     prompt: [] as unknown[],
+    promptOptions: [] as unknown[],
     interrupt: [] as unknown[],
+    interruptOptions: [] as unknown[],
+    remove: [] as unknown[],
+    removeOptions: [] as unknown[],
   };
 
   const ctx = {
@@ -39,18 +44,26 @@ function makeContext() {
           parentID: "ses_parent",
           title: "Child session",
           agent: "general",
+          ...(sessionID === "ses_done" ? { outcome: "succeeded" as const } : {}),
         };
       },
-      create: async (input: unknown) => {
+      create: async (input: unknown, options: unknown) => {
         calls.create.push(input);
+        calls.createOptions.push(options);
         return { id: "ses_child" };
       },
-      prompt: async (input: unknown) => {
+      prompt: async (input: unknown, options: unknown) => {
         calls.prompt.push(input);
+        calls.promptOptions.push(options);
         return { id: "inbox_1" };
       },
-      interrupt: async (input: unknown) => {
+      interrupt: async (input: unknown, options: unknown) => {
         calls.interrupt.push(input);
+        calls.interruptOptions.push(options);
+      },
+      remove: async (input: unknown, options: unknown) => {
+        calls.remove.push(input);
+        calls.removeOptions.push(options);
       },
     },
   };
@@ -81,6 +94,10 @@ describe("OpenCode runtime adapter", () => {
       title: "Child session",
       agent: "general",
     });
+    expect(await runtime.getSession("ses_done")).toMatchObject({
+      id: "ses_done",
+      outcome: "succeeded",
+    });
     expect(await runtime.getSession("missing")).toBeUndefined();
     await expect(runtime.getSession("broken")).rejects.toThrow();
   });
@@ -99,13 +116,14 @@ describe("OpenCode runtime adapter", () => {
     const { ctx, calls } = makeContext();
     const runtime = createOpenCodeRuntime(ctx as any);
     const model = { providerID: "anthropic", id: "claude", variant: "fast" };
+    const controller = new AbortController();
 
     const created = await runtime.createChild({
       parentID: "ses_parent",
       agent: "general",
       title: "Child title",
-      metadata: { teamRole: "teammate" },
       model,
+      signal: controller.signal,
     });
 
     expect(created).toEqual({ sessionID: "ses_child" });
@@ -114,16 +132,17 @@ describe("OpenCode runtime adapter", () => {
       agent: "general",
       title: "Child title",
       model,
-      metadata: { teamRole: "teammate" },
     });
+    expect(calls.createOptions[0]).toMatchObject({ signal: controller.signal });
   });
 
-  test("forwards prompt delivery, metadata, and resume", async () => {
+  test("forwards prompt delivery, id, metadata, and resume", async () => {
     const { ctx, calls } = makeContext();
     const runtime = createOpenCodeRuntime(ctx as any);
 
     const accepted = await runtime.prompt({
       sessionID: "ses_child",
+      id: "msg_team_ses_lead_100_msg-1",
       text: "hello",
       delivery: "queue",
       metadata: { teamID: "ses_lead" },
@@ -132,17 +151,24 @@ describe("OpenCode runtime adapter", () => {
     expect(accepted).toEqual({ messageID: "inbox_1" });
     expect(calls.prompt[0]).toMatchObject({
       sessionID: "ses_child",
+      id: "msg_team_ses_lead_100_msg-1",
       text: "hello",
       delivery: "queue",
       metadata: { teamID: "ses_lead" },
     });
+    expect(calls.promptOptions[0]).toBeUndefined();
   });
 
-  test("interrupts a session", async () => {
+  test("interrupts and removes sessions with the signal", async () => {
     const { ctx, calls } = makeContext();
     const runtime = createOpenCodeRuntime(ctx as any);
+    const controller = new AbortController();
 
-    await runtime.interrupt("ses_child");
-    expect(calls.interrupt).toEqual([{ sessionID: "ses_child" }]);
+    await runtime.interrupt("ses_child", controller.signal);
+    await runtime.removeSession("ses_child", controller.signal);
+    expect(calls.interrupt[0]).toMatchObject({ sessionID: "ses_child" });
+    expect(calls.interruptOptions[0]).toMatchObject({ signal: controller.signal });
+    expect(calls.remove[0]).toMatchObject({ sessionID: "ses_child" });
+    expect(calls.removeOptions[0]).toMatchObject({ signal: controller.signal });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { KeyedMutex, TeamNotifier } from "../src/sync";
+import { delay, KeyedMutex, TeamNotifier } from "../src/sync";
 
 describe("keyed mutex", () => {
   test("serializes work for the same key", async () => {
@@ -77,5 +77,22 @@ describe("team notifier", () => {
     const controller = new AbortController();
     controller.abort();
     expect(await notifier.wait("team", 1000, controller.signal)).toBe(false);
+  });
+});
+
+describe("abortable delay", () => {
+  test("resolves early when the signal aborts", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+    const waiting = delay(5_000, controller.signal);
+    controller.abort();
+    await waiting;
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  test("resolves immediately for an already-aborted signal", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await delay(5_000, controller.signal);
   });
 });

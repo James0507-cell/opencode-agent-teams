@@ -118,7 +118,8 @@ describe("team tools", () => {
     expect(sent.to).toBe("lead");
     expect(permissions.at(-1)).toMatchObject({
       action: "team",
-      resources: ["send:lead"],
+      resources: ["send"],
+      metadata: { target: "lead" },
     });
     expect(runtime.prompts.at(-1)?.sessionID).toBe("ses_lead");
 
@@ -129,7 +130,8 @@ describe("team tools", () => {
     expect(removed.member.status).toBe("removed");
     expect(permissions.at(-1)).toMatchObject({
       action: "team",
-      resources: ["remove:reviewer"],
+      resources: ["remove"],
+      metadata: { name: "reviewer" },
     });
 
     const denied = parse(await call("team_list", {}, memberID));
@@ -177,7 +179,8 @@ describe("team tools", () => {
     expect(stale.error.details.currentRevision).toBe(2);
     expect(permissions.at(-1)).toMatchObject({
       action: "team",
-      resources: ["task:task-1:complete"],
+      resources: ["task:update"],
+      metadata: { taskID: "task-1", action: "complete" },
     });
 
     const completed = parse(
@@ -240,6 +243,57 @@ describe("team tools", () => {
     expect(missing.error.code).toBe("MESSAGE_NOT_FOUND");
   });
 
+  test("uses coarse permission resources for interrupt, remove, and task delete", async () => {
+    const { runtime, permissions, call } = setup();
+    const first = parse(
+      await call("team_spawn", { name: "one", task: "One" }),
+    );
+    const second = parse(
+      await call("team_spawn", { name: "two", task: "Two" }),
+    );
+
+    const interrupted = parse(
+      await call("team_interrupt", { to: "one" }),
+    );
+    expect(interrupted.ok).toBe(true);
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["interrupt"],
+      metadata: { target: "one" },
+    });
+
+    const removed = parse(
+      await call("team_remove", {
+        name: "one",
+        delete_session: true,
+      }),
+    );
+    expect(removed.ok).toBe(true);
+    expect(runtime.removedSessions).toContain(first.member.sessionID);
+
+    const created = parse(
+      await call("team_task_create", { subject: "Delete me" }),
+    );
+    const deleted = parse(
+      await call("team_task_update", {
+        id: created.task.id,
+        revision: 1,
+        action: "delete",
+      }),
+    );
+    expect(deleted.ok).toBe(true);
+    expect(deleted.task.status).toBe("deleted");
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["task:delete"],
+    });
+
+    const disbanded = parse(await call("team_disband", { delete_sessions: true }));
+    expect(disbanded.ok).toBe(true);
+    expect(disbanded.deletedSessions.sort()).toEqual(["one", "two"]);
+    expect(runtime.removedSessions).toContain(second.member.sessionID);
+  });
+
   test("truncates long descriptions in task lists but not in task reads", async () => {
     const { call } = setup();
     const description = "x".repeat(400);
@@ -286,8 +340,8 @@ describe("team tools", () => {
     const { call } = setup();
 
     const missingSession = parse(await call("team_list", {}, "ses_missing"));
-    expect(missingSession.ok).toBe(false);
-    expect(missingSession.error.code).toBe("SESSION_NOT_FOUND");
+    expect(missingSession.ok).toBe(true);
+    expect(missingSession.team.members).toEqual([]);
 
     const noTeam = parse(
       await call("team_task_get", { id: "task-404" }, "ses_lead"),
@@ -295,7 +349,7 @@ describe("team tools", () => {
     expect(noTeam.ok).toBe(false);
     expect(noTeam.error.code).toBe("TEAM_NOT_FOUND");
 
-    await call("team_list", {});
+    await call("team_task_create", { subject: "A" });
     const noTask = parse(
       await call("team_task_get", { id: "task-404" }),
     );

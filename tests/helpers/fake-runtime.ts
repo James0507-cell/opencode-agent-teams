@@ -12,8 +12,10 @@ export class FakeRuntime implements TeamRuntime {
   readonly sessions = new Map<string, RuntimeSession>();
   readonly prompts: PromptInput[] = [];
   readonly interrupts: string[] = [];
+  readonly removedSessions: string[] = [];
   failNextPrompt = false;
   failNextCreate = false;
+  failNextInterrupt = false;
   failSessionGet = false;
   private nextChild = 1;
 
@@ -37,6 +39,7 @@ export class FakeRuntime implements TeamRuntime {
       this.failNextCreate = false;
       throw new Error("simulated create failure");
     }
+    if (input.signal?.aborted) throw new Error("aborted");
     const sessionID = `ses_child_${this.nextChild}`;
     this.nextChild += 1;
     this.sessions.set(sessionID, {
@@ -53,12 +56,22 @@ export class FakeRuntime implements TeamRuntime {
       this.failNextPrompt = false;
       throw new Error("simulated prompt failure");
     }
+    if (input.signal?.aborted) throw new Error("aborted");
     this.prompts.push(input);
     return { messageID: `inbox_${this.prompts.length}` };
   }
 
   async interrupt(sessionID: string): Promise<void> {
+    if (this.failNextInterrupt) {
+      this.failNextInterrupt = false;
+      throw new Error("simulated interrupt failure");
+    }
     this.interrupts.push(sessionID);
+  }
+
+  async removeSession(sessionID: string): Promise<void> {
+    this.removedSessions.push(sessionID);
+    this.sessions.delete(sessionID);
   }}
 
 export function toolContext(

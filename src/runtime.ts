@@ -14,22 +14,26 @@ export interface RuntimeSession {
   parentID?: string;
   title?: string;
   agent?: string;
+  outcome?: "succeeded" | "failed" | "interrupted";
 }
 
 export interface CreateChildInput {
   parentID: string;
   agent: string;
   title: string;
-  metadata: Record<string, unknown>;
   model?: ModelRef;
+  signal?: AbortSignal;
 }
 
 export interface PromptInput {
   sessionID: string;
   text: string;
   delivery: Delivery;
-  metadata?: Record<string, unknown>;
+  /** Stable inbox id, so a transport retry returns the original item. */
+  id?: string;
+  metadata?: Record<string, string>;
   resume?: boolean;
+  signal?: AbortSignal;
 }
 
 /**
@@ -41,7 +45,8 @@ export interface TeamRuntime {
   getSession(sessionID: string): Promise<RuntimeSession | undefined>;
   createChild(input: CreateChildInput): Promise<{ sessionID: string }>;
   prompt(input: PromptInput): Promise<{ messageID?: string }>;
-  interrupt(sessionID: string): Promise<void>;
+  interrupt(sessionID: string, signal?: AbortSignal): Promise<void>;
+  removeSession(sessionID: string, signal?: AbortSignal): Promise<void>;
 }
 
 export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
@@ -69,6 +74,7 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           parentID: session.parentID,
           title: session.title,
           agent: session.agent,
+          outcome: session.outcome,
         };
       } catch (error) {
         if (isNotFoundError(error)) return undefined;
@@ -77,29 +83,45 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
     },
 
     async createChild(input) {
-      const session = await ctx.session.create({
-        parentID: input.parentID as Session.ID,
-        agent: input.agent as Agent.ID,
-        title: input.title,
-        model: input.model as Model.Ref | undefined,
-        metadata: input.metadata as any,
-      });
+      const session = await ctx.session.create(
+        {
+          parentID: input.parentID as Session.ID,
+          agent: input.agent as Agent.ID,
+          title: input.title,
+          model: input.model as Model.Ref | undefined,
+        },
+        input.signal ? { signal: input.signal } : undefined,
+      );
       return { sessionID: session.id };
     },
 
     async prompt(input) {
-      const accepted = await ctx.session.prompt({
-        sessionID: input.sessionID as Session.ID,
-        text: input.text,
-        delivery: input.delivery,
-        metadata: input.metadata as any,
-        resume: input.resume,
-      });
+      const accepted = await ctx.session.prompt(
+        {
+          sessionID: input.sessionID as Session.ID,
+          id: input.id,
+          text: input.text,
+          delivery: input.delivery,
+          metadata: input.metadata,
+          resume: input.resume,
+        },
+        input.signal ? { signal: input.signal } : undefined,
+      );
       return { messageID: accepted.id };
     },
 
-    async interrupt(sessionID) {
-      await ctx.session.interrupt({ sessionID: sessionID as Session.ID });
+    async interrupt(sessionID, signal) {
+      await ctx.session.interrupt(
+        { sessionID: sessionID as Session.ID },
+        signal ? { signal } : undefined,
+      );
+    },
+
+    async removeSession(sessionID, signal) {
+      await ctx.session.remove(
+        { sessionID: sessionID as Session.ID },
+        signal ? { signal } : undefined,
+      );
     },
   };
 }

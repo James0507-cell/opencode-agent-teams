@@ -154,6 +154,11 @@ const REMOVE_INPUT: Record<string, unknown> = {
       type: "string",
       description: "Teammate name to remove from the roster. Lead-only.",
     },
+    delete_session: {
+      type: "boolean",
+      description:
+        "Also delete the child session (destructive). Defaults to false, leaving the session and its transcript intact.",
+    },
   },
   required: ["name"],
   additionalProperties: false,
@@ -161,7 +166,13 @@ const REMOVE_INPUT: Record<string, unknown> = {
 
 const DISBAND_INPUT: Record<string, unknown> = {
   type: "object",
-  properties: {},
+  properties: {
+    delete_sessions: {
+      type: "boolean",
+      description:
+        "Also delete every teammate child session (destructive). Defaults to false, leaving sessions and transcripts intact.",
+    },
+  },
   additionalProperties: false,
 };
 
@@ -299,6 +310,7 @@ async function assertPermission(
   context: ToolContextLike,
   action: string,
   resources: string[],
+  metadata?: Record<string, unknown>,
 ): Promise<void> {
   await permission.assert({
     sessionID: context.sessionID,
@@ -307,7 +319,8 @@ async function assertPermission(
     resources,
     save: resources,
     source: { type: "tool", messageID: context.messageID, id: context.id },
-  } as any);
+    ...(metadata ? { metadata } : {}),
+  });
 }
 
 export function registerTeamTools(
@@ -332,7 +345,7 @@ export function registerTeamTools(
           task: input.task,
           description: input.description,
           model: input.model,
-        });
+        }, context.signal);
         return {
           ok: true,
           member: result.member,
@@ -345,7 +358,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_list",
     description:
-      "Show the team roster, member status, task counts, queued/delivered messages, and write-scope warnings. Safe to call from the lead or any teammate.",
+      "Show the team roster, member status, task counts, message counts, and write-scope warnings. Safe to call from the lead or any teammate.",
     input: { type: "object", properties: {}, additionalProperties: false },
     execute: async (_input, context) =>
       guarded(async () => ({ ok: true, team: await service.list(context.sessionID) })),
@@ -357,13 +370,15 @@ export function registerTeamTools(
       "Send a durable message to the lead or another teammate. A running target receives steer/queue input; an idle target is resumed. Returns after inbox acceptance, not a reply.",
     input: SEND_INPUT,
     execute: async (input, context) => {
-      await assertPermission(permission, context, "team", [`send:${input.to}`]);
+      await assertPermission(permission, context, "team", ["send"], {
+        target: input.to,
+      });
       return guarded(async () => {
         const result = await service.send(context.sessionID, {
           to: input.to,
           message: input.message,
           delivery: input.delivery,
-        });
+        }, context.signal);
         return {
           ok: true,
           messageID: result.messageID,
@@ -416,11 +431,15 @@ export function registerTeamTools(
       "Interrupt a teammate's current turn. Lead-only. Queued messages stay parked; the teammate remains available for follow-ups.",
     input: INTERRUPT_INPUT,
     execute: async (input, context) => {
-      await assertPermission(permission, context, "team", [
-        `interrupt:${input.to}`,
-      ]);
+      await assertPermission(permission, context, "team", ["interrupt"], {
+        target: input.to,
+      });
       return guarded(async () => {
-        const result = await service.interrupt(context.sessionID, input.to);
+        const result = await service.interrupt(
+          context.sessionID,
+          input.to,
+          context.signal,
+        );
         return { ok: true, member: result.member, team: result.summary };
       });
     },
@@ -429,14 +448,17 @@ export function registerTeamTools(
   editor.add({
     name: "team_remove",
     description:
-      "Remove a teammate from the roster. Lead-only. Interrupts an active turn, releases its in-progress tasks, and fails queued messages addressed to it. The child session itself is left intact.",
+      "Remove a teammate from the roster. Lead-only. Interrupts an active turn, releases its in-progress tasks, and fails queued messages addressed to it. The child session remains unless delete_session is true.",
     input: REMOVE_INPUT,
     execute: async (input, context) => {
-      await assertPermission(permission, context, "team", [
-        `remove:${input.name}`,
-      ]);
+      await assertPermission(permission, context, "team", ["remove"], {
+        name: input.name,
+      });
       return guarded(async () => {
-        const result = await service.removeMember(context.sessionID, input.name);
+        const result = await service.removeMember(context.sessionID, input.name, {
+          signal: context.signal,
+          deleteSession: input.delete_session === true,
+        });
         return { ok: true, ...result };
       });
     },
@@ -445,12 +467,15 @@ export function registerTeamTools(
   editor.add({
     name: "team_disband",
     description:
-      "Disband the team. Lead-only. Interrupts active teammates and deletes the shared roster, tasks, and messages. Child sessions themselves are left intact.",
+      "Disband the team. Lead-only. Interrupts active teammates and deletes the shared roster, tasks, and messages. Child sessions remain unless delete_sessions is true.",
     input: DISBAND_INPUT,
-    execute: async (_input, context) => {
+    execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["disband"]);
       return guarded(async () => {
-        const result = await service.disband(context.sessionID);
+        const result = await service.disband(context.sessionID, {
+          signal: context.signal,
+          deleteSessions: input.delete_sessions === true,
+        });
         return { ok: true, ...result };
       });
     },
@@ -512,9 +537,11 @@ export function registerTeamTools(
       "Apply a compare-and-set task transition. Read the task first and pass its current revision. Claim, complete, release, reopen, edit, reassign, or delete.",
     input: TASK_UPDATE_INPUT,
     execute: async (input, context) => {
-      await assertPermission(permission, context, "team", [
-        `task:${input.id}:${input.action}`,
-      ]);
+      const resource = input.action === "delete" ? "task:delete" : "task:update";
+      await assertPermission(permission, context, "team", [resource], {
+        taskID: input.id,
+        action: input.action,
+      });
       return guarded(async () => {
         const result = await service.updateTask(context.sessionID, {
           id: input.id,

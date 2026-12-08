@@ -122,6 +122,53 @@ describe("team service", () => {
     ).rejects.toThrow(TeamError);
   });
 
+  test("sends stable prompt ids and forwards abort signals", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const child = reviewer.member.sessionID;
+
+    expect(runtime.prompts[0]?.id).toBe(
+      `msg_team_ses_lead_100_assignment_${child}`,
+    );
+
+    const controller = new AbortController();
+    await service.send(
+      child,
+      { to: "lead", message: "I found an issue." },
+      controller.signal,
+    );
+    expect(runtime.prompts.at(-1)?.id).toBe("msg_team_ses_lead_100_msg-1");
+    expect(runtime.prompts.at(-1)?.signal).toBe(controller.signal);
+  });
+
+  test("rejects aborted operations before side effects", async () => {
+    const { runtime, service } = setup();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      service.spawn("ses_lead", { name: "reviewer", task: "Review" }, controller.signal),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(runtime.prompts).toHaveLength(0);
+
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const before = runtime.prompts.length;
+    await expect(
+      service.send(
+        reviewer.member.sessionID,
+        { to: "lead", message: "hello" },
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(runtime.prompts).toHaveLength(before);
+  });
+
   test("runs a claim/complete task flow from a teammate", async () => {
     const { service } = setup();
     const spawned = await service.spawn("ses_lead", {
@@ -191,6 +238,20 @@ describe("team service", () => {
     ).rejects.toThrow(TeamError);
   });
 
+  test("returns a structured error when interrupt fails", async () => {
+    const { runtime, service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    runtime.failNextInterrupt = true;
+
+    try {
+      await service.interrupt("ses_lead", "reviewer");
+      throw new Error("expected interrupt to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(TeamError);
+      expect((error as TeamError).code).toBe("INTERRUPT_FAILED");
+    }
+  });
+
   test("records a failed message when prompt delivery rejects", async () => {
     const { runtime, store, service } = setup();
     const spawned = await service.spawn("ses_lead", {
@@ -245,7 +306,7 @@ describe("team service", () => {
     expect(result.timedOut).toBe(true);
   });
 
-  test("applies session.status and ignores stale event sequences", async () => {
+  test("orders ephemeral status events by created timestamp", async () => {
     const { store, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
       name: "reviewer",
@@ -255,29 +316,216 @@ describe("team service", () => {
 
     await service.handleEvent({
       type: "session.status",
+      created: 200,
       data: { sessionID: child, status: { type: "idle" } },
-      durable: { seq: 5 },
     });
     let team = await store.get("ses_lead");
     expect(team?.members[0]?.status).toBe("inactive");
-    expect(team?.members[0]?.lastEventSeq).toBe(5);
+    expect(team?.members[0]?.lastEventAt).toBe(200);
 
     await service.handleEvent({
       type: "session.status",
+      created: 100,
       data: { sessionID: child, status: { type: "busy" } },
-      durable: { seq: 4 },
     });
     team = await store.get("ses_lead");
     expect(team?.members[0]?.status).toBe("inactive");
 
     await service.handleEvent({
       type: "session.status",
+      created: 300,
       data: { sessionID: child, status: { type: "busy" } },
-      durable: { seq: 6 },
     });
     team = await store.get("ses_lead");
     expect(team?.members[0]?.status).toBe("running");
-    expect(team?.members[0]?.lastEventSeq).toBe(6);
+    expect(team?.members[0]?.lastEventAt).toBe(300);
+  });
+
+  test("orders durable events by sequence and timestamp", async () => {
+    const { store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const child = reviewer.member.sessionID;
+
+    await service.handleEvent({
+      type: "session.execution.failed",
+      created: 100,
+      data: { sessionID: child },
+      durable: { seq: 10 },
+    });
+    let team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("failed");
+    expect(team?.members[0]?.lastEventSeq).toBe(10);
+
+    await service.handleEvent({
+      type: "session.execution.succeeded",
+      created: 100,
+      data: { sessionID: child },
+      durable: { seq: 9 },
+    });
+    team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("failed");
+
+    await service.handleEvent({
+      type: "session.execution.succeeded",
+      created: 90,
+      data: { sessionID: child },
+      durable: { seq: 11 },
+    });
+    team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("failed");
+
+    await service.handleEvent({
+      type: "session.execution.succeeded",
+      created: 200,
+      data: { sessionID: child },
+      durable: { seq: 11 },
+    });
+    team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("inactive");
+    expect(team?.members[0]?.lastEventSeq).toBe(11);
+  });
+
+  test("keeps a failed status visible until a new turn starts", async () => {
+    const { store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const child = reviewer.member.sessionID;
+
+    await service.handleEvent({
+      type: "session.execution.failed",
+      created: 100,
+      data: { sessionID: child, error: { message: "provider exploded" } },
+      durable: { seq: 1 },
+    });
+    await service.handleEvent({
+      type: "session.status",
+      created: 200,
+      data: { sessionID: child, status: { type: "idle" } },
+    });
+    let team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("failed");
+    expect(team?.members[0]?.lastError).toBe("provider exploded");
+
+    await service.handleEvent({
+      type: "session.status",
+      created: 300,
+      data: { sessionID: child, status: { type: "busy" } },
+    });
+    team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("running");
+    expect(team?.members[0]?.lastError).toBeUndefined();
+  });
+
+  test("resync reflects session outcomes and removes deleted sessions", async () => {
+    const { runtime, store, service } = setup();
+    const done = await service.spawn("ses_lead", {
+      name: "done",
+      task: "Finish",
+    });
+    const gone = await service.spawn("ses_lead", {
+      name: "gone",
+      task: "Disappear",
+    });
+    const created = await service.createTask("ses_lead", { subject: "A" });
+    await service.updateTask(gone.member.sessionID, {
+      id: created.task.id,
+      revision: 1,
+      action: "claim",
+    });
+
+    const session = runtime.sessions.get(done.member.sessionID)!;
+    runtime.sessions.set(done.member.sessionID, {
+      ...session,
+      outcome: "succeeded",
+    });
+    runtime.sessions.delete(gone.member.sessionID);
+
+    await service.resync();
+
+    const team = await store.get("ses_lead");
+    expect(
+      team?.members.find((member) => member.name === "done")?.status,
+    ).toBe("inactive");
+    expect(
+      team?.members.find((member) => member.name === "gone")?.status,
+    ).toBe("removed");
+    expect(team?.tasks[0]?.status).toBe("pending");
+    expect(team?.tasks[0]?.owner).toBeUndefined();
+  });
+
+  test("reconnects the event stream and resyncs after a failure", async () => {
+    const { runtime, store } = setup();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      reconnectDelayMs: 5,
+    });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const child = reviewer.member.sessionID;
+    const session = runtime.sessions.get(child)!;
+    runtime.sessions.set(child, { ...session, outcome: "succeeded" });
+
+    let attempts = 0;
+    const ctx = {
+      event: {
+        subscribe: async function* (options: { signal?: AbortSignal }) {
+          attempts += 1;
+          if (attempts === 1) {
+            yield {
+              type: "session.status",
+              created: 1,
+              data: { sessionID: child, status: { type: "busy" } },
+            };
+            throw new Error("simulated stream failure");
+          }
+          await new Promise<void>((resolve) => {
+            if (options.signal?.aborted) return resolve();
+            options.signal?.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+        },
+      },
+    };
+
+    const abort = new AbortController();
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    const watching = service.watch(ctx as any, abort.signal);
+    try {
+      for (let index = 0; index < 100; index += 1) {
+        const team = await store.get("ses_lead");
+        if (attempts >= 2 && team?.members[0]?.status === "inactive") break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+
+      const team = await store.get("ses_lead");
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      expect(team?.members[0]?.status).toBe("inactive");
+    } finally {
+      abort.abort();
+      await watching;
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("list and task-list reads do not create a team", async () => {
+    const { store, service } = setup();
+    const summary = await service.list("ses_lead");
+    expect(summary.members).toEqual([]);
+    expect(summary.title).toBe("No team yet");
+    const tasks = await service.listTasks("ses_lead");
+    expect(tasks.tasks).toEqual([]);
+    expect(await store.list()).toHaveLength(0);
   });
 
   test("creates one team record when two first calls race", async () => {
@@ -366,6 +614,7 @@ describe("team service", () => {
 
     const removed = await service.removeMember("ses_lead", "reviewer");
     expect(runtime.interrupts).toContain(reviewer.member.sessionID);
+    expect(runtime.removedSessions).toEqual([]);
     expect(removed.releasedTasks).toEqual(["task-1"]);
     expect(removed.failedMessages).toBe(1);
     expect(removed.member.status).toBe("removed");
@@ -393,6 +642,21 @@ describe("team service", () => {
     ).rejects.toThrow(TeamError);
   });
 
+  test("deletes the child session only when remove requests it", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+
+    const removed = await service.removeMember("ses_lead", "reviewer", {
+      deleteSession: true,
+    });
+    expect(removed.sessionDeleteError).toBeUndefined();
+    expect(runtime.removedSessions).toEqual([reviewer.member.sessionID]);
+    expect(runtime.sessions.has(reviewer.member.sessionID)).toBe(false);
+  });
+
   test("disbands a team and interrupts active members", async () => {
     const { runtime, store, service } = setup();
     const one = await service.spawn("ses_lead", { name: "one", task: "One" });
@@ -400,12 +664,26 @@ describe("team service", () => {
 
     const result = await service.disband("ses_lead");
     expect(result.interrupted.sort()).toEqual(["one", "two"]);
+    expect(result.deletedSessions).toEqual([]);
+    expect(runtime.removedSessions).toEqual([]);
     expect(runtime.interrupts.sort()).toEqual(
       [one.member.sessionID, two.member.sessionID].sort(),
     );
     expect(await store.get("ses_lead")).toBeUndefined();
-    await expect(service.list(one.member.sessionID)).rejects.toThrow(TeamError);
+    expect((await service.list(one.member.sessionID)).members).toEqual([]);
     await expect(service.disband("ses_lead")).rejects.toThrow(TeamError);
+  });
+
+  test("deletes child sessions only when disband requests it", async () => {
+    const { runtime, service } = setup();
+    const one = await service.spawn("ses_lead", { name: "one", task: "One" });
+    const two = await service.spawn("ses_lead", { name: "two", task: "Two" });
+
+    const result = await service.disband("ses_lead", { deleteSessions: true });
+    expect(result.deletedSessions.sort()).toEqual(["one", "two"]);
+    expect(runtime.removedSessions.sort()).toEqual(
+      [one.member.sessionID, two.member.sessionID].sort(),
+    );
   });
 
   test("hydrate reconciles missing sessions, releases tasks, and prunes messages", async () => {

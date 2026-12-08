@@ -33,7 +33,19 @@ function createFakeContext() {
     location: { directory: "/tmp/team-test" },
     storage,
     permission: { assert: async () => {} },
-    event: { subscribe: async function* () {} },
+    event: {
+      subscribe: async function* (options?: { signal?: AbortSignal }) {
+        await new Promise<void>((resolve) => {
+          if (options?.signal?.aborted) {
+            resolve();
+            return;
+          }
+          options?.signal?.addEventListener("abort", () => resolve(), {
+            once: true,
+          });
+        });
+      },
+    },
     tool: {
       transform: async (callback: (editor: { add: (tool: ToolDefinition) => void }) => void) => {
         callback({ add: (tool) => tools.push(tool) });
@@ -112,12 +124,15 @@ describe("plugin registration", () => {
     storage.failScan = true;
     const errorSpy = spyOn(console, "error").mockImplementation(() => {});
 
+    let cleanup: (() => void) | undefined;
     try {
-      await plugin.setup(ctx as any);
+      const result = await plugin.setup(ctx as any);
+      cleanup = typeof result === "function" ? result : undefined;
     } finally {
       errorSpy.mockRestore();
     }
 
     expect(tools).toHaveLength(12);
+    if (cleanup) await cleanup();
   });
 });

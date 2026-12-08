@@ -70,6 +70,68 @@ describe("team store", () => {
     expect(normalized?.nextTaskNumber).toBe(1);
     expect(normalizeTeam(null)).toBeUndefined();
   });
+
+  test("normalizes nested records, drops invalid entries, and recovers counters", () => {
+    const normalized = normalizeTeam({
+      id: "ses_lead",
+      leadSessionID: "ses_lead",
+      members: [
+        {
+          name: "reviewer",
+          sessionID: "ses_reviewer",
+          agent: "general",
+          status: "bogus",
+        },
+        { name: "incomplete" },
+      ],
+      tasks: [
+        {
+          id: "task-5",
+          subject: "A task",
+          status: "bogus",
+          revision: 0,
+          blockedBy: ["task-1", 4],
+          writeScopes: ["src/auth", null],
+        },
+        { id: "broken" },
+      ],
+      messages: [
+        {
+          id: "msg-7",
+          from: { sessionID: "ses_a", name: "a" },
+          to: { sessionID: "ses_b", name: "b" },
+          text: "hello",
+          status: "bogus",
+        },
+        { id: "broken" },
+      ],
+      nextTaskNumber: 2,
+      nextMessageNumber: 2,
+    });
+
+    expect(normalized?.members).toHaveLength(1);
+    expect(normalized?.members[0]?.status).toBe("inactive");
+    expect(normalized?.tasks).toHaveLength(1);
+    expect(normalized?.tasks[0]?.status).toBe("pending");
+    expect(normalized?.tasks[0]?.revision).toBe(1);
+    expect(normalized?.tasks[0]?.blockedBy).toEqual(["task-1"]);
+    expect(normalized?.tasks[0]?.writeScopes).toEqual(["src/auth"]);
+    expect(normalized?.messages).toHaveLength(1);
+    expect(normalized?.messages[0]?.status).toBe("failed");
+    expect(normalized?.nextTaskNumber).toBe(6);
+    expect(normalized?.nextMessageNumber).toBe(8);
+  });
+
+  test("rejects a storage scan that repeats its cursor", async () => {
+    const storage: StorageLike = {
+      get: async () => undefined,
+      set: async () => {},
+      remove: async () => {},
+      scan: async () => ({ entries: [], next: "same-cursor" }),
+    };
+    const store = new PluginStorageTeamStore(storage);
+    await expect(store.list()).rejects.toThrow("repeated cursor");
+  });
 });
 
 describe("config", () => {
