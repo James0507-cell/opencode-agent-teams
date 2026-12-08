@@ -95,7 +95,7 @@
 ### Beta gate
 
 - [x] All MVP gate items.
-- [x] TUI panel (read-only; command/no-team state live-verified, full roster manual) or equivalent live observability.
+- [x] TUI panel (read-only; command, no-team state, and a one-member roster live-verified; long-roster scrolling manual) or equivalent live observability.
 - [x] Budget/cost visibility and optional per-member cap (cost guard live check blocked by a zero-cost provider; automated coverage).
 - [ ] At least one external user trial.
 

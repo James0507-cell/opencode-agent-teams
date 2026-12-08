@@ -225,11 +225,11 @@ A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface. A
 | Structured result, invalid | PASS — `valid:false`, `errors:[{path:"/answer",message:"must be number"}]` |
 | Usage regression | PASS — `cost`, `tokens`, and `hasResultSchema` visible; usage can lag one refresh |
 | Cost guard | **BLOCKED** — the test provider reports `cost: 0` for every session, so a `$0.000001` cap cannot trip; automated tests cover the guard |
-| TUI command + panel | PASS (partial) — palette command opened the panel; no-team state rendered in a real terminal; full roster rendering not exercised |
+| TUI command + panel | PASS — palette command opened the panel; no-team state and a real one-member roster (generation, counts, status, cost) rendered in a terminal; long-roster scrolling remains manual |
 
 The `explore` failure is an agent-policy limitation, not a transport bug: its ruleset denies `*/*` after the allowlist, so plugin team tools are not visible to the child. The plugin now validates the target agent's tool policy at spawn and rejects agents that cannot use the required team tools (`team_list`, `team_send`, `team_task_list`, `team_task_update`). Use `general` or another agent whose policy allows those tools.
 
-Not yet live-tested: the cost guard (the test provider reports `$0` cost for every session, so the cap cannot trip; covered by automated tests), full roster rendering in the TUI, and interactive panel actions (there are none by design).
+Not yet live-tested: the cost guard (the test provider reports `$0` cost for every session, so the cap cannot trip; covered by automated tests), and long-roster TUI scrolling (empty and one-member states rendered correctly).
 
 Worktree isolation and cleanup were live-tested in a scratch Git repository:
 `team_spawn({worktree:true})` placed the child in the worktree, and
@@ -237,7 +237,8 @@ Worktree isolation and cleanup were live-tested in a scratch Git repository:
 
 Agent policy, structured results, and usage were live-tested on the pre-merge
 `9546559` snapshot; the merged code paths are unchanged. The TUI command was
-opened in a real terminal session and rendered the no-team state correctly.
+opened in a real terminal and rendered both the no-team state and a live
+one-member roster with generation, counts, status, and cost.
 
 ### 3.7 Remaining live tests
 
@@ -245,7 +246,7 @@ opened in a real terminal session and rendered the no-team state correctly.
 |---|---|
 | Structured result + schema rejection | PASS live (valid and invalid cases). |
 | Cost guard trip and send refusal | BLOCKED live: the test provider reports `$0` cost for every session; automated tests cover the guard. |
-| TUI command + panel | PASS partial: command palette and no-team state verified in a real terminal; full roster rendering still manual. |
+| TUI command + panel | PASS: command palette, no-team state, and a one-member roster rendered in a real terminal; long-roster scrolling is manual. |
 | Message failure path | Automated coverage; simulate a deleted target and confirm `failed` status live. |
 | Abort/timeout | Automated coverage; confirm `team_wait` resolves on abort and timeout live. |
 
