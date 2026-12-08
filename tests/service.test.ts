@@ -352,12 +352,13 @@ describe("team service", () => {
     await service.handleEvent({
       type: "session.execution.failed",
       created: 100,
-      data: { sessionID: child },
+      data: { sessionID: child, error: { message: "first failure" } },
       durable: { seq: 10 },
     });
     let team = await store.get("ses_lead");
     expect(team?.members[0]?.status).toBe("failed");
     expect(team?.members[0]?.lastEventSeq).toBe(10);
+    expect(team?.members[0]?.lastError).toBe("first failure");
 
     await service.handleEvent({
       type: "session.execution.succeeded",
@@ -395,6 +396,7 @@ describe("team service", () => {
     team = await store.get("ses_lead");
     expect(team?.members[0]?.status).toBe("inactive");
     expect(team?.members[0]?.lastEventSeq).toBe(11);
+    expect(team?.members[0]?.lastError).toBeUndefined();
   });
 
   test("keeps a failed status visible until a new turn starts", async () => {

@@ -705,7 +705,11 @@ export class TeamService {
           team.updatedAt = this.now();
           dirty = true;
         }
-        if (nextStatus === "running") {
+        if (
+          nextStatus === "running" ||
+          event.type === "session.execution.succeeded" ||
+          event.type === "session.execution.interrupted"
+        ) {
           if (member.lastError) {
             member.lastError = undefined;
             dirty = true;
@@ -740,30 +744,37 @@ export class TeamService {
   async resync(): Promise<void> {
     const teams = await this.store.list();
     for (const team of teams) {
-      this.indexTeam(team);
-      let dirty = false;
-      for (const member of team.members) {
-        if (member.status === "removed") continue;
-        let session: Awaited<ReturnType<TeamRuntime["getSession"]>>;
-        try {
-          session = await this.runtime.getSession(member.sessionID);
-        } catch (error) {
-          console.error(
-            "[agent-teams] resync could not verify teammate session",
-            member.sessionID,
-            error,
-          );
-          continue;
+      await this.locks.run(team.id, async () => {
+        const current = await this.store.get(team.id);
+        if (!current) {
+          this.forgetTeam(team);
+          return;
         }
-        if (!session) {
-          this.markMemberRemoved(team, member);
-          dirty = true;
+        this.indexTeam(current);
+        let dirty = false;
+        for (const member of current.members) {
+          if (member.status === "removed") continue;
+          let session: Awaited<ReturnType<TeamRuntime["getSession"]>>;
+          try {
+            session = await this.runtime.getSession(member.sessionID);
+          } catch (error) {
+            console.error(
+              "[agent-teams] resync could not verify teammate session",
+              member.sessionID,
+              error,
+            );
+            continue;
+          }
+          if (!session) {
+            this.markMemberRemoved(current, member);
+            dirty = true;
+          }
         }
-      }
-      if (dirty) {
-        team.updatedAt = this.now();
-        await this.store.put(team);
-      }
+        if (dirty) {
+          current.updatedAt = this.now();
+          await this.store.put(current);
+        }
+      });
     }
     this.notifier.notifyAll();
   }
@@ -796,6 +807,7 @@ export class TeamService {
             data?: {
               sessionID?: string;
               status?: { type?: string } | undefined;
+              error?: { message?: string } | undefined;
             };
             durable?: { seq?: number };
           };

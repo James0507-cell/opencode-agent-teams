@@ -231,6 +231,7 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
   if (typeof value.id !== "string" || typeof value.leadSessionID !== "string") {
     return undefined;
   }
+  if (value.id !== value.leadSessionID) return undefined;
   const now = Date.now();
   const createdAt = asNumber(value.createdAt) ?? now;
   const members = asArray<unknown>(value.members)

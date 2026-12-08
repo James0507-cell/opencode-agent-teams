@@ -38,7 +38,7 @@ $ tsc --noEmit
 $ bun test
  90 pass
  0 fail
- 320 expect() calls
+ 322 expect() calls
 Ran 90 tests across 10 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
