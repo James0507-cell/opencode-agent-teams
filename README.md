@@ -1,6 +1,6 @@
 # OpenCode Agent Teams
 
-**Status:** 0.2.0 — hardened server-side core. Unit, coordinator, tool-layer, and runtime-adapter tests cover the full surface. Live-smoke-tested against **OpenCode 2.4.5** for plugin load, `team_list`, `team_spawn`, `team_wait`, and the automatic child report. Peer messaging, live task-board flows, remove/disband, permission denial, and restart are covered by automated tests; live validation for those paths remains.
+**Status:** 0.2.0 — hardened server-side core. Unit, coordinator, tool-layer, and runtime-adapter tests cover the full surface. Live-smoke-tested against **OpenCode 2.4.5** for plugin load, `team_list`, `team_spawn`, `team_wait`, and the automatic child report; see [Testing & validation](docs/06-testing-and-validation.md) for exact scope. Peer messaging, live task-board flows, remove/disband, permission denial, and restart are covered by automated tests; live validation for those paths remains.
 
 **Repository:** <https://github.com/James0507-cell/opencode-agent-teams>
 
