@@ -369,7 +369,15 @@ export class TeamService {
     actorSessionID: string,
     filter?: { id?: string; status?: MessageStatus; limit?: number },
   ): Promise<{ messages: TeamMessage[]; total: number }> {
-    const team = await this.resolveTeam(actorSessionID, false);
+    let team: TeamRecord;
+    try {
+      team = await this.resolveTeam(actorSessionID, false);
+    } catch (error) {
+      if (isTeamNotFound(error) && !filter?.id) {
+        return { messages: [], total: 0 };
+      }
+      throw error;
+    }
     if (filter?.id) {
       const message = team.messages.find((item) => item.id === filter.id);
       if (!message) {

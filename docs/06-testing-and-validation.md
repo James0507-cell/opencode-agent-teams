@@ -38,7 +38,7 @@ $ tsc --noEmit
 $ bun test
  90 pass
  0 fail
- 319 expect() calls
+ 320 expect() calls
 Ran 90 tests across 10 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
@@ -212,12 +212,12 @@ Unit and tool-layer coverage now exercise these paths, but a real server has not
 | FR-2 Child sessions with parentID | Service + live | Pass |
 | FR-3 Unique valid names | Names + service | Pass |
 | FR-4 Agent mode check | Service | Pass |
-| FR-5 Durable roster/tasks/messages | Store + live | Pass |
+| FR-5 Durable roster/tasks/messages | Store + live roster | Pass (unit); live tasks/messages pending |
 | FR-6 Revision CAS | Task board + service | Pass |
 | FR-7 Acyclic dependencies | Task board | Pass |
-| FR-8 Store-before-deliver messaging | Service | Pass |
-| FR-9 Event-driven wait | Service + live | Pass |
-| FR-10 Lead-only interrupt | Service | Pass |
+| FR-8 Store-before-deliver messaging | Service | Pass (unit); live peer pending |
+| FR-9 Event-driven wait | Service + live invocation | Pass (unit); completion event live pending |
+| FR-10 Lead-only interrupt | Service | Pass (unit); live pending |
 | FR-11 Caps | Config + task board + service | Pass |
 | FR-12 Membership/mode gating | Service + tools | Pass |
 | FR-13 Write-scope warnings | Task board | Pass |
@@ -235,7 +235,7 @@ Unit and tool-layer coverage now exercise these paths, but a real server has not
 | NFR-7 Permission rejection propagates | Tools `assertPermission` | Pass |
 | NFR-8 Load without model call | Plugin test + live load | Pass |
 | NFR-9 No secret logging | Code review | Pass |
-| NFR-10 Limits documented | README/docs | Pass |
+| NFR-10 Limits documented | README/docs + `team_list` description | Pass |
 
 ---
 

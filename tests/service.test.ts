@@ -533,6 +533,8 @@ describe("team service", () => {
     expect(summary.title).toBe("No team yet");
     const tasks = await service.listTasks("ses_lead");
     expect(tasks.tasks).toEqual([]);
+    const messages = await service.listMessages("ses_lead");
+    expect(messages.messages).toEqual([]);
     expect(await store.list()).toHaveLength(0);
   });
 

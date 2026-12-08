@@ -358,7 +358,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_list",
     description:
-      "Show the team roster, member status, task counts, message counts, and write-scope warnings. Safe to call from the lead or any teammate.",
+      "Show the team roster, member status, task counts, message counts, and write-scope warnings. Safe to call from the lead or any teammate. Single server process; all members share one checkout; write scopes are advisory.",
     input: { type: "object", properties: {}, additionalProperties: false },
     execute: async (_input, context) =>
       guarded(async () => ({ ok: true, team: await service.list(context.sessionID) })),
