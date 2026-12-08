@@ -228,8 +228,13 @@ Acceptance:
 | FR-23 | Stale events cannot regress member status. | Should |
 | FR-24 | Task updates reject a stale team generation. | Must |
 | FR-25 | Malformed tool inputs return a structured error, not a raw exception. | Must |
-| FR-15 | A TUI/GUI task panel. | Later |
-| FR-16 | Fork-context teammates. | Later |
+| FR-26 | Per-member usage is visible; an optional cost cap fails/interrupts an over-budget member and refuses new work. | Should |
+| FR-27 | A teammate's last reply can be validated against an optional JSON Schema. | Should |
+| FR-28 | A teammate can be spawned in an optional isolated Git worktree with explicit cleanup. | Should |
+| FR-29 | A spawn can optionally prepend a capped, text-only parent-context excerpt (not a fork). | Could |
+| FR-30 | Spawn rejects agents whose permission policy denies the team tools. | Must |
+| FR-15 | A read-only TUI team panel. | Done (0.3.0) |
+| FR-16 | Fork-context teammates. | Later (blocked by API; see ADR 0007) |
 | FR-17 | External subagent backends. | Later |
 | FR-18 | Multi-process task-board coordination. | Later |
 

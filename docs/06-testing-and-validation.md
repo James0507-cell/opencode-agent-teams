@@ -264,19 +264,28 @@ one-member roster with generation, counts, status, and cost.
 | FR-6 Revision CAS | Task board + service | Pass |
 | FR-7 Acyclic dependencies | Task board | Pass |
 | FR-8 Store-before-deliver messaging | Service + live peer | Pass |
-| FR-9 Event-driven wait | Service + live invocation | Pass (unit); completion event live pending |
+| FR-9 Event-driven wait | Service + live waits | Pass |
 | FR-10 Lead-only interrupt | Service + live | Pass |
 | FR-11 Caps | Config + task board + service | Pass |
 | FR-12 Active-membership gating | Service + tools | Pass |
 | FR-13 Write-scope warnings | Task board | Pass |
-| FR-14 Hydration without auto-resume | Service + store | Pass (unit); live pending |
-| FR-19 Lead-only removal | Service + tools | Pass |
-| FR-20 Lead-only disband | Service + tools | Pass |
+| FR-14 Hydration without auto-resume | Service + store + live restart | Pass |
+| FR-19 Lead-only removal | Service + tools + live | Pass |
+| FR-20 Lead-only disband | Service + tools + live | Pass |
 | FR-21 Bounded message retention | Messages + service | Pass |
 | FR-22 Message inspection/recovery | Tools + service | Pass |
 | FR-23 Event ordering guard | Service | Pass |
 | FR-24 Stale generation rejection | Task board + service | Pass |
 | FR-25 Input validation | Validation + service + tools | Pass |
+| FR-26 Usage and cost cap | Service + config + tools + live usage/unit cap | Pass (cap trip blocked live by zero-cost provider) |
+| FR-27 Structured results | Service + tools + live valid/invalid | Pass |
+| FR-28 Worktree isolation | Service + runtime + live create/remove | Pass |
+| FR-29 Parent-context handoff | Service + runtime + prompt tests | Pass |
+| FR-30 Agent tool-policy check | Agent policy + service + live rejection | Pass |
+| FR-15 Read-only TUI panel | State/RPC tests + live terminal render | Pass |
+| FR-16 Fork-context teammates | ADR 0007; no server-plugin API | Blocked |
+| FR-17 External backends | — | Later |
+| FR-18 Multi-process coordination | — | Later |
 | NFR-1 Typecheck | `bun run typecheck` | Pass |
 | NFR-2 No-network unit tests | `bun test` | Pass |
 | NFR-3 Runtime seam | FakeRuntime | Pass |
@@ -314,7 +323,7 @@ Use a scratch project and a cheap model.
 ## 6. Known gaps
 
 - Structured-result and cost-guard live checks are still running; automated coverage exists.
-- The TUI panel has not been visually inspected in an interactive terminal; typecheck, module import, DTO projection, and RPC handler are covered.
+- The TUI panel rendered the no-team and one-member states; long-roster scrolling remains manual.
 - No multi-process test (out of scope).
 - `team_wait` wakes on any team event, not only the caller's inbox.
 - Status is event-driven: `team_list` can show `running` until the next event is delivered. Durable sequences prevent regressions, not lag.
