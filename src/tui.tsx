@@ -430,8 +430,8 @@ function TeamPanel(props: {
 }
 
 /**
- * TUI entry. The same plugin id as the server part keeps registration and
- * shutdown logging coherent, but this module is loaded only from `./tui`.
+ * TUI entry. The server part and TUI part are separate plugin ids; this module
+ * is loaded only from `./tui`.
  */
 export default Plugin.define({
   id: "opencode-agent-teams.tui",
@@ -448,7 +448,10 @@ export default Plugin.define({
         };
       }
       try {
-        const output = await rpc.state({ teamID });
+        const output = await rpc.state(
+          { teamID },
+          { location: context.location },
+        );
         return { status: "ready", output };
       } catch (error) {
         const message = errorText(error);
