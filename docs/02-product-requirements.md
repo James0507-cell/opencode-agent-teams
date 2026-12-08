@@ -159,8 +159,9 @@ Acceptance:
 - A task is claimable only when pending and all blockers are completed.
 - Claims set an owner and `in_progress`.
 - Completion requires ownership or lead authority and satisfied dependencies.
-- Reopening a completed blocker is rejected while a dependent is in progress.
+- Reopening a completed blocker is rejected while a dependent is in progress or completed.
 - Deleting a blocker is rejected while live tasks depend on it.
+- A completed task cannot be edited to add an incomplete dependency.
 - Release/reopen/delete increment the revision; no per-revision history is retained.
 - `maxTasks` is enforced (default 256).
 

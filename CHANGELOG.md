@@ -17,7 +17,10 @@ All notable changes to this project are documented here.
 - Per-team `generation` and per-task generation guards, rejecting stale snapshots after a team is re-created.
 - Coarse permission resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`) with target/action metadata.
 - Runtime input validation with structured `INVALID_ARGUMENT` errors and payload caps.
-- Dependency integrity: `complete`/`reassign` re-check dependencies; deleting a blocker with non-deleted dependents is rejected, and reopening is rejected while a dependent is in progress.
+- Dependency integrity: `complete`/`reassign` re-check dependencies; deleting a blocker with non-deleted dependents is rejected, and reopening is rejected while a dependent is in progress or completed. Completed tasks cannot gain incomplete dependencies.
+- Empty optional descriptions are accepted and can clear a task/spawn description; required text remains non-empty.
+- Future-schema or corrupt storage records are reported and never overwritten.
+- Legacy teams without a location are adopted only by a location that can see their lead; other locations skip them.
 - Wait version counter closes the notify-before-registration race; aborts are reported as `aborted` rather than `timedOut`.
 - Resync restores running/failed/inactive state from session timestamps/outcome and verifies the lead session.
 - `team_remove`/`team_disband` include destructive flags in permission metadata and attempt interrupts regardless of cached status.
@@ -45,7 +48,7 @@ All notable changes to this project are documented here.
 
 ### Tests
 
-- Expanded from 30 to 111 tests across 10 files, including tool handlers, permissions, runtime adapter, concurrency, event sequencing, restart recovery, reconnect, and retention.
+- Expanded from 30 to 117 tests across 10 files, including tool handlers, permissions, runtime adapter, concurrency, event sequencing, restart recovery, reconnect, and retention.
 
 ## [0.1.0] — 2026-12-08
 

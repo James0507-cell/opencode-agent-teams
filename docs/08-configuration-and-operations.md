@@ -117,6 +117,8 @@ Reads never resume work. After a restart, surviving members are marked inactive,
 | Stale generation | `TEAM_GENERATION_CHANGED` / `TASK_GENERATION_MISMATCH` | The team was disbanded/re-created or the task belongs to an old incarnation. Re-read the roster/task. |
 | Malformed tool input | `INVALID_ARGUMENT` | A field had the wrong type or exceeded a limit. Check the tool schema. |
 | Task blocked by a dependent | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS` | Remove dependent edges or stop the dependent task before deleting/reopening the blocker. |
+| Unsupported storage record | `TEAM_SCHEMA_UNSUPPORTED` / `TEAM_RECORD_UNREADABLE` | A future-version or corrupt team record is present. Do not overwrite it; inspect/migrate plugin storage. |
+| Empty description rejected | `INVALID_ARGUMENT` | Optional descriptions may be empty; required text, names, and IDs may not. |
 | Task cannot be claimed | `TASK_BLOCKED` | A `blocked_by` dependency is not completed. Wait for the owner to complete it. |
 | Spawn persistence failed | `SPAWN_STORE_FAILED` | The child session could not be recorded; the plugin attempted to remove it. Retry after checking storage. |
 | Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed`. Inspect it with `team_message_list` and resend if needed. |

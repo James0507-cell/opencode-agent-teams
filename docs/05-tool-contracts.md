@@ -483,7 +483,7 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 | `reassign` | `pending`/`in_progress` | lead only | owner set, `in_progress` |
 | `delete` | any live task | owner or lead | `deleted` tombstone, owner cleared |
 
-Every mutation increments `revision` by one. A stale revision or generation fails before mutation. `complete` and `reassign` re-check dependencies. Deleting a blocker with any non-deleted dependent is rejected; reopening is rejected while a dependent is in progress.
+Every mutation increments `revision` by one. A stale revision or generation fails before mutation. `complete` and `reassign` re-check dependencies. Deleting a blocker with any non-deleted dependent is rejected; reopening is rejected while a dependent is in progress or completed. A completed task cannot be edited to add an incomplete dependency.
 
 ### Errors
 

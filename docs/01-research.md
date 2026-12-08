@@ -133,7 +133,7 @@ Important details discovered:
 
 ```sh
 bun run typecheck   # pass
-bun test            # 111 pass, 0 fail across 10 files
+bun test            # 117 pass, 0 fail across 10 files
 bun run smoke       # plugin smoke ok: opencode-agent-teams
 ```
 

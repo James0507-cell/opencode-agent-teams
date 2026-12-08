@@ -332,7 +332,7 @@ Task updates require the caller's `generation` and `revision`. The task board ch
 7. Persists changed teams.
 8. Does **not** auto-resume work or replay queued messages.
 
-Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. A missing lookup is retried once before it is treated as confirmed deletion. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
+Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. A missing lookup is retried once before it is treated as confirmed deletion. Legacy records without a `location` are adopted only by a location that can see their lead; otherwise they are skipped, not deleted. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
 
 ### 5.4 Multi-process
 
@@ -377,7 +377,8 @@ Each teammate runs under the target agent's permission rules plus the session-sc
 | Stale team/task generation | `TEAM_GENERATION_CHANGED` / `TASK_GENERATION_MISMATCH`; the caller re-reads. |
 | Malformed tool input | `INVALID_ARGUMENT`; no mutation. |
 | Dependency cycle/missing | `TASK_CYCLE` / `TASK_DEPENDENCY_NOT_FOUND`. |
-| Delete/reopen with dependents | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS`. |
+| Delete/reopen with dependents | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS`; completed tasks cannot gain incomplete dependencies. |
+| Unsupported/corrupt storage record | `TEAM_SCHEMA_UNSUPPORTED` / `TEAM_RECORD_UNREADABLE`; the record is not overwritten. |
 | Spawn persistence fails | Child session removed best-effort; `SPAWN_STORE_FAILED`. |
 | Event subscription ends | Plugin logs the failure; tools still work from storage. |
 | Restart | Confirmed-missing members removed; surviving members inactive; no auto-resume. |
