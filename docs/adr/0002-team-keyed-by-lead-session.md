@@ -1,6 +1,6 @@
 # ADR 0002 — A team is keyed by the lead session ID
 
-**Status:** Accepted  
+**Status:** Accepted
 **Date:** 2026-12-08
 
 ## Context
@@ -25,10 +25,12 @@ Use the **lead session ID as the team ID**. There is no separate team service.
 
 ## Consequences
 
-- A team cannot outlive its lead session.
+- The team is keyed by and led by the lead session ID. There is no ownership transfer.
+- Team storage remains until `team_disband` or deletion of the lead session; deleting the lead session removes the shared record.
+- Members lose access when the team is disbanded or they are removed, even though their child sessions remain.
 - Multiple teams in one project are possible, one per lead session.
 - A project-level shared team would need a different identity and a separate membership model.
-- `team_list` from an unknown root session implicitly creates an empty team, matching DSH's implicit-team behavior.
+- `team_task_create` from an unknown root session creates an empty team on demand; `team_list` and `team_task_list` are read-only and do not write storage.
 
 ## Revisit when
 

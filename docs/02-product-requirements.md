@@ -1,7 +1,7 @@
 # Product requirements
 
-**Product:** OpenCode Agent Teams  
-**Status:** MVP scaffold; server-side core implemented and live-tested against OpenCode 2.4.5.
+**Product:** OpenCode Agent Teams
+**Status:** 0.2.0 server-side core hardened and unit-tested against OpenCode 2.4.5; live multi-agent validation and UI remain.
 
 ---
 
@@ -26,7 +26,7 @@ DeepSeek Harness demonstrates a useful shape for solving this: keep the ordinary
 
 ### Primary goals
 
-1. Let a lead session create named teammates with independent context, model, and permissions.
+1. Let a lead session create named teammates with independent context and model selection.
 2. Let the lead and teammates coordinate through a durable shared task board.
 3. Let teammates message the lead and each other without routing everything through the lead.
 4. Provide wait and interrupt controls so the lead can collect results and stop runaway work.
@@ -37,7 +37,7 @@ DeepSeek Harness demonstrates a useful shape for solving this: keep the ordinary
 
 1. Mirror the current DSH Agent Teams model where it is a good fit.
 2. Keep the runtime seam testable with a fake implementation.
-3. Make the plugin safe by default: opt-in, capped, permission-checked, single-process.
+3. Make the plugin safe by default: enabled but explicitly disableable, capped, permission-checked, single-process.
 4. Leave room for a TUI/GUI task panel and fork-context teammates.
 
 ### Non-goals (MVP)
@@ -48,7 +48,7 @@ DeepSeek Harness demonstrates a useful shape for solving this: keep the ordinary
 - Exactly-once messaging.
 - External agent backends (Claude Code, Codex, ACP).
 - A full web application or a separate team service.
-- Automatic task ownership release on inactivity or failure.
+- Automatic task ownership release on ordinary inactivity; ownership is released on member removal, confirmed session deletion, or explicit release.
 
 ---
 
@@ -193,7 +193,7 @@ Acceptance:
 - `maxMembers`, `maxTasks`, and `maxMessageBytes` are enforced.
 - Spawn uses the `subagent` permission action.
 - Coordination actions use a `team` permission action.
-- Teammates inherit the child session's permissions; no permission escalation is introduced.
+- Each teammate runs under the target agent's permission rules plus the session-scoped rules in effect when the child session is created. The plugin adds no grants and passes no per-teammate permissions override.
 
 ---
 
@@ -215,6 +215,11 @@ Acceptance:
 | FR-12 | Tools are gated by team membership and mode. | Must |
 | FR-13 | Write-scope overlaps produce warnings, not locks. | Should |
 | FR-14 | Restart hydrates state without auto-resuming. | Should |
+| FR-19 | The lead can remove a member; its tasks are released and queued mail is failed. | Must |
+| FR-20 | The lead can disband a team while child sessions remain. | Must |
+| FR-21 | Message history is bounded; queued messages are never pruned. | Must |
+| FR-22 | Retained messages and individual message text are inspectable. | Must |
+| FR-23 | Stale events cannot regress member status. | Should |
 | FR-15 | A TUI/GUI task panel. | Later |
 | FR-16 | Fork-context teammates. | Later |
 | FR-17 | External subagent backends. | Later |
@@ -249,11 +254,13 @@ For the MVP:
 - A stale task update is rejected with the current revision.
 - The plugin loads and `team_list` works in a clean OpenCode project.
 - `bun run check` is green.
+- Removing a member releases its tasks; disband clears shared state.
+- Queued messages survive retention and can be inspected.
 
 Later:
 
 - Live multi-agent task-board test with 3 teammates.
-- Restart-recovery test with queued messages.
+- Live restart-recovery test with queued messages.
 - TUI panel usable for a full task cycle.
 - No P1 data-loss bugs in a 1-hour team run.
 
@@ -261,21 +268,22 @@ Later:
 
 ## 8. Scope
 
-### MVP (current scaffold)
+### MVP (0.2.0)
 
-- 9 tools.
-- Roster, task board, messaging, wait, interrupt.
-- Durable storage and hydration.
-- Caps, permissions, config.
-- Unit tests and live `spawn/list/wait` validation.
+- 12 tools.
+- Roster, task board, messaging, message inspection, wait, interrupt, removal, disband.
+- Durable storage, bounded retention, restart reconciliation.
+- Caps, permissions, config, event ordering.
+- Unit, tool-layer, adapter, and live `spawn/list/wait` validation.
 
 ### Beta
 
 - Live multi-agent messaging and task-board tests.
-- Restart reconciliation and pending-message delivery.
+- Live restart reconciliation.
 - TUI task panel.
 - Better error diagnostics and event logging.
 - Fork-context teammate support.
+- Cost/token visibility.
 
 ### Later
 

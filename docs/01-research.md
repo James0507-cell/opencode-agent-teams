@@ -1,7 +1,7 @@
 # Research and validation
 
-**Date:** 2026-12-08  
-**Target:** OpenCode 2.4.5, `@opencode/plugin` 2.4.5  
+**Date:** 2026-12-08
+**Target:** OpenCode 2.4.5, `@opencode/plugin` 2.4.5
 **Reference design:** DeepSeek Harness (dsh), current Agent Teams subsystem (experimental).
 
 ---
@@ -80,7 +80,7 @@ The current design is **not** a separate orchestrator. It is a durable shared ta
 - Peer messaging uses standard `send_message`.
 - `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`.
 - Tasks have `revision` (CAS), `blockedBy`, advisory `writeScopes`, and statuses `pending` / `in_progress` / `completed` / `deleted`.
-- `maxTasks` default 256; Team mode opt-in, off by default.
+- `maxTasks` default 256; the plugin is enabled by default, and `enabled: false` loads it without registering team tools.
 - Tasks persist in the lead session log and replay into an `agentTeam` projection.
 - Known limits: one process, shared checkout, no worktree isolation, no filesystem lock, no automatic ownership release, task changes do not wake agents.
 
@@ -120,7 +120,7 @@ Important details discovered:
 1. **Build a plugin, not an MCP server.** Only a server plugin can create child sessions, prompt them, subscribe to their events, and use plugin storage without external API auth or a second process.
 2. **Use the current DSH Team model.** Team ID = lead session ID; teammates are ordinary child sessions; add a shared task board and a control surface. Do not build a separate roster/mailbox authority.
 3. **Keep a runtime seam.** The coordinator depends on a small `TeamRuntime` interface, so unit tests use a fake and production uses the OpenCode adapter.
-4. **Use at-least-once messaging.** Store the message before prompt delivery, record `queued` → `delivered`/`failed`, and document the lack of exactly-once semantics.
+4. **Use store-before-deliver, acceptance-based messaging.** Store the message before prompt delivery, record `queued` → `delivered`/`failed`, bound retention, and document the lack of exactly-once semantics. Queued messages remain inspectable for manual retry.
 5. **Serialize task mutations per team.** Use an in-process mutex plus revision checks. A multi-process CAS is out of scope for the MVP.
 6. **Gate team tools at execution.** Tool registration is location-wide; restrict spawn/interrupt to the lead and reject calls when team mode is off or the caller is not a member.
 7. **Do not assume the native subagent catalog includes plugin children.** The plugin owns its roster; the child sessions are real children with auto-reports, but the built-in `subagent` catalog is a separate mechanism.
@@ -133,7 +133,7 @@ Important details discovered:
 
 ```sh
 bun run typecheck   # pass
-bun test            # 30 pass, 0 fail
+bun test            # 90 pass, 0 fail across 10 files
 bun run smoke       # plugin smoke ok: opencode-agent-teams
 ```
 
@@ -152,7 +152,7 @@ Covered:
 - task claim/complete from a teammate
 - event-driven wait wakeup
 - interrupt path
-- plugin registration of all 9 tools and a real `team_list` call
+- plugin registration of all 12 tools and a real `team_list` call
 
 ### 5.2 Live OpenCode integration
 
@@ -217,7 +217,8 @@ This proves:
 | Assumption / question | Status | Impact |
 |---|---|---|
 | Plugin-created children are not in the native `subagent` catalog. | Likely; not documented. | Plugin keeps its own roster; native continuation not relied on. |
-| `session.prompt` is a user-role message, not a native agent message. | Confirmed by schema. | Sender framing and at-least-once delivery; no native ack. |
+| `session.prompt` is a user-role message, not a native agent message. | Confirmed by schema. | Sender framing and acceptance-based delivery; no native ack. |
+| Events carry a durable per-session sequence. | Confirmed by event schema. | Status updates ignore stale sequences. |
 | `ctx.storage` is shared across sessions in one server. | Documented as plugin-scoped durable JSON. | Team board works across lead/teammates. |
 | Plugin tools are location-wide, not session-scoped. | Confirmed by transform API. | Gate at execution; dynamic hiding is limited. |
 | `parentID` auto-report fires after every child turn. | Observed. | Can be noisy; prompt discipline required. |

@@ -9,11 +9,15 @@
 | [05-tool-contracts.md](05-tool-contracts.md) | Model-facing tool inputs, outputs, errors, and permission actions. |
 | [06-testing-and-validation.md](06-testing-and-validation.md) | Test strategy, current test results, live integration evidence, gaps. |
 | [07-roadmap-and-risks.md](07-roadmap-and-risks.md) | Roadmap, risks, mitigations, open questions. |
+| [08-configuration-and-operations.md](08-configuration-and-operations.md) | Options, permissions, lifecycle, troubleshooting, storage cleanup. |
+| [09-compatibility.md](09-compatibility.md) | Tested versions, upgrade procedure, storage policy, deprecations. |
 | [adr/](adr/) | Architecture decision records. |
 
 ## Start here
 
 1. Read the root [README](../README.md) for the feature set and install steps.
-2. Read [02-product-requirements.md](02-product-requirements.md) for what the plugin promises.
-3. Read [03-architecture.md](03-architecture.md) before changing the core.
-4. Run `bun run check` before opening a change.
+2. Read [08-configuration-and-operations.md](08-configuration-and-operations.md) for configuration and troubleshooting.
+3. Read [02-product-requirements.md](02-product-requirements.md) for what the plugin promises.
+4. Read [03-architecture.md](03-architecture.md) before changing the core.
+5. Read [CONTRIBUTING.md](../CONTRIBUTING.md) and run `bun run check` before opening a change.
+6. Read [SECURITY.md](../SECURITY.md) before running untrusted agents.

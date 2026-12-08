@@ -1,6 +1,6 @@
-# ADR 0003 — At-least-once messaging with store-before-deliver
+# ADR 0003 — Store-before-deliver messaging
 
-**Status:** Accepted  
+**Status:** Accepted; delivery and retention semantics refined by [ADR 0005](0005-member-lifecycle-and-retention.md)
 **Date:** 2026-12-08
 
 ## Context
@@ -9,13 +9,14 @@ OpenCode's plugin API lets us prompt another session, but it does not expose a n
 
 ## Decision
 
-Use **store-before-deliver at-least-once messaging**:
+Use **store-before-deliver, acceptance-based messaging**:
 
 1. Validate the message.
 2. Persist it as `queued` with a stable ID (`msg-<n>`).
 3. Prompt the target session with sender framing.
 4. Persist `delivered` on inbox acceptance or `failed` on rejection.
-5. Notify waiters.
+5. Never transition a message that is already terminal.
+6. Notify waiters.
 
 ## Rationale
 
@@ -23,18 +24,20 @@ Use **store-before-deliver at-least-once messaging**:
 - A prompt failure is visible and does not lose the message.
 - Stable IDs allow future idempotent retry (`session.prompt({ id })`).
 - The model sees a framed user message, which is the only reliable delivery channel currently available.
+- Bounded retention keeps storage predictable while queued messages remain recoverable.
 
 ## Consequences
 
-- Delivery is **at-least-once**, not exactly-once.
-- A retry can duplicate a message if the first prompt was accepted but the delivery mark failed.
+- Delivery is **acceptance-based**, not exactly-once.
+- A crash after prompt acceptance but before the delivery mark leaves a `queued` record; there is no automatic replay.
 - Messages are user-role prompts, not native agent-message events.
 - Sender attribution lives in the text and metadata, not in a protocol event.
+- `team_message_list` exposes retained messages so the lead can inspect and resend a queued or failed message.
 
 ## Future work
 
 - Use idempotent prompt IDs for retries.
-- Add a pending-message drain on hydrate.
+- Add a pending-message drain on hydrate if auto-replay becomes acceptable.
 - If OpenCode exposes native agent messages or a durable inbox, migrate to it.
 
 ## Revisit when

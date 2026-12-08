@@ -8,10 +8,20 @@
         "maxMembers": 8,
         "maxTasks": 256,
         "maxMessageBytes": 65536,
+        "maxMessages": 200,
         "defaultAgent": "general",
         "defaultDelivery": "queue",
         "waitTimeoutMs": 30000
       }
     }
+  ],
+  // Custom "team" actions default to "ask" when no rule matches.
+  "permissions": [
+    { "action": "team", "resource": "send", "effect": "allow" },
+    { "action": "team", "resource": "task:create", "effect": "allow" },
+    { "action": "team", "resource": "task:update", "effect": "allow" },
+    { "action": "team", "resource": "remove", "effect": "ask" },
+    { "action": "team", "resource": "disband", "effect": "ask" },
+    { "action": "team", "resource": "task:delete", "effect": "ask" }
   ]
 }

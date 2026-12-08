@@ -2,6 +2,45 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.0] — 2026-12-08
+
+### Added
+
+- `team_remove` for lead-only member removal: interrupts active work, releases in-progress tasks, fails queued mail, preserves the member record for auditability, and optionally deletes the child session.
+- `team_disband` for lead-only team teardown: interrupts active members, deletes shared roster/task/message state, and optionally deletes child sessions.
+- `team_message_list` for inspecting recent messages, filtering by delivery status, and reading a full message by ID.
+- `maxMessages` retention setting (default 200); queued messages are never pruned.
+- Restart reconciliation that verifies member sessions and releases tasks from confirmed-missing sessions.
+- Event-stream reconnect with exponential backoff and post-reconnect status resync.
+- Event ordering by `created` timestamp plus durable sequence; `session.status` is the primary activity signal and a failed status survives a following idle.
+- Stable prompt IDs for assignments and messages, plus abort-signal propagation into session create/prompt/interrupt/remove.
+- Task-list description truncation and write-scope count/length limits.
+- Wrapped task permissions with coarse resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`) so "always allow" does not re-prompt per target or task ID.
+
+### Changed
+
+- First-team creation is serialized, so concurrent initial calls cannot overwrite each other with empty records.
+- Reopening a completed task now requires the task owner or the lead, matching the documented contract.
+- Invalid configuration types now fall back to defaults instead of being coerced to minimum values.
+- Removed member names stay reserved to keep historical task owners unambiguous.
+- Only task creation creates the lead's team record on demand; `team_list` and `team_task_list` are read-only and do not write storage.
+- Child-session creation no longer replaces parent metadata inheritance.
+- Removed unused runtime, prompt, and task-board helpers.
+
+### Fixed
+
+- Message delivery status can no longer overwrite a failed/cancelled state after the fact.
+- Transient session lookup failures during hydration no longer mark every member as removed.
+- Session creation failures are reported as structured `SESSION_CREATE_FAILED` tool errors.
+- `team_wait` reports `TEAM_NOT_FOUND` if the team is disbanded while waiting.
+- Storage normalization now validates nested members/tasks/messages and recovers ID counters instead of trusting malformed records.
+- Storage scans stop on a repeated cursor instead of looping forever.
+- The event loop no longer blocks on storage I/O while the host waits for the subscriber.
+
+### Tests
+
+- Expanded from 30 to 90 tests across 10 files, including tool handlers, permissions, runtime adapter, concurrency, event sequencing, restart recovery, reconnect, and retention.
+
 ## [0.1.0] — 2026-12-08
 
 ### Added

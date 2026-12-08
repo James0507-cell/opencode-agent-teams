@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** MVP scaffold; server-side core implemented.
+**Status:** MVP server-side core hardened with lifecycle controls, bounded retention, and restart reconciliation; TUI and advanced semantics ahead.
 
 ---
 
@@ -30,9 +30,10 @@ src/
                   event subscription, cleanup.
   tools.ts        Model-facing tool schemas + execute handlers + permission assertions.
   service.ts      Team coordinator: resolve team, spawn, send, wait, interrupt,
-                  task operations, event handling.
+                  remove, disband, message/task operations, event handling.
   task-board.ts   Pure task operations: create, CAS update, dependency validation,
                   write-scope warnings, summaries.
+  messages.ts     Bounded message retention; queued messages are never pruned.
   store.ts        TeamStore interface; plugin-storage adapter; memory store;
                   JSON normalization.
   runtime.ts      TeamRuntime seam; OpenCode adapter over session/agent APIs.
@@ -48,8 +49,8 @@ src/
 1. Reads plugin options.
 2. Returns early if disabled.
 3. Creates `PluginStorageTeamStore`, `createOpenCodeRuntime`, and `TeamService`.
-4. Calls `service.hydrate()` to rebuild the session index and mark non-terminal members inactive.
-5. Registers the nine tools in one `ctx.tool.transform`.
+4. Calls `service.hydrate()` to rebuild the session index, verify member sessions, prune retained messages, and demote non-terminal members. A storage failure is logged and does not prevent tool registration.
+5. Registers the twelve tools in one `ctx.tool.transform`.
 6. Starts `service.watch(ctx, signal)` in the background.
 7. Returns a cleanup function that aborts the event loop.
 
@@ -58,10 +59,11 @@ src/
 `TeamService` is the only component that mutates teams. It:
 
 - resolves the caller's team from the session index, or from storage;
-- creates a team for a root session on demand;
+- creates a team for a root session on demand for spawn/task-create, serialized through an init lock; reads never create a team;
 - serializes mutations per team with `KeyedMutex`;
 - calls the task board for task transitions;
-- stores messages before prompting targets;
+- stores messages before prompting targets, then applies retention;
+- removes members and releases their tasks or disbands the team;
 - notifies waiters after mutations and events.
 
 ### 2.3 Runtime seam
@@ -74,10 +76,11 @@ interface TeamRuntime {
   getSession(sessionID): Promise<RuntimeSession | undefined>;
   createChild(input): Promise<{ sessionID: string }>;
   prompt(input): Promise<{ messageID?: string }>;
-  wait(sessionID, signal?): Promise<void>;
   interrupt(sessionID): Promise<void>;
 }
 ```
+
+`getAgent` and `getSession` return `undefined` only for confirmed not-found errors; transient failures propagate so callers do not mistake them for deletion.
 
 Unit tests use `FakeRuntime`; production uses `createOpenCodeRuntime(ctx)`.
 
@@ -101,7 +104,7 @@ Unit tests use `FakeRuntime`; production uses `createOpenCodeRuntime(ctx)`.
 team/<leadSessionID>
 ```
 
-Each value is a `TeamRecord` with `schemaVersion: 1`. `normalizeTeam` fills missing optional fields so older records do not break the plugin.
+Each value is a `TeamRecord` with `schemaVersion: 1`. `normalizeTeam` fills missing optional fields so older records do not break the plugin. Message history is capped by `maxMessages` (default 200): queued messages are always retained, and terminal messages are kept newest-first. `team_message_list` exposes retained messages for recovery and diagnostics.
 
 ---
 
@@ -131,6 +134,9 @@ TeamMember {
   status: "starting" | "running" | "inactive" | "failed" | "removed"
   createdAt: number
   updatedAt: number
+  removedAt?: number          // set on removal or confirmed session deletion
+  lastEventAt?: number        // event timestamp ordering guard
+  lastEventSeq?: number       // durable event ordering guard
 }
 
 TeamTask {
@@ -169,9 +175,9 @@ Status is a cache of runtime activity, not a task outcome:
 - `running` — assignment accepted or execution started.
 - `inactive` — idle or interrupted.
 - `failed` — execution failed or assignment delivery failed.
-- `removed` — session deleted.
+- `removed` — removed by the lead or its session was confirmed deleted.
 
-The event router updates status from `session.execution.*`, `session.idle`, and `session.deleted`.
+The event router updates status from `session.status`, `session.execution.*`, `session.idle`, and `session.deleted`. Each member stores the last durable event sequence applied; older or equal sequences are ignored, so late events cannot regress status. A removed member never returns to an active status from a late event.
 
 ---
 
@@ -193,7 +199,7 @@ sequenceDiagram
   S->>S: resolve/create team; require lead
   S->>R: getAgent(agent)
   R-->>S: mode
-  S->>R: createChild({parentID, agent, model, metadata})
+  S->>R: createChild({parentID, agent, model, signal})
   R->>C: create child session
   R-->>S: child sessionID
   S->>S: add member; persist
@@ -257,19 +263,49 @@ sequenceDiagram
 
 ---
 
+### 4.4 Remove and disband
+
+```mermaid
+sequenceDiagram
+  participant L as Lead session
+  participant S as TeamService
+  participant R as Runtime
+  participant St as Storage
+
+  L->>S: team_remove({name, delete_session?})
+  S->>S: lock team; require lead
+  S->>R: interrupt(member) when active
+  S->>St: status=removed; release owned tasks; fail queued mail
+  S->>R: remove session when delete_session
+  S-->>L: member + releasedTasks + failedMessages
+
+  L->>S: team_disband({delete_sessions?})
+  S->>S: lock team; require lead
+  S->>R: interrupt every active member
+  S->>St: remove team record
+  S->>R: remove child sessions when delete_sessions
+  S-->>L: teamID + interrupted + deletedSessions + errors
+```
+
+Removal writes a tombstone instead of deleting the member, so historical task owners and messages keep a referent. Disband deletes the whole team record. Both operations are lead-only and permission-gated. Child sessions are kept by default; `delete_session`/`delete_sessions` removes them when the operator wants to stop parked inbox items as well.
+
+---
+
 ## 5. Concurrency and persistence
 
 ### 5.1 Per-team mutex
 
 `KeyedMutex` chains promises by team ID. All mutations that read-modify-write a `TeamRecord` run under it:
 
+- first-team creation (a separate `team-init:<sessionID>` key);
 - spawn (name allocation, member limit, member insert);
-- send (message ID allocation, message insert);
+- send (message ID allocation, message insert, retention);
 - task create/update;
 - event status updates;
-- message delivery marking.
+- message delivery marking;
+- member removal, disband, and lead-deletion cleanup.
 
-Reads (`team_list`, `team_task_list`) do not lock; they read the last persisted snapshot.
+Reads (`team_list`, `team_message_list`, `team_task_list`, `team_task_get`) do not lock; they read the last persisted snapshot.
 
 ### 5.2 Revision CAS
 
@@ -281,11 +317,13 @@ Task updates require the caller's `revision`. The task board checks it before an
 
 1. Scans all `team/` keys.
 2. Rebuilds `sessionIndex`.
-3. Marks `starting`/`running` members `inactive`.
-4. Persists changed teams.
-5. Does **not** auto-resume.
+3. Prunes retained terminal messages above `maxMessages`.
+4. Verifies each non-removed member's session. Confirmed-missing sessions are marked `removed`, their in-progress tasks are released, and queued mail is failed.
+5. Demotes surviving `starting`/`running` members to `inactive`.
+6. Persists changed teams.
+7. Does **not** auto-resume work or replay queued messages.
 
-The lead can call `team_list` to inspect state and `team_send` to wake a teammate.
+Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
 
 ### 5.4 Multi-process
 
@@ -298,20 +336,22 @@ Out of scope. The mutex is in-process. If two OpenCode servers share a project a
 | Action | Permission action | Resource |
 |---|---|---|
 | `team_spawn` | `subagent` | agent ID |
-| `team_send` | `team` | `send:<target>` |
-| `team_interrupt` | `team` | `interrupt:<target>` |
+| `team_send` | `team` | `send` |
+| `team_interrupt` | `team` | `interrupt` |
+| `team_remove` | `team` | `remove` |
+| `team_disband` | `team` | `disband` |
 | `team_task_create` | `team` | `task:create` |
-| `team_task_update` | `team` | `task:<id>:<action>` |
-| `team_list`, `team_task_list`, `team_task_get`, `team_wait` | none | — |
+| `team_task_update` | `team` | `task:update` / `task:delete` |
+| `team_list`, `team_wait`, `team_message_list`, `team_task_list`, `team_task_get` | none | — |
 
 Spawn intentionally reuses OpenCode's `subagent` permission action so existing subagent policy applies. The coordinator also enforces:
 
-- lead-only spawn/interrupt/reassign;
-- membership for all team tools;
-- owner-or-lead for complete/release/edit/delete;
+- lead-only spawn/interrupt/remove/disband/reassign;
+- membership for all team tools, including active-member checks for removed sessions;
+- owner-or-lead for complete/release/reopen/edit/delete;
 - agent mode `subagent` or `all`.
 
-Child sessions inherit the parent's permission rules unless the plugin supplies `permissions` on create (currently it does not).
+Each teammate runs under the target agent's permission rules plus the session-scoped rules in effect when the child session is created. The plugin adds no grants and supplies no `permissions` override on create.
 
 ---
 
@@ -321,13 +361,16 @@ Child sessions inherit the parent's permission rules unless the plugin supplies 
 |---|---|
 | Agent not found / primary-only | `TeamError`, model-visible result; no child created. |
 | Team full / name taken | `TeamError`; no child created. |
-| `session.create` fails | Error propagates; no member persisted. |
+| `session.create` fails | `SESSION_CREATE_FAILED`; no member persisted. |
 | Assignment prompt fails | Member persisted as `failed`; error includes child session ID. |
 | Message prompt fails | Message persisted as `failed`; error returned. |
 | Task stale revision | `TASK_STALE_REVISION` with current revision. |
 | Dependency cycle/missing | `TASK_CYCLE` / `TASK_DEPENDENCY_NOT_FOUND`. |
 | Event subscription ends | Plugin logs the failure; tools still work from storage. |
-| Restart | Members marked inactive; no auto-resume. |
+| Restart | Confirmed-missing members removed; surviving members inactive; no auto-resume. |
+| Transient session lookup during hydrate | Logged; member status untouched, then demoted to inactive if it was running. |
+| Lead session deleted | Team storage removed; child sessions are left to OpenCode. |
+| Member removed or session deleted | In-progress tasks released, queued mail failed, name reserved; optional session deletion. |
 
 The plugin never swallows a permission rejection. `ctx.permission.assert` errors propagate as tool failures, ending the step if the user rejects.
 

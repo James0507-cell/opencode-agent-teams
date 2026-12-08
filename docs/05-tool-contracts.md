@@ -1,21 +1,24 @@
 # Tool contracts
 
-All tools return a compact JSON string. Success uses `{ "ok": true, ... }`; domain failures use `{ "ok": false, "error": { "code", "message", "details?" } }`. Permission rejections propagate as tool failures instead of being converted to an `ok:false` result.
+All tools return a compact JSON string. Success uses `{ "ok": true, ... }`; domain failures use `{ "ok": false, "error": { "code", "message", "details?" } }`. Permission rejections propagate as tool failures instead of being converted to an `ok:false` result. Mutating tools can return `ABORTED` when the tool call's signal is cancelled.
 
-Tool input fields are `snake_case` because they are model-facing. Internal TypeScript uses `camelCase`.
+Top-level tool input fields are `snake_case` because they are model-facing. The nested `model` object follows OpenCode's `Model.Ref` shape (`providerID`, `id`, `variant`). Internal TypeScript uses `camelCase`.
+
+The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wait`, `team_message_list`, `team_interrupt`, `team_remove`, `team_disband`, `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`.
 
 ---
 
 ## 1. `team_spawn`
 
-**Who:** lead only.  
+**Who:** lead only.
+
 **Permission:** `subagent` with the chosen agent ID as the resource.
 
 ### Input
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `name` | string | no | Unique teammate name: 1–32 lower-case letters, digits, hyphens, starting with a letter, not `lead`. |
+| `name` | string | no | Unique teammate name: 1–32 letters, digits, or hyphens, starting with a letter, not `lead`. Input is normalized to lower-case. A removed member's name stays reserved. |
 | `agent` | string | no | OpenCode agent ID with mode `subagent` or `all`. Defaults to config `defaultAgent`. |
 | `task` | string | yes | Complete assignment: context, expected output, completion criteria. |
 | `description` | string | no | Short roster/task-board description. Defaults to the first 160 chars of `task`. |
@@ -41,20 +44,22 @@ Tool input fields are `snake_case` because they are model-facing. Internal TypeS
 
 ### Errors
 
-`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `TASK_TOO_LARGE`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`.
+`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `TASK_TOO_LARGE`, `SESSION_CREATE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `NOT_A_TEAM_MEMBER`.
 
 ### Semantics
 
 - Creates a child session with `parentID = lead session ID`.
-- The child’s last reply is automatically delivered to the lead by OpenCode.
-- The assignment is the first prompt. The child does not see the lead’s conversation.
+- The child's last reply is automatically delivered to the lead by OpenCode.
+- The assignment is the first prompt. The child does not see the lead's conversation.
+- A child-session creation failure does not persist a member.
 - A prompt failure leaves the member persisted as `failed` so the session can be inspected.
 
 ---
 
 ## 2. `team_list`
 
-**Who:** lead or any teammate.  
+**Who:** lead or any active teammate.
+
 **Permission:** none (read-only).
 
 ### Input
@@ -81,7 +86,7 @@ Empty object.
     ],
     "capacity": { "running": 1, "limit": 8 },
     "tasks": { "total": 3, "pending": 1, "in_progress": 1, "completed": 1 },
-    "messages": { "queued": 0, "delivered": 2 },
+    "messages": { "queued": 0, "delivered": 2, "failed": 0 },
     "warnings": []
   }
 }
@@ -90,21 +95,25 @@ Empty object.
 ### Notes
 
 - `capacity.running` counts `starting` and `running` members.
+- Removed members remain in `members` with `status: "removed"` for auditability; they do not count against active capacity.
+- `messages` counts retained messages only. History is capped by `maxMessages`; queued messages are never pruned.
 - `warnings` lists advisory write-scope overlaps between in-progress tasks.
-- Calling `team_list` from an unknown root session creates an empty team (implicit team creation), matching DSH’s “no explicit create-team event” model.
+- Calling `team_list` from an unknown root session returns an empty summary without writing storage. `team_spawn` and `team_task_create` create the team record on demand.
+- A removed member or foreign session receives `NOT_A_TEAM_MEMBER`.
 
 ---
 
 ## 3. `team_send`
 
-**Who:** lead or any teammate.  
-**Permission:** `team` with resource `send:<target>`.
+**Who:** lead or any active teammate.
+
+**Permission:** `team` with resource `send`.
 
 ### Input
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `to` | string | yes | Teammate name or `lead`. |
+| `to` | string | yes | Teammate name or `lead`. Removed members are rejected. |
 | `message` | string | yes | Self-contained message. Max `maxMessageBytes` (default 64 KiB). |
 | `delivery` | `"steer"` \| `"queue"` | no | Defaults to config `defaultDelivery` (`queue`). |
 
@@ -121,22 +130,24 @@ Empty object.
 
 ### Semantics
 
-1. Store the message as `queued` (durable).
-2. Prompt the target with `Agent <sender> sent a message:\n\n<text>`.
+1. Store the message as `queued` (durable) under the team lock.
+2. Prompt the target with `Agent <sender> sent a message:\n\n<text>` and a stable prompt ID derived from the team and message IDs.
 3. Mark `delivered` on inbox acceptance.
 4. Mark `failed` if the prompt throws; return `MESSAGE_DELIVERY_FAILED` with the stored message ID.
+5. Never transition a message that is already `delivered` or `failed`.
 
-Delivery is **at-least-once**, not exactly-once. The target sees a user-role message, not a native agent-message event. The sender name is in the text and metadata.
+Delivery is **acceptance-based**, not exactly-once. The target sees a user-role message, not a native agent-message event. The sender name is in the text and metadata. A crash after storage but before delivery leaves the message `queued`; inspect it with `team_message_list` and resend if needed.
 
 ### Errors
 
-`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`.
+`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `NOT_A_TEAM_MEMBER`.
 
 ---
 
 ## 4. `team_wait`
 
-**Who:** lead or any teammate.  
+**Who:** lead or any active teammate.
+
 **Permission:** none.
 
 ### Input
@@ -156,25 +167,72 @@ Delivery is **at-least-once**, not exactly-once. The target sees a user-role mes
 - Event-driven; no polling.
 - Wakes on member status change, message delivery, or task mutation.
 - Resolves on timeout with `timedOut: true`.
-- Honors the tool context’s abort signal; an abort resolves with `timedOut: true`.
+- Honors the tool context's abort signal; an abort resolves with `timedOut: true`.
 - Returns a fresh team summary either way.
+- If the team is disbanded while waiting, returns `TEAM_NOT_FOUND`.
 
 ### Notes
 
-The current implementation waits on any team event, not only the caller’s inbox. A teammate may wake on another member’s event. This is acceptable for the MVP; a future version can add per-member inbox filtering.
+The current implementation waits on any team event, not only the caller's inbox. A teammate may wake on another member's event. A future version can add per-member inbox filtering.
 
 ---
 
-## 5. `team_interrupt`
+## 5. `team_message_list`
 
-**Who:** lead only.  
-**Permission:** `team` with resource `interrupt:<target>`.
+**Who:** lead or any active teammate.
+
+**Permission:** none (read-only).
 
 ### Input
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `to` | string | yes | Teammate name. |
+| `id` | string | no | Read one exact message, including full text. |
+| `status` | `"queued"` \| `"delivered"` \| `"failed"` | no | Filter listed messages. |
+| `limit` | integer | no | Maximum recent messages when listing, 1–100. Defaults to 20. |
+
+When `id` is present, the other filters are ignored.
+
+### Result
+
+```json
+{
+  "ok": true,
+  "messages": [
+    {
+      "id": "msg-3",
+      "from": { "sessionID": "ses_...", "name": "reviewer" },
+      "to": { "sessionID": "ses_...", "name": "lead" },
+      "text": "Auth inventory complete.",
+      "status": "delivered",
+      "createdAt": 1796664000000,
+      "deliveredAt": 1796664000100
+    }
+  ],
+  "total": 1
+}
+```
+
+### Semantics
+
+- Listing returns the most recent matching messages in chronological order.
+- `total` is the number of matching retained messages before the limit is applied.
+- A message pruned by retention cannot be read; returns `MESSAGE_NOT_FOUND`.
+- Message text is shared team data; do not use messages for secrets.
+
+---
+
+## 6. `team_interrupt`
+
+**Who:** lead only.
+
+**Permission:** `team` with resource `interrupt`.
+
+### Input
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `to` | string | yes | Active teammate name. |
 
 ### Result
 
@@ -191,13 +249,99 @@ The current implementation waits on any team event, not only the caller’s inbo
 
 ### Errors
 
-`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`.
+`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`.
 
 ---
 
-## 6. `team_task_create`
+## 7. `team_remove`
 
-**Who:** lead or any teammate.  
+**Who:** lead only.
+
+**Permission:** `team` with resource `remove`.
+
+### Input
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | Active teammate name to remove. |
+| `delete_session` | boolean | no | Also delete the child session. Defaults to `false`, leaving the session and transcript intact. |
+
+### Result
+
+```json
+{
+  "ok": true,
+  "member": { "name": "reviewer", "status": "removed", "...": "..." },
+  "releasedTasks": ["task-2"],
+  "failedMessages": 1,
+  "summary": { "...": "..." },
+  "interruptError": "optional",
+  "sessionDeleteError": "optional"
+}
+```
+
+The tool result wraps these fields under `ok`; `member` is the updated record and `summary` is the team summary.
+
+### Semantics
+
+- Interrupts the member when `starting`/`running`; an interrupt failure is reported in `interruptError` and removal still proceeds.
+- Sets `status: "removed"` and `removedAt`.
+- Releases the member's in-progress tasks to `pending`, clears the owner, and increments each task revision.
+- Marks queued messages addressed to the member as `failed`.
+- Leaves the child session intact unless `delete_session: true`; a deletion failure is reported in `sessionDeleteError`.
+- Without session deletion, an inbox item already admitted by the host may still run later; the plugin cannot cancel parked inbox items. Use `delete_session: true` when that matters.
+- The removed session fails every team tool with `NOT_A_TEAM_MEMBER`.
+- The name stays reserved.
+
+### Errors
+
+`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `ABORTED`.
+
+---
+
+## 8. `team_disband`
+
+**Who:** lead only.
+
+**Permission:** `team` with resource `disband`.
+
+### Input
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `delete_sessions` | boolean | no | Also delete every teammate child session. Defaults to `false`, leaving sessions and transcripts intact. |
+
+### Result
+
+```json
+{
+  "ok": true,
+  "teamID": "ses_...",
+  "members": 3,
+  "interrupted": ["reviewer", "tester"],
+  "deletedSessions": [],
+  "errors": []
+}
+```
+
+### Semantics
+
+- Interrupts active (`starting`/`running`) members; interrupt failures are collected in `errors`.
+- Deletes the team record: roster, tasks, and messages.
+- With `delete_sessions: true`, removes every child session and reports the names in `deletedSessions`; deletion failures go into `errors`.
+- Without session deletion, already-admitted inbox items may still run later; the plugin cannot cancel parked inbox items.
+- A later `team_list` from the lead returns an empty team; members lose access until spawned again.
+
+### Errors
+
+`TEAM_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `ABORTED`.
+
+---
+
+## 9. `team_task_create`
+
+**Who:** lead or any active teammate.
+
 **Permission:** `team` with resource `task:create`.
 
 ### Input
@@ -207,7 +351,7 @@ The current implementation waits on any team event, not only the caller’s inbo
 | `subject` | string | yes | Short title, max 200 chars. |
 | `description` | string | no | Details, expected result, completion criteria, max 20k chars. |
 | `blocked_by` | string[] | no | Task IDs that must be completed before claim. |
-| `write_scopes` | string[] | no | Workspace-relative path prefixes; advisory. |
+| `write_scopes` | string[] | no | Workspace-relative path prefixes; advisory. Max 50 scopes, 512 chars each. |
 
 ### Result
 
@@ -219,19 +363,21 @@ The current implementation waits on any team event, not only the caller’s inbo
 
 - Allocates `task-<n>` from `nextTaskNumber`.
 - New tasks start `pending`, unowned, revision 1.
-- Dependencies must exist and not be deleted.
+- Dependencies must exist, must not be deleted, and must not create a cycle.
 - `writeScopes` are normalized: no absolute paths, no `..`, no empty entries.
 - `maxTasks` counts non-deleted tasks.
+- A lead can create tasks before the first teammate exists; the team record is created on demand.
 
 ### Errors
 
-`TASK_LIMIT`, `INVALID_TASK`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_WRITE_SCOPE`.
+`TASK_LIMIT`, `INVALID_TASK`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `TASK_CYCLE`, `INVALID_WRITE_SCOPE`, `NOT_A_TEAM_MEMBER`, `TEAM_NOT_ROOT`.
 
 ---
 
-## 7. `team_task_list`
+## 10. `team_task_list`
 
-**Who:** lead or any teammate.  
+**Who:** lead or any active teammate.
+
 **Permission:** none.
 
 ### Input
@@ -246,18 +392,23 @@ The current implementation waits on any team event, not only the caller’s inbo
 ```json
 {
   "ok": true,
-  "tasks": [ { "id": "task-1", "...": "..." } ],
+  "tasks": [ { "id": "task-1", "revision": 1, "...": "..." } ],
   "warnings": [ { "taskA": "task-1", "taskB": "task-2", "scopes": ["src/auth"] } ]
 }
 ```
 
-Deleted tasks are hidden. Use `team_task_get` for a known tombstone.
+### Notes
+
+- Deleted tasks are hidden.
+- Descriptions longer than 240 characters are truncated in list results and marked `descriptionTruncated: true`. Use `team_task_get` for the full text.
+- A lead can list before the first teammate exists; an empty result is returned without writing storage.
 
 ---
 
-## 8. `team_task_get`
+## 11. `team_task_get`
 
-**Who:** lead or any teammate.  
+**Who:** lead or any active teammate.
+
 **Permission:** none.
 
 ### Input
@@ -272,14 +423,15 @@ Deleted tasks are hidden. Use `team_task_get` for a known tombstone.
 { "ok": true, "task": { "...": "..." }, "warnings": [] }
 ```
 
-Returns deleted tombstones too, so a stale reference can be explained.
+Returns deleted tombstones too, so a stale reference can be explained. Returns the full, untruncated description.
 
 ---
 
-## 9. `team_task_update`
+## 12. `team_task_update`
 
-**Who:** owner or lead (reassign is lead-only).  
-**Permission:** `team` with resource `task:<id>:<action>`.
+**Who:** owner or lead (reassign is lead-only).
+
+**Permission:** `team` with resource `task:update`, or `task:delete` for the `delete` action.
 
 ### Input
 
@@ -304,7 +456,7 @@ Returns deleted tombstones too, so a stale reference can be explained.
 
 | Action | From | Authorization | Result |
 |---|---|---|---|
-| `claim` | `pending`, deps complete | any member | `in_progress`, owner = caller |
+| `claim` | `pending`, deps complete | any active member | `in_progress`, owner = caller |
 | `complete` | `in_progress` | owner or lead | `completed` |
 | `release` | `in_progress` | owner or lead | `pending`, owner cleared |
 | `reopen` | `completed` | owner or lead | `pending`, owner cleared |
@@ -316,36 +468,40 @@ Every mutation increments `revision` by one. A stale revision fails before mutat
 
 ### Errors
 
-`TASK_NOT_FOUND`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`.
+`TASK_NOT_FOUND`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `NOT_A_TEAM_MEMBER`.
 
 ---
 
-## 10. Permission actions
+## 13. Permission actions
 
 ```jsonc
 {
   "permissions": [
     { "action": "subagent", "resource": "*", "effect": "allow" },
     { "action": "subagent", "resource": "dangerous-agent", "effect": "deny" },
-    { "action": "team", "resource": "send:*", "effect": "allow" },
-    { "action": "team", "resource": "task:*:delete", "effect": "ask" }
+    { "action": "team", "resource": "send", "effect": "allow" },
+    { "action": "team", "resource": "interrupt", "effect": "allow" },
+    { "action": "team", "resource": "remove", "effect": "ask" },
+    { "action": "team", "resource": "disband", "effect": "ask" },
+    { "action": "team", "resource": "task:update", "effect": "allow" },
+    { "action": "team", "resource": "task:delete", "effect": "ask" }
   ]
 }
 ```
 
-`team_spawn` reuses `subagent`, so an existing policy that denies a subagent also blocks team spawn. Other actions use the custom `team` action.
+`team_spawn` reuses `subagent`, so an existing policy that denies a subagent also blocks team spawn. Other actions use the custom `team` action. `team_list`, `team_wait`, `team_message_list`, `team_task_list`, and `team_task_get` are read-only and assert no permission.
 
 ---
 
-## 11. Model-facing policy
+## 14. Model-facing policy
 
 The teammate assignment prompt includes:
 
 - the team ID, lead session, member name, and shared workspace warning;
 - the task board workflow (`list → get → claim → work → complete`);
 - the rule that task changes do not wake agents; use `team_send`;
-- the lead-only spawn/interrupt rule;
-- “do not poll; end your turn and wait for a follow-up”;
+- the lead-only spawn/interrupt/remove/disband rules;
+- "do not poll; end your turn and wait for a follow-up";
 - the automatic final-report behavior.
 
 See `src/prompts.ts` for the exact text.

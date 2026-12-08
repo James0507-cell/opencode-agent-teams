@@ -1,6 +1,6 @@
 # Implementation plan
 
-**Status:** Phase 0 complete; Phase 1 server-side MVP mostly complete and live-tested; Phases 2–4 planned.
+**Status:** Phase 0 and Phase 1 complete; Phase 2 hardening largely complete in 0.2.0; live multi-agent validation and Phases 3–4 planned.
 
 ---
 
@@ -10,7 +10,7 @@
 2. **Test the core without a model.** The `TeamRuntime` seam lets unit tests exercise spawn, messaging, and task transitions.
 3. **Ship the current DSH Team shape.** Lead session = team; shared task board; ordinary subagents; standard messaging.
 4. **Fail loud, fail safe.** Caps, revision checks, permission assertions, and clear error codes.
-5. **Document the limits.** Single process, shared checkout, at-least-once messaging, advisory write scopes.
+5. **Document the limits.** Single process, shared checkout, acceptance-based messaging, advisory write scopes.
 
 ---
 
@@ -73,22 +73,24 @@
 
 ### 3.4 Tests
 
-- [x] 30 unit/registration tests.
+- [x] 90 automated tests across 10 files.
 - [x] Fake runtime for coordinator tests.
-- [x] Plugin registration and `team_list` test.
+- [x] Plugin registration, disabled config, and hydration-failure test.
 - [x] Live OpenCode spawn/list/wait check.
 
-### 3.5 Still needed before calling Phase 1 “done”
+### 3.5 Remaining live validation
+
+Unit and tool-layer coverage now includes these paths; a live server run is still pending:
 
 - [ ] Live two-teammate `team_send` test.
 - [ ] Live `team_task_*` test.
-- [ ] Restart hydration test with a real server.
-- [ ] Add a test for event status transitions (running → inactive → failed).
-- [ ] Add a test for message failure path (`prompt` rejects).
-- [ ] Add a test for assignment failure path.
-- [ ] Add a test for `team_wait` timeout and abort.
-- [ ] Add a test for lead-only interrupt.
-- [ ] Add a test for member removal/delete.
+- [ ] Live restart hydration with real sessions.
+- [x] Event status transitions (unit).
+- [x] Message failure path (unit).
+- [x] Assignment failure path (unit).
+- [x] `team_wait` timeout and abort (unit).
+- [x] Lead-only interrupt (unit).
+- [x] Member removal and disband (unit).
 
 ### Phase 1 acceptance criteria
 
@@ -108,18 +110,20 @@
 
 ### Work breakdown
 
-| Task | Detail | Acceptance |
+| Task | Detail | Status |
 |---|---|---|
-| Restart reconciliation | On hydrate, verify sessions via `session.get`; mark missing as removed/failed. | A deleted child is not reported as running after restart. |
-| Pending message delivery | On hydrate, optionally deliver queued messages that were stored before a crash. | A queued message can be retried without duplication by message ID. |
-| Delivery idempotency | Use `session.prompt({ id: messageID })` where possible to make retries safe. | Re-sending the same message ID returns the original inbox item. |
-| Event accuracy | Handle `session.status` in addition to execution/idle events. | Roster status matches actual activity within one event. |
-| Error surface | Add structured error details and a `team_status` diagnostic tool. | Operators can see why a member failed. |
-| Task audit | Keep deleted tombstones and expose a `team_task_list({status:"deleted"})` option. | Deleted tasks remain inspectable. |
-| Config validation | Reject unsupported option shapes or log a warning. | Bad config does not silently change behavior. |
-| Cost visibility | Read session usage and include tokens/cost in `team_list`. | Lead sees per-member spend. |
+| Restart reconciliation | On hydrate, verify sessions via `session.get`; mark confirmed-missing members removed and release their tasks. | Done in 0.2.0; transient failures do not delete state. |
+| Pending message delivery | On hydrate, optionally deliver queued messages stored before a crash. | Deferred: no auto-replay; `team_message_list` supports manual resend. |
+| Delivery idempotency | Use a stable prompt ID per stored message. | Done in 0.2.0: `session.prompt({ id })`. |
+| Event accuracy | Handle `session.status`, execution events, and durable sequences. | Done in 0.2.0. |
+| Error surface | Structured errors and message inspection. | Partially done: `team_message_list`; a full diagnostic tool remains M3. |
+| Task audit | Keep deleted tombstones and expose a deleted filter. | Tombstones kept; deleted filter deferred. |
+| Config validation | Invalid types fall back; numeric values clamp. | Done in 0.2.0. |
+| Cost visibility | Include tokens/cost in `team_list`. | Planned for M2/M3. |
+| Lifecycle | Lead-only member removal and team disband with task/mail cleanup. | Done in 0.2.0. |
+| Retention | Bound stored messages; never prune queued mail. | Done in 0.2.0. |
 
-**Estimate:** 1–2 weeks.
+**Estimate:** remaining items are live validation, cost visibility, and a full diagnostic tool.
 
 ---
 
@@ -202,15 +206,17 @@ H. Docs
 
 ## 8. Definition of done (MVP)
 
-- [x] All nine tools registered.
+- [x] All twelve tools registered.
 - [x] Happy-path spawn/list/wait works in a live OpenCode session.
 - [x] Task board CAS and dependency logic are unit-tested.
 - [x] Message store/deliver path is unit-tested.
+- [x] Lifecycle removal/disband and retention are unit-tested.
+- [x] Restart reconciliation is unit-tested.
 - [x] `bun run check` is green.
 - [ ] Live two-teammate message and task test.
-- [ ] Restart recovery test.
-- [ ] README and docs are complete.
-- [ ] No known P1 data-loss bug.
+- [ ] Live restart recovery with real sessions.
+- [x] README and docs are complete.
+- [x] No known P1 data-loss bug.
 
 ---
 

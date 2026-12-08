@@ -1,17 +1,18 @@
 # Testing and validation
 
-**Last run:** 2026-12-08  
+**Last run:** 2026-12-08
 **Environment:** OpenCode 2.4.5, `@opencode/plugin` 2.4.5, Bun 1.4.5, Linux x86_64.
 
 ---
 
 ## 1. Strategy
 
-The plugin has three test layers:
+The plugin has four test layers:
 
-1. **Unit tests** — pure domain logic and storage, no OpenCode, no network, no model.
-2. **Registration tests** — fake plugin context proves the nine tools are registered and a tool can execute.
-3. **Live integration** — a real OpenCode server loads the plugin, a model calls the tools, and child sessions run.
+1. **Unit tests** — pure domain logic, storage, retention, and synchronization; no OpenCode, network, or model.
+2. **Coordinator tests** — the real `TeamService` with a fake runtime and in-memory store.
+3. **Tool-layer and adapter tests** — the real tool handlers with permission stubs; the OpenCode adapter against a stub plugin context.
+4. **Live integration** — a real OpenCode server loads the plugin, a model calls the tools, and child sessions run.
 
 The `TeamRuntime` seam is the key testability decision: the coordinator is exercised with a fake runtime, so spawn/message/task tests do not need a model.
 
@@ -25,6 +26,7 @@ The `TeamRuntime` seam is the key testability decision: the coordinator is exerc
 bun install
 bun run typecheck
 bun test
+bun run test:coverage
 bun run smoke
 bun run check
 ```
@@ -34,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 30 pass
+ 90 pass
  0 fail
- 92 expect() calls
-Ran 30 tests across 5 files.
+ 318 expect() calls
+Ran 90 tests across 10 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -46,18 +48,24 @@ plugin smoke ok: opencode-agent-teams
 
 | Area | Test file | What is covered |
 |---|---|---|
-| Names | `tests/names.test.ts` | normalization, invalid names, reserved `lead`, default naming, duplicates |
-| Task board | `tests/task-board.test.ts` | create, IDs, revisions, deps, cycles, claims, completion, reassign, stale revision, write scopes, limits, tombstones |
+| Names | `tests/names.test.ts` | normalization, invalid names, reserved `lead`, default naming that skips removed names |
+| Config | `tests/config.test.ts` | defaults, clamping, invalid-type fallback, disabled plugin |
+| Task board | `tests/task-board.test.ts` | create, IDs, revisions, deps, cycles, claims, completion, reopen authorization, reassign, stale revision, write scopes, limits, tombstones |
+| Messages | `tests/messages.test.ts` | retention cap, newest-first pruning, queued-message preservation, ordering |
 | Store | `tests/store.test.ts` | plugin storage adapter, memory clone, normalization, config clamps |
-| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment failure, message failure |
-| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, live `team_list` execution with fake context |
+| Sync | `tests/sync.test.ts` | per-key serialization, independent keys, rejection isolation, waiter notify/timeout/abort |
+| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing |
+| Tools | `tests/tools.test.ts` | registration order, permission resources, permission rejection, member removal denial, CAS errors, message inspection, task description truncation, disband |
+| Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt |
+| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, live `team_list` with fake context |
 
 ### 2.4 Test design notes
 
-- `FakeRuntime` implements the same `TeamRuntime` interface as production and records prompts/interrupts.
+- `FakeRuntime` (`tests/helpers/fake-runtime.ts`) implements the same `TeamRuntime` interface as production and records prompts/interrupts.
 - `MemoryTeamStore` clones on read/write so tests catch accidental mutation leakage.
 - `TeamService` accepts an injected clock, so timestamps are deterministic.
-- Tool execution tests use a fake `ToolContext` and assert the JSON envelope, not model behavior.
+- Tool execution tests use a recording permission stub and assert the JSON envelope, not model behavior.
+- The runtime adapter tests distinguish tagged/HTTP-404 not-found errors from transient failures.
 
 ---
 
@@ -111,13 +119,13 @@ Result:
     "members": [],
     "capacity": { "running": 0, "limit": 8 },
     "tasks": { "total": 0, "pending": 0, "in_progress": 0, "completed": 0 },
-    "messages": { "queued": 0, "delivered": 0 },
+    "messages": { "queued": 0, "delivered": 0, "failed": 0 },
     "warnings": []
   }
 }
 ```
 
-**Pass:** plugin loads, tool is registered, storage creates an implicit team, summary is correct.
+**Pass:** plugin loads, tool is registered, the empty summary is correct, and the read does not write storage.
 
 ### 3.3 Test 2 — spawn, wait, auto-report
 
@@ -159,18 +167,40 @@ Observed completion notice:
 
 **Pass:** child session created with `parentID`, assignment delivered, child ran, automatic `<background-result>` reached the lead, roster persisted, capacity reported.
 
-### 3.4 Test 3 — pending live tests
+### 3.4 0.2.0 live re-validation
 
-These are required before calling the MVP production-ready:
+After the hardening changes, the same scratch project was run again on OpenCode 2.4.5:
+
+```sh
+cd /tmp/opencode/agent-teams-live
+opencode run --standalone --print-logs \
+  --model opencode-go/deepseek-v4.1-flash --auto \
+  "Call the team_list tool exactly once with an empty object and reply with the raw JSON result only."
+```
+
+Observed:
+
+```json
+{"ok":true,"team":{"teamID":"ses_dacd44b54ffekPsKjvKKfIaW5z","title":"No team yet","lead":{"sessionID":"ses_dacd44b54ffekPsKjvKKfIaW5z","name":"lead"},"members":[],"capacity":{"running":0,"limit":8},"tasks":{"total":0,"pending":0,"in_progress":0,"completed":0},"messages":{"queued":0,"delivered":0,"failed":0},"warnings":[]}}
+```
+
+**Pass:** plugin loads, `team_list` is registered, and the read returns an empty summary without creating storage.
+
+A second run called `team_spawn({name:"tester", agent:"explore", task:"Reply with the single word ok..."})`, then `team_wait({timeout_ms:15000})`, then `team_list`. The roster showed `tester` as `running`, the child session was created with the lead as parent, and the assignment was accepted. `team_wait` woke on the execution-start event; a second wait is required to observe completion. This confirms the assignment prompt and event stream still work after the stable-prompt-ID and abort-signal changes.
+
+### 3.5 Remaining live tests
+
+Unit and tool-layer coverage now exercise these paths, but a real server has not:
 
 | Test | Why |
 |---|---|
 | Two teammates + `team_send` peer message | Validates live inbox/steer/queue behavior. |
 | Task create/claim/complete across two live sessions | Validates shared storage and CAS under real event timing. |
 | Lead `team_interrupt` on a running child | Validates real cancellation. |
-| Restart with a live team | Validates hydration and status reconciliation. |
+| Restart with a live team | Validates hydration and status reconciliation with real sessions. |
 | Message failure path | Simulate a deleted target and confirm `failed` status. |
 | Abort/timeout | Confirm `team_wait` resolves on abort and timeout. |
+| Remove/disband with live children | Confirm interrupts and cleanup against real sessions. |
 
 ---
 
@@ -191,14 +221,18 @@ These are required before calling the MVP production-ready:
 | FR-11 Caps | Config + task board + service | Pass |
 | FR-12 Membership/mode gating | Service + tools | Pass |
 | FR-13 Write-scope warnings | Task board | Pass |
-| FR-14 Hydration without auto-resume | Design; no live test yet | Pending |
+| FR-14 Hydration without auto-resume | Service + store | Pass (unit); live pending |
+| FR-15 Lead-only removal/disband | Service + tools | Pass |
+| FR-16 Bounded message retention | Messages + service | Pass |
+| FR-17 Message inspection/recovery | Tools + service | Pass |
+| FR-18 Event ordering guard | Service | Pass |
 | NFR-1 Typecheck | `bun run typecheck` | Pass |
 | NFR-2 No-network unit tests | `bun test` | Pass |
 | NFR-3 Runtime seam | FakeRuntime | Pass |
-| NFR-4 Failure does not corrupt roster | Service failure paths | Partial |
+| NFR-4 Failure does not corrupt roster | Service failure paths + hydration tests | Pass |
 | NFR-5 Plain JSON storage | Store normalization | Pass |
 | NFR-6 Model-visible tool errors | Tools `fail()` | Pass |
-| NFR-7 Permission rejection propagates | Tools `assertPermission` | Pass by construction |
+| NFR-7 Permission rejection propagates | Tools `assertPermission` | Pass |
 | NFR-8 Load without model call | Plugin test + live load | Pass |
 | NFR-9 No secret logging | Code review | Pass |
 | NFR-10 Limits documented | README/docs | Pass |
@@ -228,22 +262,21 @@ Use a scratch project and a cheap model.
 ## 6. Known gaps
 
 - No live multi-agent task-board test yet.
-- No restart test yet.
+- No live restart test yet; hydration is unit-tested.
 - No TUI/GUI test because no UI part exists yet.
 - No multi-process test (out of scope).
-- `team_wait` wakes on any team event, not only the caller’s inbox.
-- The event router may lag the final status by one event; `team_list` can show `running` just before an idle event is processed.
+- `team_wait` wakes on any team event, not only the caller's inbox.
+- Status is event-driven: `team_list` can show `running` until the next event is delivered. Durable sequences prevent regressions, not lag.
 
 ---
 
-## 7. CI recommendation
+## 7. CI
+
+The repository runs this on every push and pull request (`.github/workflows/ci.yml`):
 
 ```yaml
-# pseudo-CI
 - run: bun install --frozen-lockfile
-- run: bun run typecheck
-- run: bun test
-- run: bun run smoke
+- run: bun run check
 ```
 
 Do not run live model tests in normal CI. Run them as a nightly/manual job with a scratch project and a budget cap.

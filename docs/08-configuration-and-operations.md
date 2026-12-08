@@ -1,0 +1,139 @@
+# Configuration and operations
+
+This guide covers the plugin options, permission setup, lifecycle behavior, troubleshooting, and storage cleanup for `opencode-agent-teams` 0.2.0.
+
+---
+
+## 1. Installation
+
+```sh
+git clone https://github.com/James0507-cell/opencode-agent-teams.git
+cd opencode-agent-teams
+bun install
+```
+
+Add the plugin to a project or global `opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-agent-teams",
+      "options": {
+        "maxMembers": 8,
+        "maxTasks": 256,
+        "maxMessages": 200
+      }
+    }
+  ]
+}
+```
+
+Reload OpenCode (`/reload`) or let the config watcher pick it up. The plugin directory must have its dependencies installed; `src/index.ts` imports `@opencode/plugin`.
+
+---
+
+## 2. Options
+
+All options are optional. Invalid types fall back to defaults; numeric values are clamped.
+
+| Option | Type | Default | Range | Meaning |
+|---|---|---|---|---|
+| `enabled` | boolean | `true` | — | Load the plugin without registering team tools when `false`. |
+| `maxMembers` | number | `8` | 1–32 | Active (non-removed) teammates per team. |
+| `maxTasks` | number | `256` | 1–1024 | Non-deleted tasks per team. |
+| `maxMessageBytes` | number | `65536` | 1024–1,048,576 | Maximum UTF-8 bytes in one message. |
+| `maxMessages` | number | `200` | 10–5000 | Retained messages per team. Queued messages are never pruned. |
+| `defaultAgent` | string | `"general"` | — | Agent when `team_spawn` omits `agent`. |
+| `defaultDelivery` | `"steer"` \| `"queue"` | `"queue"` | — | Default `team_send` delivery. |
+| `waitTimeoutMs` | number | `30000` | 1000–300000 | Default `team_wait` timeout. |
+
+---
+
+## 3. Permissions
+
+OpenCode uses `ask` when no rule matches. The plugin uses the custom `team` action with coarse resources so "always allow" does not re-prompt per target or task ID:
+
+| Action | Resource | Used by |
+|---|---|---|
+| `subagent` | target agent ID | `team_spawn` |
+| `team` | `send` | `team_send` |
+| `team` | `interrupt` | `team_interrupt` |
+| `team` | `remove` | `team_remove` |
+| `team` | `disband` | `team_disband` |
+| `team` | `task:create` | `team_task_create` |
+| `team` | `task:update` | claim/complete/release/reopen/edit/reassign |
+| `team` | `task:delete` | delete |
+
+Recommended project policy:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "team", "resource": "send", "effect": "allow" },
+    { "action": "team", "resource": "interrupt", "effect": "allow" },
+    { "action": "team", "resource": "task:create", "effect": "allow" },
+    { "action": "team", "resource": "task:update", "effect": "allow" },
+    { "action": "team", "resource": "task:delete", "effect": "ask" },
+    { "action": "team", "resource": "remove", "effect": "ask" },
+    { "action": "team", "resource": "disband", "effect": "ask" }
+  ]
+}
+```
+
+Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`, `team_task_get`) do not assert a permission.
+
+---
+
+## 4. Lifecycle
+
+- **Team creation:** `team_spawn` or `team_task_create` from a root session creates the team record on demand. `team_list` and `team_task_list` are read-only and do not write storage.
+- **Team identity:** the lead session ID is the team ID.
+- **Active members:** `maxMembers` counts non-removed members. Removed names stay reserved.
+- **Removal:** `team_remove` interrupts an active turn, releases in-progress tasks, fails queued mail, and leaves the child session intact by default. Pass `delete_session: true` to delete the session.
+- **Disband:** `team_disband` interrupts active members and deletes the team record. Pass `delete_sessions: true` to delete all child sessions.
+- **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.
+- **No transfer:** a team cannot be transferred to another lead. Disband and create a new team.
+
+Reads never resume work. After a restart, surviving members are marked inactive, confirmed-missing sessions are removed, and queued messages are not replayed. Inspect queued messages with `team_message_list` and resend with `team_send`.
+
+---
+
+## 5. Troubleshooting
+
+| Symptom | Code | Cause and fix |
+|---|---|---|
+| Team tools are missing | — | Plugin disabled (`enabled: false`), not loaded for the location, or dependencies not installed. Check the server log and `/reload`. |
+| Every team action prompts | — | Custom `team` actions have no default rule. Add the permission policy above. |
+| “not part of an Agent Team” | `TEAM_NOT_FOUND` | The session has no team. Spawn from a root lead, or create a task to initialize the team. |
+| Only a root can create | `TEAM_NOT_ROOT` | A child session called `team_spawn`/`team_task_create` before joining a team. Only the lead spawns. |
+| Lead-only action rejected | `TEAM_LEAD_ONLY` | A teammate called spawn/interrupt/remove/disband/reassign. Use the lead session. |
+| Removed session denied | `NOT_A_TEAM_MEMBER` | The member was removed or the session is not in the team. Spawn a new teammate. |
+| Agent rejected | `AGENT_NOT_SUBAGENT` | The chosen agent is primary-only. Use mode `subagent` or `all`. |
+| Team is full | `TEAM_FULL` | `maxMembers` active members. Remove a member or raise the cap. |
+| Name rejected | `MEMBER_NAME_TAKEN` | Names are unique, including removed members. Choose another name. |
+| Stale task update | `TASK_STALE_REVISION` | Re-read the task and pass its current revision; details include `currentRevision`. |
+| Task cannot be claimed | `TASK_BLOCKED` | A `blocked_by` dependency is not completed. Wait for the owner to complete it. |
+| Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed`. Inspect it with `team_message_list` and resend if needed. |
+| Wait returns immediately | — | `team_wait` wakes on the next event, including `running`; call it again for the next status. |
+| Status looks stale | — | Status is event-driven. Durable sequences prevent regressions, not delivery lag. |
+| Duplicate reports | — | Each child turn auto-reports its last reply to the lead. Ask for concise final reports. |
+| Two servers race | — | The mutex is in-process. Do not run two servers against the same team. |
+| Storage scan error | — | A repeated pagination cursor or more than 10,000 pages aborts the scan; restart the plugin and inspect storage. |
+
+---
+
+## 6. Storage and cleanup
+
+Plugin storage is durable JSON, scoped to the plugin, with one key per team:
+
+```text
+team/<leadSessionID>
+```
+
+The record contains the roster, tasks, and retained messages. `team_disband` removes the key and clears the in-memory index. Deleting the lead session also removes the key. Removing an individual member keeps a tombstone; it does not delete the team key.
+
+Storage values are not encrypted. Do not store secrets in task descriptions or messages. Message history is capped by `maxMessages`; queued messages are never pruned.
+
+There is no migration command. `normalizeTeam` validates nested records, drops invalid entries, fills defaults, and recomputes ID counters. `schemaVersion` remains `1`; a future incompatible change needs an explicit migration.
