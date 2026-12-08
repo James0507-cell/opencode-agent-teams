@@ -141,6 +141,8 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `b4aaf94` | Align permissions, lifecycle, generations, and review docs. |
 | `60c662d` | Record the second review wave and commits. |
 | `25214bc` | Record final live validation and permission/contract corrections. |
+| `f8604a8` | Avoid inferring running status from a stale resync outcome. |
+| `24a1132` | Final contract, permission, and test-count corrections. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
