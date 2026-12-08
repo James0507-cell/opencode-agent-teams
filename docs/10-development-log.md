@@ -66,10 +66,10 @@
 ```text
 bun run check
 $ tsc --noEmit
-177 pass
+178 pass
 0 fail
-679 expect() calls
-Ran 177 tests across 14 files.
+686 expect() calls
+Ran 178 tests across 14 files.
 plugin smoke ok: opencode-agent-teams
 ```
 

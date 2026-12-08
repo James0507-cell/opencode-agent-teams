@@ -6,14 +6,25 @@ export interface PermissionRule {
   effect: PermissionEffect;
 }
 
+function matchesPattern(value: string, pattern: string): boolean {
+  if (pattern === "*") return true;
+  if (!pattern.includes("*") && !pattern.includes("?")) return value === pattern;
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(
+    `^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`,
+  );
+  return regex.test(value);
+}
+
 function ruleMatches(
   rule: PermissionRule,
   toolName: string,
 ): boolean {
-  const actionMatches = rule.action === "*" || rule.action === toolName;
+  const actionMatches =
+    matchesPattern(toolName, rule.action) || rule.action === "*";
   const resourceMatches =
+    matchesPattern(toolName, rule.resource) ||
     rule.resource === "*" ||
-    rule.resource === toolName ||
     rule.resource.startsWith(`${toolName}:`) ||
     rule.resource.startsWith(`${toolName}/`);
   return actionMatches && resourceMatches;
@@ -24,10 +35,11 @@ function actionRuleMatches(
   action: string,
   resource: string,
 ): boolean {
-  const actionMatches = rule.action === "*" || rule.action === action;
+  const actionMatches =
+    matchesPattern(action, rule.action) || rule.action === "*";
   const resourceMatches =
+    matchesPattern(resource, rule.resource) ||
     rule.resource === "*" ||
-    rule.resource === resource ||
     rule.resource.startsWith(`${resource}:`) ||
     rule.resource.startsWith(`${resource}/`);
   return actionMatches && resourceMatches;
@@ -77,6 +89,7 @@ export function missingTeamTools(
     { tool: "team_list", actions: [] },
     { tool: "team_send", actions: [["team", "send"]] },
     { tool: "team_task_list", actions: [] },
+    { tool: "team_task_get", actions: [] },
     { tool: "team_task_update", actions: [["team", "task:update"]] },
   ];
   return required

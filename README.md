@@ -252,7 +252,7 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 - **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.
 - **Read-only TUI panel.** The panel observes; it has no buttons for interrupt/remove/disband and does not render message bodies. The command, no-team state, and a one-member roster were verified in a real terminal; long-roster scrolling remains manual QA.
-- **Agent tool policy.** Spawn rejects agents whose permission ruleset denies the required team tools. `explore` is rejected; use `general` or another agent that allows `team_list`, `team_send`, `team_task_list`, and `team_task_update`.
+- **Agent tool policy.** Spawn rejects agents whose permission ruleset denies the required team tools. `explore` is rejected; use `general` or another agent that allows `team_list`, `team_send`, `team_task_list`, `team_task_get`, and `team_task_update`.
 - **No true fork.** Teammates start as fresh child sessions. `seed_context: true` copies a truncated, text-only excerpt of the lead's recent conversation; it does not copy tool calls, files, snapshots, reasoning, or revert state. See [ADR 0007](docs/adr/0007-fork-via-context-handoff.md).
 - **Experimental API.** OpenCode V2 plugin APIs can change; pin the OpenCode version you test.
 

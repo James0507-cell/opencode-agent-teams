@@ -35,6 +35,7 @@ describe("agent tool policy", () => {
       "team_list",
       "team_send",
       "team_task_list",
+      "team_task_get",
       "team_task_update",
     ]);
   });
@@ -80,6 +81,27 @@ describe("agent tool policy", () => {
         { action: "team", resource: "task:update", effect: "allow" },
       ]),
     ).toEqual([]);
+  });
+
+  test("detects wildcard tool and resource denials", () => {
+    expect(
+      missingTeamTools([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "team*", resource: "*", effect: "deny" },
+      ]),
+    ).toEqual([
+      "team_list",
+      "team_send",
+      "team_task_list",
+      "team_task_get",
+      "team_task_update",
+    ]);
+    expect(
+      isActionAvailable("team", "task:update", [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "team", resource: "task:*", effect: "deny" },
+      ]),
+    ).toBe(false);
   });
 
   test("undefined or empty rulesets are allowed for compatibility", () => {

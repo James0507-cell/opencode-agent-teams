@@ -1194,6 +1194,14 @@ describe("team service", () => {
     });
     expect((await store.get("ses_lead"))?.members[0]?.status).toBe("running");
 
+    const waiting = memberService.wait(reviewer.member.sessionID, 1_000);
+    await leadService.handleEvent({
+      type: "session.execution.succeeded",
+      created: 201,
+      data: { sessionID: reviewer.member.sessionID },
+    });
+    expect(await waiting).toMatchObject({ timedOut: false, aborted: false });
+
     const created = await memberService.createTask(reviewer.member.sessionID, {
       subject: "Worktree task",
     });
@@ -1313,6 +1321,9 @@ describe("team service", () => {
     const stored = await store.get("ses_lead");
     stored!.members[0]!.cost = 0.02;
     stored!.members[0]!.budgetExceeded = true;
+    stored!.members[0]!.status = "failed";
+    stored!.members[0]!.lastError =
+      "Cost cap exceeded: $0.0200 >= $0.0100.";
     await store.put(stored!);
     runtime.sessions.get(reviewer.member.sessionID)!.cost = 0.02;
 
@@ -1326,6 +1337,7 @@ describe("team service", () => {
     const after = await store.get("ses_lead");
     expect(after?.members[0]?.budgetExceeded).toBeUndefined();
     expect(after?.members[0]?.lastError).toBeUndefined();
+    expect(after?.members[0]?.status).toBe("inactive");
     await expect(
       relaxed.send("ses_lead", { to: "reviewer", message: "more work" }),
     ).resolves.toMatchObject({ to: "reviewer" });
@@ -1389,6 +1401,15 @@ describe("team service", () => {
     expect(member?.status).toBe("failed");
     expect(member?.budgetExceeded).toBe(true);
     expect(member?.lastError).toContain("Cost cap exceeded");
+
+    runtime.sessions.get(reviewer.member.sessionID)!.time = {
+      busy: 20,
+      idle: 10,
+    };
+    await service.resync();
+    const afterResync = (await store.get("ses_lead"))?.members[0];
+    expect(afterResync?.status).toBe("failed");
+    expect(afterResync?.lastError).toContain("Cost cap exceeded");
     expect(runtime.interrupts).toContain(reviewer.member.sessionID);
   });
 
@@ -1464,7 +1485,7 @@ describe("team service", () => {
   });
 
   test("validates schemas with $id and rejects async schemas", async () => {
-    const { runtime, service } = setup();
+    const { runtime, store, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
       name: "reviewer",
       task: "Return a summary",
@@ -1502,6 +1523,22 @@ describe("team service", () => {
         resultSchema: { $async: true, type: "object" },
       }),
     ).rejects.toMatchObject({ code: "INVALID_RESULT_SCHEMA" });
+
+    // A legacy stored async schema is rejected at read time too.
+    const legacy = await service.spawn("ses_lead", {
+      name: "legacy",
+      task: "Return a summary",
+    });
+    const storeTeam = await store.get("ses_lead");
+    const member = storeTeam?.members.find(
+      (item) => item.sessionID === legacy.member.sessionID,
+    );
+    member!.resultSchema = { $async: true, type: "object" };
+    runtime.lastReplies.set(legacy.member.sessionID, '{"summary":"ok"}');
+    await store.put(storeTeam!);
+    await expect(service.getResult("ses_lead", "legacy")).rejects.toMatchObject(
+      { code: "INVALID_RESULT_SCHEMA" },
+    );
   });
 
   test("reads an unstructured result and exposes parsed JSON when present", async () => {

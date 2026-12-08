@@ -17,7 +17,7 @@ import {
   newGeneration,
   type TeamStore,
 } from "./store";
-import { TeamNotifier, delay, sharedTeamLocks } from "./sync";
+import { delay, sharedTeamLocks, sharedTeamNotifier, type TeamNotifier } from "./sync";
 import { pruneMessages } from "./messages";
 import type { TeamRuntime } from "./runtime";
 import {
@@ -103,7 +103,7 @@ export class TeamService {
     this.store = options.store;
     this.runtime = options.runtime;
     this.config = options.config;
-    this.notifier = options.notifier ?? new TeamNotifier();
+    this.notifier = options.notifier ?? sharedTeamNotifier;
     this.now = options.now ?? (() => Date.now());
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1_000;
     this.location = options.location;
@@ -1120,6 +1120,9 @@ export class TeamService {
 
     let validate;
     try {
+      if (member.resultSchema.$async === true) {
+        throw new Error("async schemas are not supported");
+      }
       validate = ajv.compile(member.resultSchema);
     } catch (error) {
       throw new TeamError(
@@ -1480,6 +1483,10 @@ export class TeamService {
         const session = check.session;
         if (!session) continue;
         if (this.applyUsage(member, session)) dirty = true;
+        // A budget-failed member keeps its status/error through resync too.
+        if (member.budgetExceeded === true && this.isOverBudget(member)) {
+          continue;
+        }
         const hasTime =
           session.time?.busy !== undefined || session.time?.idle !== undefined;
         const busy =
@@ -1866,9 +1873,16 @@ export class TeamService {
       return false;
     }
     if (member.budgetExceeded !== true) return false;
+    const wasBudgetFailure =
+      member.status === "failed" &&
+      member.lastError?.startsWith("Cost cap exceeded:");
     member.budgetExceeded = undefined;
     if (member.lastError?.startsWith("Cost cap exceeded:")) {
       member.lastError = undefined;
+    }
+    if (wasBudgetFailure && member.status === "failed") {
+      member.status = "inactive";
+      member.updatedAt = this.now();
     }
     return true;
   }

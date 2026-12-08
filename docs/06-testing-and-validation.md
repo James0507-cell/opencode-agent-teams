@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 177 pass
+ 178 pass
  0 fail
- 679 expect() calls
-Ran 177 tests across 14 files.
+ 686 expect() calls
+Ran 178 tests across 14 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -229,7 +229,7 @@ A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface. A
 | Cost guard | **BLOCKED** — the test provider reports `cost: 0` for every session, so a `$0.000001` cap cannot trip; automated tests cover the guard |
 | TUI command + panel | PASS — palette command opened the panel; no-team state and a real one-member roster (generation, counts, status, cost) rendered in a terminal; long-roster scrolling remains manual |
 
-The `explore` failure is an agent-policy limitation, not a transport bug: its ruleset denies `*/*` after the allowlist, so plugin team tools are not visible to the child. The plugin now validates the target agent's tool policy at spawn and rejects agents that cannot use the required team tools (`team_list`, `team_send`, `team_task_list`, `team_task_update`). Use `general` or another agent whose policy allows those tools.
+The `explore` failure is an agent-policy limitation, not a transport bug: its ruleset denies `*/*` after the allowlist, so plugin team tools are not visible to the child. The plugin now validates the target agent's tool policy at spawn and rejects agents that cannot use the required team tools (`team_list`, `team_send`, `team_task_list`, `team_task_get`, `team_task_update`). Use `general` or another agent whose policy allows those tools.
 
 Not yet live-tested: the cost guard (the test provider reports `$0` cost for every session, so the cap cannot trip; covered by automated tests), and long-roster TUI scrolling (empty and one-member states rendered correctly).
 

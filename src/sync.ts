@@ -121,6 +121,12 @@ export class TeamNotifier {
   }
 }
 
+/**
+ * Waiters must be process-wide too: the lead-location instance applies the
+ * events while a worktree-location instance may be the one waiting.
+ */
+export const sharedTeamNotifier = new TeamNotifier();
+
 /** Abortable delay used by the event-stream reconnect loop. */
 export function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
