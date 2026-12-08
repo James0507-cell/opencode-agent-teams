@@ -58,14 +58,14 @@
 ```text
 bun run check
 $ tsc --noEmit
-90 pass
+110 pass
 0 fail
-322 expect() calls
-Ran 90 tests across 10 files.
+390 expect() calls
+Ran 110 tests across 10 files.
 plugin smoke ok: opencode-agent-teams
 ```
 
-Coverage (last run): ~94% functions, ~94% lines across `src/`.
+Coverage (last run): ~95% functions, ~93% lines across `src/`.
 
 Live checks on OpenCode 2.4.5:
 
@@ -93,11 +93,20 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Runtime calls inside the team lock risked event-handler stalls. | Interrupt/remove/disband session calls moved outside the lock. |
 | Prompt retries could duplicate a message. | Stable prompt ID per team generation and message ID. |
 | Aborted tool calls could still create/prompt/interrupt. | Abort signals forwarded into session APIs; early `ABORTED` checks. |
-| Permission prompts repeated per target/task. | Coarse permission resources and documented rule set. |
+| Permission rules needed stable resources. | Coarse permission resources and documented base allow-all policy. |
 | Read-only listings created empty team storage. | `team_list`, `team_task_list`, `team_message_list` are read-only. |
 | Malformed nested records could crash the coordinator. | Nested validation, invalid-entry filtering, counter recovery. |
 | Repeated storage scan cursor could loop forever. | Cursor repetition and page-count guards. |
 | Session creation failures surfaced as raw errors. | Structured `SESSION_CREATE_FAILED`; `INTERRUPT_FAILED` for interrupt. |
+| Deleting a blocker stranded dependent tasks. | Reject delete/reopen with dependents; complete/reassign re-check dependencies. |
+| Task IDs reset after team re-creation, allowing stale writes. | Team/task generation guards; task update requires the generation. |
+| Malformed tool inputs could throw raw exceptions or split strings into arrays. | Runtime validation returns `INVALID_ARGUMENT`. |
+| A notify between `team_wait` resolving and registering was lost. | Notifier version counter checked before and after registration. |
+| Abort was reported as a timeout. | `aborted` is a separate wait outcome. |
+| Resync could not recover missed busy/completion events. | Uses `time.busy`/`time.idle` and `outcome`, applied only if no newer event arrived. |
+| A deleted lead session left an orphaned team after restart. | Hydrate/resync verify the lead and remove the record. |
+| Spawn persistence failure orphaned a child session. | Best-effort session removal with `SPAWN_STORE_FAILED`. |
+| A second notifier waiter replaced the first waiter's set. | Waiter sets are shared per team. |
 
 ---
 
@@ -108,8 +117,8 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Lead / architecture | Repository, architecture, implementation, integration, Git, final verification | 0.2.0 implemented, tested, documented, pushed. |
 | Architecture Research Agent | Verify OpenCode 2.4.5 APIs, event payloads, TUI/RPC feasibility | Identified permission granularity, reconnect gaps, removal semantics, event ordering, abort/prompt-ID gaps; all P0/P1 addressed. |
 | Documentation Agent | Audit docs against code | Identified stale counts, missing lifecycle/operations/security docs, permission wording; addressed and re-audited. |
-| Independent Code Review Agent | Audit core modules for data loss, authorization, concurrency | Tracked separately; findings reviewed and resolved where applicable. |
-| Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 90 tests across 10 files; ~94% line coverage. |
+| Independent Code Review Agent | Audit core modules for data loss, authorization, concurrency | Found task-dependent deletion, generation reuse, permission normalization, wait race, send/remove race, validation, and payload-bound gaps; all P1 and high-value P2 items addressed. |
+| Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 110 tests across 10 files; ~93% line coverage. |
 
 ---
 

@@ -122,7 +122,7 @@ Important details discovered:
 3. **Keep a runtime seam.** The coordinator depends on a small `TeamRuntime` interface, so unit tests use a fake and production uses the OpenCode adapter.
 4. **Use store-before-deliver, acceptance-based messaging.** Store the message before prompt delivery, record `queued` → `delivered`/`failed`, bound retention, and document the lack of exactly-once semantics. Queued messages remain inspectable for manual retry.
 5. **Serialize task mutations per team.** Use an in-process mutex plus revision checks. A multi-process CAS is out of scope for the MVP.
-6. **Gate team tools at execution.** Tool registration is location-wide; restrict spawn/interrupt to the lead and reject calls when team mode is off or the caller is not a member.
+6. **Gate team tools at execution.** Tool registration is location-wide; restrict spawn/interrupt/remove/disband to the lead and reject calls when the caller is not an active member. `enabled: false` registers no team tools.
 7. **Do not assume the native subagent catalog includes plugin children.** The plugin owns its roster; the child sessions are real children with auto-reports, but the built-in `subagent` catalog is a separate mechanism.
 
 ---
@@ -133,7 +133,7 @@ Important details discovered:
 
 ```sh
 bun run typecheck   # pass
-bun test            # 90 pass, 0 fail across 10 files
+bun test            # 110 pass, 0 fail across 10 files
 bun run smoke       # plugin smoke ok: opencode-agent-teams
 ```
 
@@ -206,6 +206,9 @@ This proves:
 - `team_send` between two live teammates.
 - `team_task_*` under a live multi-agent session.
 - restart hydration with a live server.
+- `team_remove`/`team_disband` with live child sessions.
+- permission ask/deny behavior (the smoke runs use `--auto`).
+- message inspection/recovery of queued or failed mail.
 - TUI/GUI panel.
 - fork-context teammates.
 - multi-process behavior.

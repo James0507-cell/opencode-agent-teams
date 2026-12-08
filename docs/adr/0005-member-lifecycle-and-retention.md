@@ -19,15 +19,15 @@ The task contract already said that only the owner or lead may reopen a complete
 
 `team_remove` is lead-only and records a tombstone (`status: "removed"`, `removedAt`). It:
 
-- interrupts the member if it is starting or running;
+- always attempts to interrupt the member (an already-idle session reports `interrupted: false`);
 - releases the member's in-progress tasks to `pending`, clears the owner, and increments each task revision;
 - marks queued messages addressed to the member as `failed`;
-- leaves the child session intact;
+- leaves the child session intact unless `delete_session: true` is passed;
 - makes the removed session fail every team tool with `NOT_A_TEAM_MEMBER`.
 
 Names stay reserved after removal. Reusing a name would make historical task owners ambiguous. Default names search beyond the current roster size, so a team with removed members can still spawn new ones.
 
-`team_disband` is lead-only and deletes the team record after interrupting active members. It does not delete child sessions; deleting sessions is OpenCode's responsibility and is too destructive to hide inside a coordination tool.
+`team_disband` is lead-only. It attempts to interrupt every non-removed member, deletes the team record, and optionally deletes child sessions with `delete_sessions: true`. Child sessions are kept by default because transcript deletion is destructive; delete them explicitly when parked inbox items must stop.
 
 ### Message retention
 
@@ -40,10 +40,13 @@ Delivery remains acceptance-based: the message is marked `delivered` when `sessi
 On hydrate, the plugin:
 
 - prunes retained messages;
+- verifies the lead session and removes a team whose lead is confirmed missing;
 - verifies every non-removed member's session;
 - marks confirmed-missing sessions removed and releases their tasks;
 - demotes surviving `starting`/`running` members to `inactive`;
 - leaves status untouched when the lookup fails transiently.
+
+On reconnect, the plugin fetches session state outside the team lock and applies it only if no newer event advanced the member. It uses `time.busy`/`time.idle` to detect a running session and `outcome` to recover a terminal state, so a reconnect can repair a missed busy or completion event.
 
 Only tagged `*NotFoundError` or HTTP 404 errors count as missing. Other errors are logged and do not delete roster state. Work is never auto-resumed.
 
@@ -57,7 +60,7 @@ Reopening a completed task now requires the task owner or the lead, matching the
 
 ## Consequences
 
-- Capacity reflects active members, but removed tombstones and their sessions remain until the lead disbands the team or deletes the session.
+- Capacity reflects active members, but removed tombstones and their sessions remain until the lead disbands the team or deletes the session. With `delete_session`/`delete_sessions`, the session and transcript are removed.
 - Names are never recycled within a team, which can grow the roster record. The record remains small (32 members by default, 32-character names).
 - Message history is bounded; old delivered messages are gone, not archived. Operators who need a full audit must export or persist it externally.
 - Reconciliation makes one `session.get` call per non-removed member at startup. Teams are capped at 32 members, so this is bounded.
@@ -67,7 +70,7 @@ Reopening a completed task now requires the task owner or the lead, matching the
 ## Alternatives considered
 
 - **Delete members immediately.** Rejected: task ownership and message history would lose their referent.
-- **Delete child sessions on disband.** Rejected: destructive, surprising, and outside the coordination layer's authority.
+- **Delete child sessions on disband.** Rejected as the default: destructive and surprising. Available only through the explicit `delete_sessions` option.
 - **Unbounded message log.** Rejected: plugin storage grows without limit and `team_list` becomes misleading.
 - **Drop queued messages on restart.** Rejected: hides recoverable work; failing them loses the payload.
 - **Auto-deliver queued messages on hydrate.** Rejected: contradicts the no-auto-resume rule and risks duplicate work.

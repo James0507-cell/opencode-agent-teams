@@ -15,8 +15,8 @@ Include the affected version, a minimal reproduction, the impact, and any sugges
 - The plugin runs inside the OpenCode server with the same OS permissions as OpenCode.
 - Teammates are ordinary child sessions. Each one runs under the target agent's permission rules plus the session-scoped rules in effect when the child was created. The plugin adds no grants and passes no per-teammate permissions override.
 - `team_spawn` checks the caller's `subagent` permission for the target agent. `team_send`, `team_interrupt`, `team_remove`, `team_disband`, and task mutations check the custom `team` action with coarse resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`). Read-only tools do not prompt.
-- Custom `team` actions have no matching default rule, so they resolve to `ask` until the operator adds permission rules. “Always allow” saves the coarse category, not each target or task ID.
-- `team_remove` and `team_disband` are lead-only. They delete shared state, and can optionally delete child sessions (`delete_session` / `delete_sessions`). Without those options, child sessions and transcripts remain, and an already-admitted inbox item may still run later.
+- OpenCode's base agent policy allows every action, so `team` actions are allowed unless the operator adds explicit `ask` or `deny` rules. Recommended: gate `remove`, `disband`, and `task:delete`.
+- `team_remove` preserves the member tombstone and team record; it releases tasks and fails queued mail. `team_disband` deletes the team record. Both can optionally delete child sessions (`delete_session` / `delete_sessions`); without those options, sessions and transcripts remain, and an already-admitted inbox item may still run later.
 
 ## Shared workspace
 

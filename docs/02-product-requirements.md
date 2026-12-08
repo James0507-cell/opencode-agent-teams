@@ -14,7 +14,7 @@ OpenCode's native subagent tool is a strong one-parent delegation primitive, but
 - Siblings cannot message each other.
 - There is no shared task board, dependency graph, or ownership record.
 - There is no model-facing wait/interrupt control surface.
-- There is no opt-in "team mode" with team-wide policy.
+- There is no shared team policy, roster, or task board.
 
 Users working on multi-module refactors, multi-angle reviews, or long research tasks end up manually orchestrating child sessions, copying context between them, and tracking work outside the agent runtime.
 
@@ -77,7 +77,7 @@ A child session with a clear assignment. It wants to:
 
 A developer using OpenCode. They want to:
 
-- opt in to team mode;
+- enable or disable the plugin;
 - see what each teammate is doing;
 - cap cost and concurrency;
 - trust that teammates cannot silently exceed permissions;
@@ -130,10 +130,11 @@ Acceptance:
 
 Acceptance:
 
-- `team_wait` resolves on the next member status change or message, or on timeout.
-- It returns a fresh team summary and `timedOut`.
+- `team_wait` resolves on the next member status change, message, or task mutation, or on timeout.
+- It returns a fresh team summary, `timedOut`, and `aborted`.
 - It respects the caller's abort signal.
 - The default timeout is configurable.
+- A single wait may observe a `running` status; call it again for the next event.
 
 ### US-5 — Interrupt a teammate
 
@@ -144,8 +145,8 @@ Acceptance:
 - `team_interrupt` is lead-only.
 - It calls `session.interrupt` on the target.
 - The teammate remains available for follow-ups.
-- Queued messages stay parked.
-- The roster status becomes inactive.
+- Queued messages stay parked; an already-admitted inbox item may still run. Use `team_remove({ delete_session: true })` for a hard stop.
+- The roster status becomes inactive when the host reports an interruption.
 
 ### US-6 — Create and claim shared tasks
 
@@ -157,8 +158,10 @@ Acceptance:
 - Tasks have `subject`, optional `description`, `blockedBy`, and advisory `writeScopes`.
 - A task is claimable only when pending and all blockers are completed.
 - Claims set an owner and `in_progress`.
-- Completion requires ownership or lead authority.
-- Release/reopen/delete preserve a revision history via the current snapshot.
+- Completion requires ownership or lead authority and satisfied dependencies.
+- Reopening a completed blocker is rejected while a dependent is in progress.
+- Deleting a blocker is rejected while live tasks depend on it.
+- Release/reopen/delete increment the revision; no per-revision history is retained.
 - `maxTasks` is enforced (default 256).
 
 ### US-7 — Safe compare-and-set updates
@@ -181,8 +184,9 @@ Acceptance:
 
 - Teams, members, tasks, and messages are stored as durable JSON.
 - On plugin load, the session-to-team index is rebuilt.
-- Non-terminal members are marked inactive; work is not auto-resumed.
-- Pending messages remain visible as queued.
+- Confirmed-missing members are marked removed; their in-progress tasks are released and queued mail addressed to them is failed.
+- Surviving `starting`/`running` members are marked inactive; queued mail to surviving members remains visible.
+- Work is not auto-resumed.
 
 ### US-9 — Control cost and blast radius
 
@@ -211,7 +215,7 @@ Acceptance:
 | FR-8 | Messaging stores before delivery and records outcome. | Must |
 | FR-9 | Wait is event-driven and timeout-bounded. | Must |
 | FR-10 | Interrupt is lead-only and preserves follow-up ability. | Must |
-| FR-11 | Caps apply to members, tasks, and message bytes. | Must |
+| FR-11 | Caps apply to members, tasks, message bytes, and retained messages. | Must |
 | FR-12 | Tools are gated by team membership and mode. | Must |
 | FR-13 | Write-scope overlaps produce warnings, not locks. | Should |
 | FR-14 | Restart hydrates state without auto-resuming. | Should |
@@ -220,6 +224,8 @@ Acceptance:
 | FR-21 | Message history is bounded; queued messages are never pruned. | Must |
 | FR-22 | Retained messages and individual message text are inspectable. | Must |
 | FR-23 | Stale events cannot regress member status. | Should |
+| FR-24 | Task updates reject a stale team generation. | Must |
+| FR-25 | Malformed tool inputs return a structured error, not a raw exception. | Must |
 | FR-15 | A TUI/GUI task panel. | Later |
 | FR-16 | Fork-context teammates. | Later |
 | FR-17 | External subagent backends. | Later |
@@ -298,7 +304,7 @@ Later:
 ## 9. Open questions
 
 1. Should `team_spawn` support a `fork` mode in the MVP, or is fresh context sufficient?
-2. Should tools be hidden when team mode is off, or only reject at execution? (Current: registered, gated at execution.)
+2. Should tools be hidden when the plugin is disabled, or is returning no tool registration sufficient? (Current: disabled means no team tools are registered.)
 3. Should messages be delivered as `synthetic` messages instead of user prompts? (Current: user prompt with sender framing.)
 4. Should task changes notify waiters, or only messages/status changes? (Current: notifier fires on task changes too, unlike DSH.)
 5. How should the plugin expose a team-level cost/token budget? (OpenCode session stats are available but not yet wired.)

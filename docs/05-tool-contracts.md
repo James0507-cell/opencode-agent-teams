@@ -44,7 +44,7 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 
 ### Errors
 
-`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `TASK_TOO_LARGE`, `SESSION_CREATE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `NOT_A_TEAM_MEMBER`.
+`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`.
 
 ### Semantics
 
@@ -73,6 +73,7 @@ Empty object.
   "ok": true,
   "team": {
     "teamID": "ses_...",
+    "generation": "a1b2c3d4e5f6",
     "title": "Agent team",
     "lead": { "sessionID": "ses_...", "name": "lead" },
     "members": [
@@ -99,7 +100,8 @@ Empty object.
 - `messages` counts retained messages only. History is capped by `maxMessages`; queued messages are never pruned.
 - `warnings` lists advisory write-scope overlaps between in-progress tasks.
 - Calling `team_list` from an unknown root session returns an empty summary without writing storage. `team_spawn` and `team_task_create` create the team record on demand.
-- A removed member or foreign session receives `NOT_A_TEAM_MEMBER`.
+- A removed member receives `NOT_A_TEAM_MEMBER`; a child session with no team does too. A root session with no team receives the empty summary.
+- `generation` identifies the team incarnation. Task and message IDs reset after re-creation; use this value to reject stale snapshots.
 
 ---
 
@@ -159,7 +161,7 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 ### Result
 
 ```json
-{ "ok": true, "timedOut": false, "team": { "...": "..." } }
+{ "ok": true, "timedOut": false, "aborted": false, "team": { "...": "..." } }
 ```
 
 ### Semantics
@@ -167,9 +169,10 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 - Event-driven; no polling.
 - Wakes on member status change, message delivery, or task mutation.
 - Resolves on timeout with `timedOut: true`.
-- Honors the tool context's abort signal; an abort resolves with `timedOut: true`.
+- Honors the tool context's abort signal; an abort resolves with `timedOut: false`, `aborted: true`.
 - Returns a fresh team summary either way.
 - If the team is disbanded while waiting, returns `TEAM_NOT_FOUND`.
+- If the caller is removed while waiting, returns `NOT_A_TEAM_MEMBER`.
 
 ### Notes
 
@@ -217,6 +220,7 @@ When `id` is present, the other filters are ignored.
 
 - Listing returns the most recent matching messages in chronological order.
 - `total` is the number of matching retained messages before the limit is applied.
+- Long text is truncated to 2,000 characters and marked `textTruncated: true` in list mode. Request one message by `id` for the full text.
 - A message pruned by retention cannot be read; returns `MESSAGE_NOT_FOUND`.
 - Message text is shared team data; do not use messages for secrets.
 
@@ -237,19 +241,19 @@ When `id` is present, the other filters are ignored.
 ### Result
 
 ```json
-{ "ok": true, "member": { "...": "..." }, "team": { "...": "..." } }
+{ "ok": true, "member": { "...": "..." }, "interrupted": true, "team": { "...": "..." } }
 ```
 
 ### Semantics
 
 - Calls `ctx.session.interrupt({ sessionID })`.
-- The member status becomes `inactive` optimistically; the event router may refine it.
+- If the host reports `interrupted: true`, the member status becomes `inactive` and `lastError` is cleared. If `false`, status is left to the next event.
 - The teammate session remains available for follow-ups.
-- Queued messages stay parked.
+- Queued messages stay parked; an already-admitted inbox item may still run. Use `team_remove({ delete_session: true })` when the session must stop completely.
 
 ### Errors
 
-`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`.
+`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `INTERRUPT_FAILED`, `ABORTED`.
 
 ---
 
@@ -284,7 +288,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 ### Semantics
 
-- Interrupts the member when `starting`/`running`; an interrupt failure is reported in `interruptError` and removal still proceeds.
+- Always attempts to interrupt the member; an interrupt failure is reported in `interruptError` and removal still proceeds.
 - Sets `status: "removed"` and `removedAt`.
 - Releases the member's in-progress tasks to `pending`, clears the owner, and increments each task revision.
 - Marks queued messages addressed to the member as `failed`.
@@ -326,7 +330,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 ### Semantics
 
-- Interrupts active (`starting`/`running`) members; interrupt failures are collected in `errors`.
+- Attempts to interrupt every non-removed member; interrupt failures are collected in `errors`.
 - Deletes the team record: roster, tasks, and messages.
 - With `delete_sessions: true`, removes every child session and reports the names in `deletedSessions`; deletion failures go into `errors`.
 - Without session deletion, already-admitted inbox items may still run later; the plugin cannot cancel parked inbox items.
@@ -356,7 +360,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 ### Result
 
 ```json
-{ "ok": true, "task": { "id": "task-1", "revision": 1, "...": "..." }, "team": { "...": "..." } }
+{ "ok": true, "task": { "id": "task-1", "generation": "a1b2c3d4e5f6", "revision": 1, "...": "..." }, "team": { "...": "..." } }
 ```
 
 ### Semantics
@@ -370,7 +374,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 ### Errors
 
-`TASK_LIMIT`, `INVALID_TASK`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `TASK_CYCLE`, `INVALID_WRITE_SCOPE`, `NOT_A_TEAM_MEMBER`, `TEAM_NOT_ROOT`.
+`TASK_LIMIT`, `INVALID_TASK`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `TASK_CYCLE`, `INVALID_WRITE_SCOPE`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `TEAM_NOT_ROOT`, `TEAM_GENERATION_CHANGED`.
 
 ---
 
@@ -392,7 +396,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 ```json
 {
   "ok": true,
-  "tasks": [ { "id": "task-1", "revision": 1, "...": "..." } ],
+  "tasks": [ { "id": "task-1", "generation": "a1b2c3d4e5f6", "revision": 1, "...": "..." } ],
   "warnings": [ { "taskA": "task-1", "taskB": "task-2", "scopes": ["src/auth"] } ]
 }
 ```
@@ -400,7 +404,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 ### Notes
 
 - Deleted tasks are hidden.
-- Descriptions longer than 240 characters are truncated in list results and marked `descriptionTruncated: true`. Use `team_task_get` for the full text.
+- Descriptions longer than 240 characters are truncated and marked `descriptionTruncated: true`; more than 10 write scopes or 20 dependencies are truncated with `writeScopesTruncated`/`blockedByTruncated`. Use `team_task_get` for the full task.
 - A lead can list before the first teammate exists; an empty result is returned without writing storage.
 
 ---
@@ -429,7 +433,7 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 
 ## 12. `team_task_update`
 
-**Who:** owner or lead (reassign is lead-only).
+**Who:** `claim` is open to any active member; `complete`, `release`, `reopen`, `edit`, and `delete` require the task owner or lead; `reassign` is lead-only.
 
 **Permission:** `team` with resource `task:update`, or `task:delete` for the `delete` action.
 
@@ -438,6 +442,7 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `id` | string | yes | Task ID. |
+| `generation` | string | yes | The task's team generation from `team_task_get`/`team_task_list`. Stale generations are rejected. |
 | `revision` | integer | yes | The revision read by the caller. |
 | `action` | enum | yes | `claim`, `complete`, `release`, `reopen`, `edit`, `reassign`, `delete`. |
 | `subject` | string | no | For `edit`. |
@@ -449,7 +454,7 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 ### Result
 
 ```json
-{ "ok": true, "task": { "id": "task-1", "revision": 2, "...": "..." }, "team": { "...": "..." } }
+{ "ok": true, "task": { "id": "task-1", "generation": "a1b2c3d4e5f6", "revision": 2, "...": "..." }, "team": { "...": "..." } }
 ```
 
 ### Transition rules
@@ -464,11 +469,11 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 | `reassign` | `pending`/`in_progress` | lead only | owner set, `in_progress` |
 | `delete` | any live task | owner or lead | `deleted` tombstone, owner cleared |
 
-Every mutation increments `revision` by one. A stale revision fails before mutation.
+Every mutation increments `revision` by one. A stale revision or generation fails before mutation. `complete` and `reassign` re-check dependencies; deleting or reopening a task with dependents is rejected while those dependents are live or active.
 
 ### Errors
 
-`TASK_NOT_FOUND`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `NOT_A_TEAM_MEMBER`.
+`TASK_NOT_FOUND`, `TASK_GENERATION_MISMATCH`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_HAS_DEPENDENTS`, `TASK_HAS_ACTIVE_DEPENDENTS`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`.
 
 ---
 
@@ -489,7 +494,7 @@ Every mutation increments `revision` by one. A stale revision fails before mutat
 }
 ```
 
-`team_spawn` reuses `subagent`, so an existing policy that denies a subagent also blocks team spawn. Other actions use the custom `team` action. `team_list`, `team_wait`, `team_message_list`, `team_task_list`, and `team_task_get` are read-only and assert no permission.
+`team_spawn` reuses `subagent`, so an existing policy that denies a subagent also blocks team spawn. Other actions use the custom `team` action. OpenCode's base agent policy allows every action, so add explicit `ask`/`deny` rules to gate `remove`, `disband`, and `task:delete`. `team_list`, `team_wait`, `team_message_list`, `team_task_list`, and `team_task_get` are read-only and assert no permission.
 
 ---
 

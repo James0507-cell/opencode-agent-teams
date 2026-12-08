@@ -22,7 +22,7 @@ Use **store-before-deliver, acceptance-based messaging**:
 
 - A crash after step 2 leaves a recoverable record.
 - A prompt failure is visible and does not lose the message.
-- Stable IDs allow future idempotent retry (`session.prompt({ id })`).
+- Stable prompt IDs make transport retries idempotent while a team generation is alive.
 - The model sees a framed user message, which is the only reliable delivery channel currently available.
 - Bounded retention keeps storage predictable while queued messages remain recoverable.
 
@@ -32,11 +32,11 @@ Use **store-before-deliver, acceptance-based messaging**:
 - A crash after prompt acceptance but before the delivery mark leaves a `queued` record; there is no automatic replay.
 - Messages are user-role prompts, not native agent-message events.
 - Sender attribution lives in the text and metadata, not in a protocol event.
+- Prompt IDs include the team generation and stored message ID.
 - `team_message_list` exposes retained messages so the lead can inspect and resend a queued or failed message.
 
 ## Future work
 
-- Use idempotent prompt IDs for retries.
 - Add a pending-message drain on hydrate if auto-replay becomes acceptable.
 - If OpenCode exposes native agent messages or a durable inbox, migrate to it.
 

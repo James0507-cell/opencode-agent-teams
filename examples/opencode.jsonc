@@ -15,7 +15,7 @@
       }
     }
   ],
-  // Custom "team" actions default to "ask" when no rule matches.
+  // OpenCode's base policy allows all actions; these rules gate destructive team actions.
   "permissions": [
     { "action": "team", "resource": "send", "effect": "allow" },
     { "action": "team", "resource": "task:create", "effect": "allow" },

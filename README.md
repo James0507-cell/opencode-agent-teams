@@ -39,7 +39,7 @@ It does **not** provide a named roster, sibling messaging, a shared task board, 
 - `team_message_list` — inspect recent messages, filter by status, or read one message's full text.
 - `team_interrupt` — stop a teammate's current turn.
 - `team_remove` — remove a teammate, release its tasks, and fail queued mail addressed to it.
-- `team_disband` — interrupt active members and delete the team's shared state.
+- `team_disband` — attempt to interrupt every non-removed member and delete the team's shared state.
 - `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` — shared task board with `blockedBy`, revisions, ownership, and advisory `writeScopes`.
 - Durable plugin storage, bounded message retention, restart reconciliation, member/task caps, and permission checks.
 
@@ -106,9 +106,7 @@ All options are optional. Numeric values are clamped into safe ranges; invalid t
 
 ### Permissions
 
-OpenCode uses `ask` when no rule matches. Custom `team` actions therefore prompt on first use unless you add rules. "Always allow" saves the coarse resource, so later sends/task updates do not prompt again for every target or task ID.
-
-A practical project policy that keeps destructive actions gated:
+OpenCode's default agent policy allows every action (`*`/`*`). Custom `team` actions are therefore allowed by default unless you add explicit rules. A practical project policy that keeps destructive actions gated:
 
 ```jsonc title="opencode.jsonc"
 {
@@ -140,11 +138,11 @@ A practical project policy that keeps destructive actions gated:
 | `team_message_list` | All members | List recent messages, filter by status, or read one full message. |
 | `team_interrupt` | Lead | Stop a teammate's current turn. |
 | `team_remove` | Lead | Remove a teammate and clean up its tasks and queued mail. |
-| `team_disband` | Lead | Interrupt active members and delete shared team state. |
+| `team_disband` | Lead | Attempt to interrupt every non-removed member and delete shared team state. |
 | `team_task_create` | All members | Add a task with dependencies and write scopes. |
 | `team_task_list` | All members | List/filter tasks; long descriptions are truncated. |
 | `team_task_get` | All members | Read one task at its current revision. |
-| `team_task_update` | Owner/Lead | Claim, complete, release, reopen, edit, reassign, delete. |
+| `team_task_update` | Claim: any member; others: owner/lead; reassign: lead | Claim, complete, release, reopen, edit, reassign, delete. |
 
 Tool inputs use `snake_case` (for example `blocked_by`, `write_scopes`, `timeout_ms`). The nested `model` object follows OpenCode's `Model.Ref` shape (`providerID`, `id`, `variant`). Results use a compact JSON envelope:
 
@@ -173,21 +171,23 @@ Lead:
 
 Researcher:
   team_task_list({ status: "pending" })
-  team_task_update({ id: "task-1", revision: 1, action: "claim" })
+  team_task_update({ id: "task-1", generation: "<team generation>", revision: 1, action: "claim" })
   ... work ...
-  team_task_update({ id: "task-1", revision: 2, action: "complete" })
+  team_task_update({ id: "task-1", generation: "<team generation>", revision: 2, action: "complete" })
   team_send({ to: "lead", message: "Auth inventory complete; 7 entry points." })
 
 Lead:
-  team_wait({ timeout_ms: 60000 })
+  team_wait({ timeout_ms: 60000 })   // wakes on the next event; repeat as needed
   team_list({})
 ```
+
+`team_wait` is any-event: a single call may return when a teammate starts running. Repeat the wait (or check the task board) until the work is complete.
 
 ---
 
 ## How it works
 
-- The **lead session ID is the team ID**. There is no separate team service.
+- The **lead session ID is the team ID**. A per-team generation distinguishes a re-created team so stale task/message IDs are rejected.
 - A teammate is created with `session.create({ parentID: leadSessionID, agent, model })`.
 - OpenCode automatically sends the child's last reply to the lead as a `<background-result kind="subagent">` message and wakes the lead.
 - `team_send` stores a message in plugin storage, then prompts the target session with sender framing. The message is marked `delivered` when the inbox accepts it, not when the model reads it.
@@ -195,7 +195,7 @@ Lead:
 - Tasks are stored in plugin storage and updated under a per-team in-process mutex with a revision check.
 - Message history is capped by `maxMessages`. Queued messages are never pruned, so a crash between storage and delivery remains visible through `team_message_list`.
 - On restart, members whose sessions are confirmed missing are marked removed and their in-progress tasks are released. A transient session lookup failure does not delete roster state, and work is never auto-resumed.
-- Removing a member interrupts it when active, releases its in-progress tasks, and marks queued mail as failed. Removed names stay reserved so historical task owners remain unambiguous.
+- Removing a member attempts an interrupt, releases its in-progress tasks, and marks queued mail as failed. Removed names stay reserved so historical task owners remain unambiguous.
 
 ---
 
@@ -203,7 +203,7 @@ Lead:
 
 - Teammates are ordinary child sessions. Each teammate runs under the target agent's permission rules plus the session-scoped rules in effect when the child session is created. The plugin adds no grants and passes no per-teammate permissions override.
 - `team_spawn` asserts OpenCode's `subagent` permission. `team_send`, `team_interrupt`, `team_remove`, `team_disband`, and task mutations assert the custom `team` action; the resources are coarse categories (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`). Read-only tools do not prompt.
-- Custom `team` actions have no matching default rule, so they resolve to `ask` until you add permission rules. "Always allow" saves the coarse category, not each target or task ID.
+- OpenCode's base agent policy allows every action, so custom `team` actions are allowed by default. Add explicit `ask` or `deny` rules for `remove`, `disband`, and `task:delete` if you want those gated.
 - `team_remove` and `team_disband` are lead-only and permission-gated. `team_disband` deletes shared roster, task, and message state; it does not delete child sessions unless `delete_sessions: true` is passed. `team_remove` has the equivalent `delete_session` option. Both are destructive when deletion is enabled.
 - All members share one working directory. `write_scopes` is advisory, not a filesystem lock or a security boundary. Use disjoint scopes or separate worktrees for write-heavy work.
 - Message text and task descriptions are stored as plain JSON in plugin storage and are visible to team members through tools. Do not put secrets in messages or teammate final replies.
@@ -220,7 +220,7 @@ Lead:
 - **No team transfer.** The team is keyed by and led by the lead session. `team_disband` or deletion of the lead session removes shared state; there is no ownership transfer.
 - **Child sessions outlive membership.** `team_remove` and `team_disband` do not delete child sessions unless `delete_session`/`delete_sessions` is true. Removed members lose team-tool access, but an inbox item already admitted by the host may still run later. Delete the session when that matters.
 - **Bounded history.** Delivered/failed messages beyond `maxMessages` are pruned. Queued messages are retained.
-- **No native subagent catalog entry.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
+- **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.
 - **No UI panel yet.** Tool results work; a TUI/GUI task board is planned.
 - **Fresh children only.** Fork-context teammates are a later phase.
@@ -248,6 +248,9 @@ Project layout:
 src/
   index.ts        Plugin entry and setup
   tools.ts        Model-facing tool registration
+  config.ts       Options, defaults, clamping
+  names.ts        Member name validation
+  validation.ts   Runtime input validation
   service.ts      Team coordinator
   task-board.ts   Task DAG + CAS transitions
   messages.ts     Bounded message retention
@@ -257,7 +260,7 @@ src/
   prompts.ts      Teammate policy and assignment prompt
   types.ts        Domain types
 docs/             Product, architecture, API, validation, roadmap
-tests/            Unit, tool-layer, runtime-adapter, and integration tests
+tests/            Unit, coordinator, tool-layer, runtime-adapter, and plugin-wiring tests
 examples/         Example OpenCode config
 ```
 

@@ -9,7 +9,7 @@
 | Milestone | Scope | Exit criteria |
 |---|---|---|
 | **M0 — Scaffold** | Package, types, store, task board, coordinator, tools, tests, docs. | `bun run check` green; live `team_list` and spawn/wait pass. |
-| **M1 — MVP hardening** | Lifecycle controls, bounded retention, restart reconciliation, event ordering, reconnect, failure paths. | 90 automated tests pass; no known P1 data-loss bug. |
+| **M1 — MVP hardening** | Lifecycle controls, bounded retention, restart reconciliation, event ordering, reconnect, failure paths. | 110 automated tests pass; no known P1 data-loss bug. |
 | **M2 — Observability** | Compact state RPC first, then a read-only TUI panel; diagnostics, per-member usage/cost, event log. | A human can inspect and intervene in a live team. |
 | **M3 — Advanced semantics** | Fork teammates, structured output, budget guard, worktree isolation. | Fork/structured-output tests pass; budget stops at cap. |
 | **M4 — Ecosystem** | External backends, multi-process CAS, team templates. | At least one external backend is supported and documented. |
@@ -20,12 +20,13 @@
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| **Native subagent catalog separation** — plugin-created children are not in OpenCode’s built-in `subagent` catalog. | High | Medium | Keep an explicit roster; rely on `parentID` auto-reports, not native continuation. Document the difference. |
+| **Native subagent catalog separation** — plugin-created children are not known to appear in OpenCode's built-in `subagent` catalog. | High | Medium | Keep an explicit roster; rely on `parentID` auto-reports, not native continuation. Document the difference. |
 | **Messaging is emulated** — `session.prompt` is a user-role message, not a native agent message. | Certain | Medium | Store-before-deliver, message IDs, sender framing, acceptance-based delivery, `team_message_list` recovery. |
 | **Crash leaves queued mail** — a crash after storage but before delivery leaves a `queued` message. | Medium | Medium | Persist `queued`/`delivered`/`failed`; never prune queued messages; stable prompt IDs make retries idempotent; expose `team_message_list`; do not auto-replay. |
 | **Tool gating is location-wide** — tools are registered for the location, not per session. | Certain | Medium | Gate every execute by active team membership; deny spawn/interrupt/remove/disband for non-leads; optional config disable. |
-| **Ask-by-default team actions** — custom `team` actions have no matching permission rule. | Certain | Medium | Coarse resources (`send`, `task:update`, etc.); document a recommended policy; “always allow” saves the category. |
+| **Destructive actions allowed by default** — the base agent policy allows every action. | Certain | High | Coarse resources; document explicit `ask`/`deny` rules for `remove`, `disband`, and `task:delete`; optional child-session deletion requires the flag. |
 | **Single-record storage size** — one team blob can combine retained messages and task text. | Medium | Medium | `maxMessages`/`maxTasks` caps; lower them for large teams; a future version can split messages/tasks into separate keys. |
+| **Tombstone growth** — removed members and deleted tasks are kept for auditability. | Medium | Low | Active caps exclude tombstones; future versions can add bounded tombstone retention or archival. |
 | **Single-process CAS** — two OpenCode servers on one project can race. | Low–Medium | High | Document single-process; future lease/journal. Detect plugin instance count if possible. |
 | **Auto-report noise** — every child finish wakes the lead, possibly with partial output. | High | Low–Medium | Teammate prompt asks for concise final reports; consider suppressing auto-report by using root sessions in a later mode. |
 | **Status lag** — `team_list` can show `running` until an idle event is delivered. | Medium | Low | Treat status as a cache; `team_wait` and auto-report are the authoritative completion signals. Durable sequences prevent regressions. |
@@ -45,7 +46,7 @@
 ## 3. Open questions
 
 1. **Fork mode:** should the first release after MVP support `team_spawn({mode:"fork"})`? It improves continuity but complicates parent/roster semantics.
-2. **Tool hiding:** can OpenCode dynamically hide tools per session/agent? If so, team tools could disappear when team mode is off instead of returning errors.
+2. **Tool hiding:** can OpenCode dynamically hide tools per session/agent? If so, team tools could disappear for non-members instead of returning `NOT_A_TEAM_MEMBER`. A disabled plugin already registers no tools.
 3. **Message channel:** should messages use `session.synthetic` instead of user prompts? A synthetic message may pollute the transcript less, but may not start a turn the same way.
 4. **Task-change wakeups:** DSH does not wake agents on task changes; our notifier currently does. Should `team_wait` ignore task-only changes?
 5. **Budget:** read per-session usage from `ctx.session.get`/stats; enforce a hard cap by interrupting or refusing prompts.
@@ -79,7 +80,7 @@
 ### MVP gate
 
 - [x] Typecheck.
-- [x] 90 automated tests across 10 files.
+- [x] 110 automated tests across 10 files.
 - [x] Tool-layer and runtime-adapter tests.
 - [x] Live `team_list`.
 - [x] Live spawn/wait/auto-report.

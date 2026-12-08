@@ -53,7 +53,7 @@ All options are optional. Invalid types fall back to defaults; numeric values ar
 
 ## 3. Permissions
 
-OpenCode uses `ask` when no rule matches. The plugin uses the custom `team` action with coarse resources so "always allow" does not re-prompt per target or task ID:
+OpenCode's default agent policy allows every action. The plugin uses the custom `team` action with coarse resources; add explicit `ask`/`deny` rules to gate destructive categories:
 
 | Action | Resource | Used by |
 |---|---|---|
@@ -91,8 +91,8 @@ Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`
 - **Team creation:** `team_spawn` or `team_task_create` from a root session creates the team record on demand. `team_list` and `team_task_list` are read-only and do not write storage.
 - **Team identity:** the lead session ID is the team ID.
 - **Active members:** `maxMembers` counts non-removed members. Removed names stay reserved.
-- **Removal:** `team_remove` interrupts an active turn, releases in-progress tasks, fails queued mail, and leaves the child session intact by default. Pass `delete_session: true` to delete the session.
-- **Disband:** `team_disband` interrupts active members and deletes the team record. Pass `delete_sessions: true` to delete all child sessions.
+- **Removal:** `team_remove` attempts an interrupt, releases in-progress tasks, fails queued mail, and leaves the child session intact by default. Pass `delete_session: true` to delete the session.
+- **Disband:** `team_disband` attempts to interrupt every non-removed member and deletes the team record. Pass `delete_sessions: true` to delete all child sessions.
 - **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.
 - **No transfer:** a team cannot be transferred to another lead. Disband and create a new team.
 
@@ -105,8 +105,8 @@ Reads never resume work. After a restart, surviving members are marked inactive,
 | Symptom | Code | Cause and fix |
 |---|---|---|
 | Team tools are missing | — | Plugin disabled (`enabled: false`), not loaded for the location, or dependencies not installed. Check the server log and `/reload`. |
-| Every team action prompts | — | Custom `team` actions have no default rule. Add the permission policy above. |
-| “not part of an Agent Team” | `TEAM_NOT_FOUND` | The session has no team. Spawn from a root lead, or create a task to initialize the team. |
+| Destructive actions are not gated | — | OpenCode's base policy allows every action. Add explicit `ask`/`deny` rules for `remove`, `disband`, and `task:delete`. |
+| “not part of an Agent Team” | `TEAM_NOT_FOUND` | The session has no team. Spawn from a root lead, or call `team_task_create` from the root to initialize the team. |
 | Only a root can create | `TEAM_NOT_ROOT` | A child session called `team_spawn`/`team_task_create` before joining a team. Only the lead spawns. |
 | Lead-only action rejected | `TEAM_LEAD_ONLY` | A teammate called spawn/interrupt/remove/disband/reassign. Use the lead session. |
 | Removed session denied | `NOT_A_TEAM_MEMBER` | The member was removed or the session is not in the team. Spawn a new teammate. |
@@ -114,7 +114,11 @@ Reads never resume work. After a restart, surviving members are marked inactive,
 | Team is full | `TEAM_FULL` | `maxMembers` active members. Remove a member or raise the cap. |
 | Name rejected | `MEMBER_NAME_TAKEN` | Names are unique, including removed members. Choose another name. |
 | Stale task update | `TASK_STALE_REVISION` | Re-read the task and pass its current revision; details include `currentRevision`. |
+| Stale generation | `TEAM_GENERATION_CHANGED` / `TASK_GENERATION_MISMATCH` | The team was disbanded/re-created or the task belongs to an old incarnation. Re-read the roster/task. |
+| Malformed tool input | `INVALID_ARGUMENT` | A field had the wrong type or exceeded a limit. Check the tool schema. |
+| Task blocked by a dependent | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS` | Remove dependent edges or stop the dependent task before deleting/reopening the blocker. |
 | Task cannot be claimed | `TASK_BLOCKED` | A `blocked_by` dependency is not completed. Wait for the owner to complete it. |
+| Spawn persistence failed | `SPAWN_STORE_FAILED` | The child session could not be recorded; the plugin attempted to remove it. Retry after checking storage. |
 | Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed`. Inspect it with `team_message_list` and resend if needed. |
 | Wait returns immediately | — | `team_wait` wakes on the next event, including `running`; call it again for the next status. |
 | Status looks stale | — | Status is event-driven. Durable sequences prevent regressions, not delivery lag. |

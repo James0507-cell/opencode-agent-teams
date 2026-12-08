@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 90 pass
+ 110 pass
  0 fail
- 322 expect() calls
-Ran 90 tests across 10 files.
+ 390 expect() calls
+Ran 110 tests across 10 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -57,7 +57,7 @@ plugin smoke ok: opencode-agent-teams
 | Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing |
 | Tools | `tests/tools.test.ts` | registration order, permission resources, permission rejection, member removal denial, CAS errors, message inspection, task description truncation, disband |
 | Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt |
-| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, live `team_list` with fake context |
+| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution |
 
 ### 2.4 Test design notes
 
@@ -78,7 +78,7 @@ mkdir -p /tmp/opencode/team-load-test
 cat > /tmp/opencode/team-load-test/opencode.json <<'JSON'
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["/home/james0507/Projects/opencode-agent-teams"]
+  "plugins": ["/absolute/path/to/opencode-agent-teams"]
 }
 JSON
 ```
@@ -91,6 +91,8 @@ opencode run --standalone --print-logs \
   --model opencode-go/deepseek-v4.1-flash --auto \
   "Call the team_list tool exactly once with an empty object and reply with the raw JSON result only."
 ```
+
+`--auto` auto-approves permission prompts. Run a separate manual check without it when validating `ask`/`deny` rules for `subagent` or `team` actions.
 
 ### 3.2 Test 1 — registration and `team_list`
 
@@ -230,10 +232,13 @@ Unit and tool-layer coverage now exercise these paths, but a real server has not
 | FR-12 Membership/mode gating | Service + tools | Pass |
 | FR-13 Write-scope warnings | Task board | Pass |
 | FR-14 Hydration without auto-resume | Service + store | Pass (unit); live pending |
-| FR-15 Lead-only removal/disband | Service + tools | Pass |
-| FR-16 Bounded message retention | Messages + service | Pass |
-| FR-17 Message inspection/recovery | Tools + service | Pass |
-| FR-18 Event ordering guard | Service | Pass |
+| FR-19 Lead-only removal | Service + tools | Pass |
+| FR-20 Lead-only disband | Service + tools | Pass |
+| FR-21 Bounded message retention | Messages + service | Pass |
+| FR-22 Message inspection/recovery | Tools + service | Pass |
+| FR-23 Event ordering guard | Service | Pass |
+| FR-24 Stale generation rejection | Task board + service | Pass |
+| FR-25 Input validation | Validation + service + tools | Pass |
 | NFR-1 Typecheck | `bun run typecheck` | Pass |
 | NFR-2 No-network unit tests | `bun test` | Pass |
 | NFR-3 Runtime seam | FakeRuntime | Pass |

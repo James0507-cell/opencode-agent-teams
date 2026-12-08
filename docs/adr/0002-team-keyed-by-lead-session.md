@@ -30,7 +30,7 @@ Use the **lead session ID as the team ID**. There is no separate team service.
 - Members lose access when the team is disbanded or they are removed, even though their child sessions remain.
 - Multiple teams in one project are possible, one per lead session.
 - A project-level shared team would need a different identity and a separate membership model.
-- `team_task_create` from an unknown root session creates an empty team on demand; `team_list` and `team_task_list` are read-only and do not write storage.
+- `team_spawn` and `team_task_create` from an unknown root session create a team on demand; `team_list` and `team_task_list` are read-only and do not write storage.
 
 ## Revisit when
 

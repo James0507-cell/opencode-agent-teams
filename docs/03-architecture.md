@@ -29,6 +29,9 @@ src/
   index.ts        Plugin entry; config, store, runtime, service, tool registration,
                   event subscription, cleanup.
   tools.ts        Model-facing tool schemas + execute handlers + permission assertions.
+  config.ts       Options, defaults, clamping.
+  names.ts        Member name validation and default naming.
+  validation.ts   Runtime input validation helpers.
   service.ts      Team coordinator: resolve team, spawn, send, wait, interrupt,
                   remove, disband, message/task operations, event handling.
   task-board.ts   Pure task operations: create, CAS update, dependency validation,
@@ -76,7 +79,8 @@ interface TeamRuntime {
   getSession(sessionID): Promise<RuntimeSession | undefined>;
   createChild(input): Promise<{ sessionID: string }>;
   prompt(input): Promise<{ messageID?: string }>;
-  interrupt(sessionID): Promise<void>;
+  interrupt(sessionID, signal?): Promise<{ interrupted: boolean }>;
+  removeSession(sessionID, signal?): Promise<void>;
 }
 ```
 
@@ -115,6 +119,8 @@ TeamRecord {
   schemaVersion: 1
   id: string                 // lead session ID
   leadSessionID: string
+  generation: string         // immutable per-team incarnation
+  location?: string          // canonical project directory, when known
   title: string
   createdAt: number
   updatedAt: number
@@ -142,6 +148,7 @@ TeamMember {
 
 TeamTask {
   id: string                 // task-<n>
+  generation: string         // team incarnation that created the task
   revision: number           // starts at 1
   subject: string
   description: string
@@ -166,7 +173,7 @@ TeamMessage {
 
 ### 3.1 Team identity
 
-The lead session ID is the team ID. There is no separate team object to create before the first member or task. This mirrors DSH's current `TeamId = root SessionId`.
+The lead session ID is the team ID. A per-team `generation` distinguishes re-created teams that reuse the same lead session and task/message IDs. There is no separate team object to create before the first member or task. This mirrors DSH's current `TeamId = root SessionId`, with an incarnation guard.
 
 ### 3.2 Member status
 
@@ -178,7 +185,7 @@ Status is a cache of runtime activity, not a task outcome:
 - `failed` — execution failed or assignment delivery failed.
 - `removed` — removed by the lead or its session was confirmed deleted.
 
-The event router updates status from `session.status`, `session.execution.*`, `session.idle`, and `session.deleted`. Each member stores the last durable event sequence applied; older or equal sequences are ignored, so late events cannot regress status. A removed member never returns to an active status from a late event.
+The event router updates status from `session.status`, `session.execution.*`, `session.idle`, and `session.deleted`. Durable events are ordered by their per-session `durable.seq`; ephemeral events are ordered by `created`. A removed member never returns to an active status from a late event. On reconnect, the router fetches session `time`/`outcome` outside the team lock and applies the result only if no newer event advanced the member, so missed busy/completion events can be repaired.
 
 ---
 
@@ -275,14 +282,14 @@ sequenceDiagram
 
   L->>S: team_remove({name, delete_session?})
   S->>S: lock team; require lead
-  S->>R: interrupt(member) when active
+  S->>R: interrupt(member)
   S->>St: status=removed; release owned tasks; fail queued mail
   S->>R: remove session when delete_session
   S-->>L: member + releasedTasks + failedMessages
 
   L->>S: team_disband({delete_sessions?})
   S->>S: lock team; require lead
-  S->>R: interrupt every active member
+  S->>R: interrupt every non-removed member
   S->>St: remove team record
   S->>R: remove child sessions when delete_sessions
   S-->>L: teamID + interrupted + deletedSessions + errors
@@ -366,7 +373,11 @@ Each teammate runs under the target agent's permission rules plus the session-sc
 | Assignment prompt fails | Member persisted as `failed`; error includes child session ID. |
 | Message prompt fails | Message persisted as `failed`; error returned. |
 | Task stale revision | `TASK_STALE_REVISION` with current revision. |
+| Stale team/task generation | `TEAM_GENERATION_CHANGED` / `TASK_GENERATION_MISMATCH`; the caller re-reads. |
+| Malformed tool input | `INVALID_ARGUMENT`; no mutation. |
 | Dependency cycle/missing | `TASK_CYCLE` / `TASK_DEPENDENCY_NOT_FOUND`. |
+| Delete/reopen with dependents | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS`. |
+| Spawn persistence fails | Child session removed best-effort; `SPAWN_STORE_FAILED`. |
 | Event subscription ends | Plugin logs the failure; tools still work from storage. |
 | Restart | Confirmed-missing members removed; surviving members inactive; no auto-resume. |
 | Transient session lookup during hydrate | Logged; member status untouched, then demoted to inactive if it was running. |

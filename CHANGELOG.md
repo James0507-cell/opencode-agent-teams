@@ -14,8 +14,14 @@ All notable changes to this project are documented here.
 - Event-stream reconnect with exponential backoff and post-reconnect status resync.
 - Event ordering by `created` timestamp plus durable sequence; `session.status` is the primary activity signal, a failed status survives a following idle, and the failure message is exposed as `lastError` until the next turn.
 - Stable prompt IDs for assignments and messages, plus abort-signal propagation into session create/prompt/interrupt/remove.
-- Task-list description truncation and write-scope count/length limits.
-- Wrapped task permissions with coarse resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`) so "always allow" does not re-prompt per target or task ID.
+- Per-team `generation` and per-task generation guards, rejecting stale snapshots after a team is re-created.
+- Coarse permission resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`) with target/action metadata.
+- Runtime input validation with structured `INVALID_ARGUMENT` errors and payload caps.
+- Dependency integrity: `complete`/`reassign` re-check dependencies; deleting or reopening a blocker with dependents is rejected.
+- Wait version counter closes the notify-before-registration race; aborts are reported as `aborted` rather than `timedOut`.
+- Resync restores running/failed/inactive state from session timestamps/outcome and verifies the lead session.
+- `team_remove`/`team_disband` include destructive flags in permission metadata and attempt interrupts regardless of cached status.
+- Task-list description, dependency, and write-scope truncation; message-list text truncation.
 
 ### Changed
 
@@ -23,7 +29,7 @@ All notable changes to this project are documented here.
 - Reopening a completed task now requires the task owner or the lead, matching the documented contract.
 - Invalid configuration types now fall back to defaults instead of being coerced to minimum values.
 - Removed member names stay reserved to keep historical task owners unambiguous.
-- Only task creation creates the lead's team record on demand; `team_list` and `team_task_list` are read-only and do not write storage.
+- Only task creation and spawn create the lead's team record on demand; `team_list` and `team_task_list` are read-only and do not write storage.
 - Child-session creation no longer replaces parent metadata inheritance.
 - Removed unused runtime, prompt, and task-board helpers.
 
@@ -39,7 +45,7 @@ All notable changes to this project are documented here.
 
 ### Tests
 
-- Expanded from 30 to 90 tests across 10 files, including tool handlers, permissions, runtime adapter, concurrency, event sequencing, restart recovery, reconnect, and retention.
+- Expanded from 30 to 110 tests across 10 files, including tool handlers, permissions, runtime adapter, concurrency, event sequencing, restart recovery, reconnect, and retention.
 
 ## [0.1.0] — 2026-12-08
 

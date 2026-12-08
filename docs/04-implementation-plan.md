@@ -33,7 +33,7 @@
 
 ---
 
-## 3. Phase 1 — Server-side MVP (mostly complete)
+## 3. Phase 1 — Server-side MVP (complete)
 
 ### 3.1 Core
 
@@ -46,9 +46,9 @@
 - [x] Dependency validation and cycle detection.
 - [x] Write-scope normalization and overlap warnings.
 - [x] Revision CAS.
-- [x] Coordinator: resolve team, spawn, send, wait, interrupt, task methods.
-- [x] Event router: idle/execution/deleted status updates.
-- [x] Hydration without auto-resume.
+- [x] Coordinator: resolve team, spawn, send, wait, interrupt, remove, disband, message/task methods.
+- [x] Event router: `session.status` + idle/execution/deleted, ordering guards, reconnect/resync.
+- [x] Hydration without auto-resume, with session reconciliation and lead verification.
 
 ### 3.2 Tools
 
@@ -56,7 +56,10 @@
 - [x] `team_list`
 - [x] `team_send`
 - [x] `team_wait`
+- [x] `team_message_list`
 - [x] `team_interrupt`
+- [x] `team_remove`
+- [x] `team_disband`
 - [x] `team_task_create`
 - [x] `team_task_list`
 - [x] `team_task_get`
@@ -64,16 +67,17 @@
 
 ### 3.3 Safety
 
-- [x] Lead-only spawn/interrupt/reassign.
-- [x] Member-only team tools.
+- [x] Lead-only spawn/interrupt/remove/disband/reassign.
+- [x] Member-only team tools and active-member checks.
 - [x] `subagent` permission on spawn.
-- [x] `team` permission on coordination actions.
-- [x] Caps: `maxMembers`, `maxTasks`, `maxMessageBytes`.
+- [x] Coarse `team` permission resources.
+- [x] Caps: `maxMembers`, `maxTasks`, `maxMessageBytes`, `maxMessages`.
 - [x] Agent mode check (`subagent`/`all`).
+- [x] Team/task generation checks and runtime input validation.
 
 ### 3.4 Tests
 
-- [x] 90 automated tests across 10 files.
+- [x] 110 automated tests across 10 files.
 - [x] Fake runtime for coordinator tests.
 - [x] Plugin registration, disabled config, and hydration-failure test.
 - [x] Live OpenCode spawn/list/wait check.
