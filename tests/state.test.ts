@@ -1,0 +1,269 @@
+import { describe, expect, test } from "bun:test";
+import {
+  TEAM_STATE_LIMITS,
+  TEAM_STATE_SCHEMA_VERSION,
+  projectTeamState,
+} from "../src/state";
+import { createTeamRecord } from "../src/store";
+import type { TeamMember, TeamMessage, TeamTask } from "../src/types";
+
+function member(
+  name: string,
+  overrides: Partial<TeamMember> = {},
+): TeamMember {
+  return {
+    name,
+    sessionID: `ses_${name}`,
+    agent: "general",
+    description: `${name} description`,
+    status: "running",
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    ...overrides,
+  };
+}
+
+function task(
+  id: string,
+  overrides: Partial<TeamTask> = {},
+): TeamTask {
+  return {
+    id,
+    generation: "gen1",
+    revision: 1,
+    subject: `Subject ${id}`,
+    description: `Description ${id}`,
+    status: "pending",
+    blockedBy: [],
+    writeScopes: [],
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    ...overrides,
+  };
+}
+
+function message(
+  id: string,
+  status: TeamMessage["status"],
+): TeamMessage {
+  return {
+    id,
+    from: { sessionID: "ses_lead", name: "lead" },
+    to: { sessionID: "ses_worker", name: "worker" },
+    text: `secret body ${id}`,
+    status,
+    createdAt: 1_000,
+  };
+}
+
+function makeTeam() {
+  return createTeamRecord("ses_lead", "Alpha team", 1_000, "gen1", "/tmp/project");
+}
+
+describe("projectTeamState", () => {
+  test("projects a compact versioned DTO with counts and capacity", () => {
+    const team = makeTeam();
+    team.members = [
+      member("worker", {
+        cost: 0.42,
+        budgetExceeded: true,
+        description: "Implements the feature",
+      }),
+      member("reviewer", {
+        status: "starting",
+        agent: "review",
+        cost: 0,
+      }),
+      member("old", { status: "removed" }),
+    ];
+    team.tasks = [
+      task("task-1", {
+        status: "in_progress",
+        owner: { sessionID: "ses_worker", name: "worker" },
+        blockedBy: ["task-2"],
+      }),
+      task("task-2", { status: "pending" }),
+      task("task-3", { status: "completed" }),
+      task("task-4", { status: "deleted" }),
+    ];
+    team.messages = [
+      message("msg-1", "queued"),
+      message("msg-2", "delivered"),
+      message("msg-3", "failed"),
+    ];
+
+    const state = projectTeamState(team, { maxMembers: 8 });
+
+    expect(state.schemaVersion).toBe(TEAM_STATE_SCHEMA_VERSION);
+    expect(state.teamID).toBe("ses_lead");
+    expect(state.generation).toBe("gen1");
+    expect(state.title).toBe("Alpha team");
+    expect(state.memberCount).toBe(3);
+    expect(state.members).toHaveLength(3);
+    expect(state.members[0]).toEqual({
+      name: "worker",
+      sessionID: "ses_worker",
+      agent: "general",
+      status: "running",
+      description: "Implements the feature",
+      cost: 0.42,
+      budgetExceeded: true,
+    });
+    expect(state.capacity).toEqual({ running: 2, limit: 8 });
+    expect(state.taskCounts).toEqual({
+      total: 3,
+      pending: 1,
+      in_progress: 1,
+      completed: 1,
+    });
+    // Active tasks sort before pending, which sort before completed.
+    expect(state.tasks.map((item) => item.id)).toEqual([
+      "task-1",
+      "task-2",
+      "task-3",
+    ]);
+    expect(state.tasks[0]).toEqual({
+      id: "task-1",
+      generation: "gen1",
+      subject: "Subject task-1",
+      status: "in_progress",
+      owner: "worker",
+      revision: 1,
+      blockedByCount: 1,
+      blockedBy: ["task-2"],
+    });
+    expect(state.messageCounts).toEqual({
+      queued: 1,
+      delivered: 1,
+      failed: 1,
+    });
+    expect(state.warnings).toEqual([]);
+    expect(state.truncated).toEqual({
+      members: false,
+      tasks: false,
+      warnings: false,
+    });
+  });
+
+  test("never includes task descriptions or message bodies", () => {
+    const team = makeTeam();
+    team.members = [member("worker")];
+    team.tasks = [
+      task("task-1", { description: "TOP-SECRET-TASK-BODY" }),
+    ];
+    team.messages = [message("msg-1", "queued")];
+
+    const serialized = JSON.stringify(projectTeamState(team));
+    expect(serialized).not.toContain("TOP-SECRET-TASK-BODY");
+    expect(serialized).not.toContain("secret body msg-1");
+  });
+
+  test("caps descriptions, blockedBy lists, and marks truncation", () => {
+    const team = makeTeam();
+    team.title = "T".repeat(TEAM_STATE_LIMITS.title + 20);
+    team.members = [
+      member("worker", {
+        description: "D".repeat(TEAM_STATE_LIMITS.description + 20),
+        name: "N".repeat(TEAM_STATE_LIMITS.name + 20),
+        agent: "A".repeat(TEAM_STATE_LIMITS.name + 20),
+      }),
+    ];
+    team.tasks = [
+      task("task-1", {
+        subject: "S".repeat(TEAM_STATE_LIMITS.subject + 20),
+        blockedBy: Array.from(
+          { length: TEAM_STATE_LIMITS.blockedBy + 5 },
+          (_, index) => `task-${index + 10}`,
+        ),
+      }),
+    ];
+
+    const state = projectTeamState(team);
+
+    expect(state.title).toHaveLength(TEAM_STATE_LIMITS.title);
+    expect(state.members[0]!.description).toHaveLength(
+      TEAM_STATE_LIMITS.description,
+    );
+    expect(state.members[0]!.descriptionTruncated).toBe(true);
+    expect(state.members[0]!.name).toHaveLength(TEAM_STATE_LIMITS.name);
+    expect(state.members[0]!.agent).toHaveLength(TEAM_STATE_LIMITS.name);
+    const projectedTask = state.tasks[0]!;
+    expect(projectedTask.subject).toHaveLength(TEAM_STATE_LIMITS.subject);
+    expect(projectedTask.subjectTruncated).toBe(true);
+    expect(projectedTask.blockedByCount).toBe(
+      TEAM_STATE_LIMITS.blockedBy + 5,
+    );
+    expect(projectedTask.blockedBy).toHaveLength(TEAM_STATE_LIMITS.blockedBy);
+  });
+
+  test("bounds members, tasks, and warnings", () => {
+    const team = makeTeam();
+    team.members = Array.from(
+      { length: TEAM_STATE_LIMITS.members + 3 },
+      (_, index) => member(`member${index}`),
+    );
+    team.tasks = Array.from(
+      { length: TEAM_STATE_LIMITS.tasks + 3 },
+      (_, index) =>
+        task(`task-${index + 1}`, {
+          status: index < 21 ? "in_progress" : "pending",
+          writeScopes: ["src/shared"],
+        }),
+    );
+
+    const state = projectTeamState(team);
+
+    expect(state.memberCount).toBe(TEAM_STATE_LIMITS.members + 3);
+    expect(state.members).toHaveLength(TEAM_STATE_LIMITS.members);
+    expect(state.truncated.members).toBe(true);
+    expect(state.taskCounts.total).toBe(TEAM_STATE_LIMITS.tasks + 3);
+    expect(state.tasks).toHaveLength(TEAM_STATE_LIMITS.tasks);
+    expect(state.truncated.tasks).toBe(true);
+    // Active tasks must survive the task cap even though they were first here.
+    expect(state.tasks.slice(0, 2).map((item) => item.id)).toEqual([
+      "task-1",
+      "task-2",
+    ]);
+    expect(state.warnings).toHaveLength(TEAM_STATE_LIMITS.warnings);
+    expect(state.truncated.warnings).toBe(true);
+    expect(state.warnings[0]!.taskA).toBe("task-1");
+    expect(state.warnings[0]!.taskB).toBe("task-2");
+    expect(state.warnings[0]!.scopes).toEqual(["src/shared"]);
+    expect(JSON.stringify(state).length).toBeLessThan(64_000);
+  });
+
+  test("reports in-progress write-scope overlaps as warnings", () => {
+    const team = makeTeam();
+    team.tasks = [
+      task("task-1", {
+        status: "in_progress",
+        writeScopes: ["src/app"],
+      }),
+      task("task-2", {
+        status: "in_progress",
+        writeScopes: ["src/app/components"],
+      }),
+      task("task-3", {
+        status: "completed",
+        writeScopes: ["src/app"],
+      }),
+    ];
+
+    const state = projectTeamState(team);
+
+    expect(state.warnings).toEqual([
+      {
+        taskA: "task-1",
+        taskB: "task-2",
+        scopes: ["src/app"],
+      },
+    ]);
+  });
+
+  test("capacity limit is optional and does not affect running count", () => {
+    const team = makeTeam();
+    team.members = [member("worker")];
+
+    expect(projectTeamState(team).capacity).toEqual({ running: 1, limit: null });
+  });
+});

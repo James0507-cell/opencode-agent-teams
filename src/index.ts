@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 import { readConfig } from "./config";
+import { TeamRpc, createTeamStateHandler } from "./rpc";
 import { createOpenCodeRuntime } from "./runtime";
 import { TeamService } from "./service";
 import { PluginStorageTeamStore } from "./store";
@@ -40,6 +41,19 @@ export default Plugin.define({
       console.error("[agent-teams] hydrate failed", error);
     }
 
+    // Read-only state for the TUI part. Registered after the store and service
+    // exist so a panel opened during startup can already read existing teams.
+    // Older test hosts (and server builds without the RPC domain) may omit it.
+    let disposeRpc: (() => Promise<void>) | undefined;
+    if (ctx.rpc?.register) {
+      const registration = await ctx.rpc.register(TeamRpc, {
+        state: createTeamStateHandler(store, {
+          maxMembers: config.maxMembers,
+        }),
+      });
+      disposeRpc = () => registration.dispose();
+    }
+
     await ctx.tool.transform((editor) => {
       registerTeamTools(
         editor as unknown as ToolEditorLike,
@@ -52,8 +66,9 @@ export default Plugin.define({
     const abort = new AbortController();
     void service.watch(ctx, abort.signal);
 
-    return () => {
+    return async () => {
       abort.abort();
+      await disposeRpc?.();
     };
   },
 });
