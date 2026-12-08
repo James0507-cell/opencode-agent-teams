@@ -23,6 +23,8 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 | `task` | string | yes | Complete assignment: context, expected output, completion criteria. |
 | `description` | string | no | Short roster/task-board description, max 500 chars. Defaults to the first 160 chars of `task`. |
 | `model` | object | no | `{ providerID, id, variant? }` model override. |
+| `result_schema` | object | no | JSON Schema for the teammate's final reply. |
+| `worktree` | boolean | no | Create a fresh isolated Git worktree and start the child session there. Defaults to `false`. The worktree is never merged or removed automatically. |
 
 ### Result
 
@@ -36,7 +38,8 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
     "description": "Review the diff",
     "status": "running",
     "createdAt": 1796664000000,
-    "updatedAt": 1796664000000
+    "updatedAt": 1796664000000,
+    "worktree": "/path/to/worktree"
   },
   "team": {
     "teamID": "ses_...",
@@ -50,15 +53,19 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 
 ### Errors
 
-`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
+`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `WORKTREE_CREATE_FAILED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ### Semantics
 
 - Creates a child session with `parentID = lead session ID`.
+- With `worktree: true`, creates a worktree through `ctx.worktree.create` using a unique name derived from the teammate, team generation, and team ID, then passes its directory to `session.create` as `location.directory`. The worktree path is stored on the member and returned in member and team summaries.
+- The teammate assignment names the worktree and states that the lead and other members use a different checkout, so uncommitted files are not shared.
+- If child-session creation fails after the worktree exists, the plugin removes the worktree best-effort and reports `SESSION_CREATE_FAILED`.
+- If persistence fails, the plugin removes the child session and worktree best-effort and reports `SPAWN_STORE_FAILED`.
 - The child's last reply is automatically delivered to the lead by OpenCode.
 - The assignment is the first prompt. The child does not see the lead's conversation.
 - A child-session creation failure does not persist a member.
-- A prompt failure leaves the member persisted as `failed` so the session can be inspected.
+- A prompt failure leaves the member persisted as `failed` so the session can be inspected; its worktree is left intact.
 
 ---
 
@@ -88,7 +95,8 @@ Empty object.
         "sessionID": "ses_...",
         "agent": "general",
         "status": "running",
-        "description": "Review the diff"
+        "description": "Review the diff",
+        "worktree": "/path/to/worktree"
       }
     ],
     "capacity": { "running": 1, "limit": 8 },
@@ -105,6 +113,7 @@ Empty object.
 - Removed members remain in `members` with `status: "removed"` for auditability; they do not count against active capacity.
 - `messages` counts retained messages only. History is capped by `maxMessages`; queued messages are never pruned.
 - Member descriptions are capped at 500 characters in summaries.
+- `worktree` appears only for members spawned with isolation and is their recorded directory. The plugin does not merge that branch.
 - `warnings` lists advisory write-scope overlaps between in-progress tasks.
 - Calling `team_list` from an unknown root session returns an empty summary without writing storage. `team_spawn` and `team_task_create` create the team record on demand.
 - A removed member receives `NOT_A_TEAM_MEMBER`; a child session with no team does too. A root session with no team receives the empty summary.
@@ -282,6 +291,7 @@ When `id` is present, the other filters are ignored.
 | `name` | string | yes | Active teammate name to remove. |
 | `generation` | string | yes | The team generation from `team_list`. Stale generations are rejected. |
 | `delete_session` | boolean | no | Also delete the child session. Defaults to `false`, leaving the session and transcript intact. |
+| `remove_worktree` | boolean | no | Also remove the member's recorded Git worktree. Defaults to `false`, preserving uncommitted work. |
 
 ### Result
 
@@ -293,9 +303,13 @@ When `id` is present, the other filters are ignored.
   "failedMessages": 1,
   "summary": { "...": "..." },
   "interruptError": "optional",
-  "sessionDeleteError": "optional"
+  "sessionDeleteError": "optional",
+  "worktreeRemoved": "/path/to/worktree",
+  "worktreeRemoveError": "optional"
 }
 ```
+
+`worktreeRemoved` and `worktreeRemoveError` appear only when `remove_worktree` was requested; `worktreeRemoved` is absent for members without a recorded worktree.
 
 The tool result wraps these fields under `ok`; `member` is the updated record and `summary` is the team summary.
 
@@ -306,6 +320,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 - Releases the member's in-progress tasks to `pending`, clears the owner, and increments each task revision.
 - Marks queued messages addressed to the member as `failed`.
 - Leaves the child session intact unless `delete_session: true`; a deletion failure is reported in `sessionDeleteError`.
+- Leaves the recorded worktree intact unless `remove_worktree: true`. On success the path is reported in `worktreeRemoved` and cleared from the member record. Removal is non-forced: a dirty worktree fails and the failure is reported in `worktreeRemoveError`; member removal still succeeds.
 - Without session deletion, an inbox item already admitted by the host may still run later; the plugin cannot cancel parked inbox items. Use `delete_session: true` when that matters.
 - The removed session fails every team tool with `NOT_A_TEAM_MEMBER`.
 - The name stays reserved.
@@ -328,6 +343,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 |---|---|---|---|
 | `generation` | string | yes | The team generation from `team_list`. Stale generations are rejected. |
 | `delete_sessions` | boolean | no | Also delete every teammate child session. Defaults to `false`, leaving sessions and transcripts intact. |
+| `remove_worktrees` | boolean | no | Also remove every recorded teammate Git worktree. Defaults to `false`, preserving uncommitted work. |
 
 ### Result
 
@@ -338,6 +354,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
   "members": 3,
   "interrupted": ["reviewer", "tester"],
   "deletedSessions": [],
+  "removedWorktrees": ["/path/to/worktree"],
   "errors": []
 }
 ```
@@ -347,6 +364,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 - Attempts to interrupt every non-removed member; interrupt failures are collected in `errors`.
 - Deletes the team record: roster, tasks, and messages.
 - With `delete_sessions: true`, removes every child session and reports the names in `deletedSessions`; deletion failures go into `errors`.
+- With `remove_worktrees: true`, removes every recorded worktree once (including one left by an earlier `team_remove`), reports successes in `removedWorktrees`, and reports failures in `errors`. Removal is non-forced, so a dirty worktree is left in place.
 - Without session deletion, already-admitted inbox items may still run later; the plugin cannot cancel parked inbox items.
 - A later `team_list` from the lead returns an empty team; members lose access until spawned again.
 
@@ -517,6 +535,7 @@ Every mutation increments `revision` by one. A stale revision or generation fail
 The teammate assignment prompt includes:
 
 - the team ID, lead session, member name, and shared workspace warning;
+- for `worktree: true`, the isolated worktree path and a warning that the lead uses a different checkout and uncommitted changes are not shared;
 - the task board workflow (`list → get → claim → work → complete`);
 - the rule that task changes do not wake agents; use `team_send`;
 - the lead-only spawn/interrupt/remove/disband rules;

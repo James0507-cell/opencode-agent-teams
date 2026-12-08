@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Optional per-teammate Git worktree isolation via `team_spawn({ worktree: true })`: the plugin creates a uniquely named worktree, starts the child session at that directory, records the path on the member, and tells the teammate that the lead uses a different checkout.
+- `team_remove({ remove_worktree: true })` and `team_disband({ remove_worktrees: true })` for explicit, non-forced worktree cleanup. Cleanup failures are reported; worktrees are kept by default.
+- Runtime seam methods `createWorktree`/`removeWorktree`, child-session `location` passthrough, and `TeamMember.worktree`/summary visibility.
+
+### Changed
+
+- Spawn failure recovery now removes both the child session and any worktree it created when persistence fails, and removes an orphaned worktree when child creation fails.
+
 ## [0.2.0] — 2026-12-08
 
 ### Added

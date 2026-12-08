@@ -80,6 +80,8 @@ export interface TeamMember {
   budgetExceeded?: boolean;
   /** Optional JSON Schema for the member's final result. */
   resultSchema?: Record<string, unknown>;
+  /** Directory of the isolated Git worktree, when spawned with `worktree: true`. */
+  worktree?: string;
 }
 
 export interface TaskOwner {
@@ -147,6 +149,8 @@ export interface SpawnInput {
   description?: string;
   model?: ModelRef;
   resultSchema?: Record<string, unknown>;
+  /** Create an isolated Git worktree and start the child session there. */
+  worktree?: boolean;
 }
 
 export interface SendInput {
@@ -199,6 +203,7 @@ export interface TeamSummary {
     tokens?: TokenUsage;
     budgetExceeded?: boolean;
     hasResultSchema?: boolean;
+    worktree?: string;
   }>;
   capacity: {
     running: number;

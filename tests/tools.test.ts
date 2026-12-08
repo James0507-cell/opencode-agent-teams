@@ -93,6 +93,24 @@ describe("team tools", () => {
     });
   });
 
+  test("passes the worktree option through the spawn tool", async () => {
+    const { runtime, call } = setup();
+    const body = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Review the diff",
+        worktree: true,
+      }),
+    );
+
+    expect(body.ok).toBe(true);
+    const directory = runtime.createdWorktrees[0]?.directory;
+    expect(directory).toBeDefined();
+    expect(body.member.worktree).toBe(directory);
+    expect(body.team.members[0].worktree).toBe(directory);
+    expect(runtime.createInputs[0]?.location).toEqual({ directory });
+  });
+
   test("propagates a permission rejection instead of returning an error envelope", async () => {
     const { runtime, store, call } = setup({}, async () => {
       throw new Error("denied by the user");
@@ -147,6 +165,70 @@ describe("team tools", () => {
     );
     expect(undeliverable.ok).toBe(false);
     expect(undeliverable.error.code).toBe("MEMBER_NOT_FOUND");
+  });
+
+  test("cleans up worktrees only when the tool flags request it", async () => {
+    const { runtime, permissions, call } = setup();
+    const first = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Review",
+        worktree: true,
+      }),
+    );
+    const kept = parse(
+      await call("team_remove", {
+        name: "reviewer",
+        generation: first.team.generation,
+      }),
+    );
+    expect(kept.worktreeRemoved).toBeUndefined();
+    expect(runtime.removedWorktrees).toEqual([]);
+
+    const second = parse(
+      await call("team_spawn", {
+        name: "tester",
+        task: "Test",
+        worktree: true,
+      }),
+    );
+    const removed = parse(
+      await call("team_remove", {
+        name: "tester",
+        generation: second.team.generation,
+        remove_worktree: true,
+      }),
+    );
+    expect(removed.worktreeRemoved).toBe(second.member.worktree);
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["remove"],
+      metadata: { name: "tester", removeWorktree: true },
+    });
+
+    const third = parse(
+      await call("team_spawn", {
+        name: "builder",
+        task: "Build",
+        worktree: true,
+      }),
+    );
+    const disbanded = parse(
+      await call("team_disband", {
+        generation: third.team.generation,
+        remove_worktrees: true,
+      }),
+    );
+    // The removed tester's worktree was already cleaned; the worktree kept by
+    // the first remove and the builder's worktree are cleaned at disband.
+    expect(disbanded.removedWorktrees.sort()).toEqual(
+      [first.member.worktree, third.member.worktree].sort(),
+    );
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["disband"],
+      metadata: { removeWorktrees: true },
+    });
   });
 
   test("applies a task compare-and-set and exposes stale revisions", async () => {

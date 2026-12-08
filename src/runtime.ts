@@ -3,7 +3,7 @@ import type { Agent } from "@opencode/schema/agent";
 import type { Model } from "@opencode/schema/model";
 import type { Session } from "@opencode/schema/session";
 import type { PermissionRule } from "./agent-policy";
-import type { AgentMode, Delivery, ModelRef } from "./types";
+import { TeamError, type AgentMode, type Delivery, type ModelRef } from "./types";
 
 export interface RuntimeAgent {
   id: string;
@@ -16,6 +16,7 @@ export interface RuntimeSession {
   parentID?: string;
   title?: string;
   agent?: string;
+  location?: { directory: string };
   outcome?: "succeeded" | "failed" | "interrupted";
   cost?: number;
   tokens?: {
@@ -36,6 +37,8 @@ export interface CreateChildInput {
   agent: string;
   title: string;
   model?: ModelRef;
+  /** Create the child session in this directory instead of the parent's checkout. */
+  location?: { directory: string };
   signal?: AbortSignal;
 }
 
@@ -62,6 +65,8 @@ export interface TeamRuntime {
   getLastAssistantText(sessionID: string, signal?: AbortSignal): Promise<string | undefined>;
   interrupt(sessionID: string, signal?: AbortSignal): Promise<{ interrupted: boolean }>;
   removeSession(sessionID: string, signal?: AbortSignal): Promise<void>;
+  createWorktree(name: string, signal?: AbortSignal): Promise<{ directory: string }>;
+  removeWorktree(directory: string, signal?: AbortSignal): Promise<void>;
 }
 
 export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
@@ -92,6 +97,9 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           parentID: session.parentID,
           title: session.title,
           agent: session.agent,
+          ...(session.location
+            ? { location: { directory: session.location.directory } }
+            : {}),
           outcome: session.outcome,
           cost: session.cost,
           tokens: session.tokens
@@ -120,6 +128,7 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           agent: input.agent as Agent.ID,
           title: input.title,
           model: input.model as Model.Ref | undefined,
+          ...(input.location ? { location: input.location } : {}),
         },
         input.signal ? { signal: input.signal } : undefined,
       );
@@ -172,6 +181,58 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         { sessionID: sessionID as Session.ID },
         signal ? { signal } : undefined,
       );
+    },
+
+    async createWorktree(name, signal) {
+      if (signal?.aborted) {
+        throw new TeamError("ABORTED", "Worktree creation was aborted.");
+      }
+      try {
+        const worktree = await ctx.worktree.create(
+          {
+            projectID: ctx.location.project.id,
+            name,
+          },
+          signal ? { signal } : undefined,
+        );
+        return { directory: worktree.directory };
+      } catch (error) {
+        if (signal?.aborted) {
+          throw new TeamError("ABORTED", "Worktree creation was aborted.");
+        }
+        throw new TeamError(
+          "WORKTREE_CREATE_FAILED",
+          `Could not create worktree "${name}".`,
+          { name, cause: String(error) },
+        );
+      }
+    },
+
+    async removeWorktree(directory, signal) {
+      if (signal?.aborted) {
+        throw new TeamError("ABORTED", "Worktree removal was aborted.");
+      }
+      try {
+        // Never discard uncommitted work implicitly. A dirty worktree fails to
+        // remove and the caller reports that failure to the lead.
+        await ctx.worktree.remove(
+          {
+            projectID: ctx.location.project.id,
+            directory,
+            force: false,
+          },
+          signal ? { signal } : undefined,
+        );
+      } catch (error) {
+        if (signal?.aborted) {
+          throw new TeamError("ABORTED", "Worktree removal was aborted.");
+        }
+        throw new TeamError(
+          "WORKTREE_REMOVE_FAILED",
+          `Could not remove worktree "${directory}".`,
+          { directory, cause: String(error) },
+        );
+      }
     },
   };
 }

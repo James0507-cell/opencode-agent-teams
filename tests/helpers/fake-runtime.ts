@@ -11,17 +11,23 @@ export class FakeRuntime implements TeamRuntime {
   readonly agents = new Map<string, RuntimeAgent>();
   readonly sessions = new Map<string, RuntimeSession>();
   readonly prompts: PromptInput[] = [];
+  readonly createInputs: CreateChildInput[] = [];
   readonly interrupts: string[] = [];
   readonly removedSessions: string[] = [];
+  readonly createdWorktrees: Array<{ name: string; directory: string }> = [];
+  readonly removedWorktrees: string[] = [];
   readonly lastReplies = new Map<string, string>();
   failNextPrompt = false;
   failNextCreate = false;
   failNextInterrupt = false;
+  failNextWorktreeCreate = false;
+  failNextWorktreeRemove = false;
   failSessionGet = false;
   interruptResult = true;
   promptGate?: Promise<void>;
   promptStarted = 0;
   private nextChild = 1;
+  private nextWorktree = 1;
 
   constructor() {
     this.agents.set("general", {
@@ -66,6 +72,7 @@ export class FakeRuntime implements TeamRuntime {
       throw new Error("simulated create failure");
     }
     if (input.signal?.aborted) throw new Error("aborted");
+    this.createInputs.push(input);
     const sessionID = `ses_child_${this.nextChild}`;
     this.nextChild += 1;
     this.sessions.set(sessionID, {
@@ -73,6 +80,7 @@ export class FakeRuntime implements TeamRuntime {
       parentID: input.parentID,
       title: input.title,
       agent: input.agent,
+      ...(input.location ? { location: input.location } : {}),
     });
     return { sessionID };
   }
@@ -105,7 +113,35 @@ export class FakeRuntime implements TeamRuntime {
   async removeSession(sessionID: string): Promise<void> {
     this.removedSessions.push(sessionID);
     this.sessions.delete(sessionID);
-  }}
+  }
+
+  async createWorktree(
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<{ directory: string }> {
+    if (this.failNextWorktreeCreate) {
+      this.failNextWorktreeCreate = false;
+      throw new Error("simulated worktree create failure");
+    }
+    if (signal?.aborted) throw new Error("aborted");
+    const directory = `/tmp/agent-teams-worktrees/${name}-${this.nextWorktree}`;
+    this.nextWorktree += 1;
+    this.createdWorktrees.push({ name, directory });
+    return { directory };
+  }
+
+  async removeWorktree(
+    directory: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.failNextWorktreeRemove) {
+      this.failNextWorktreeRemove = false;
+      throw new Error("simulated worktree remove failure");
+    }
+    if (signal?.aborted) throw new Error("aborted");
+    this.removedWorktrees.push(directory);
+  }
+}
 
 export function toolContext(
   sessionID: string,

@@ -14,9 +14,30 @@ function makeContext() {
     interruptOptions: [] as unknown[],
     remove: [] as unknown[],
     removeOptions: [] as unknown[],
+    worktreeCreate: [] as unknown[],
+    worktreeCreateOptions: [] as unknown[],
+    worktreeRemove: [] as unknown[],
+    worktreeRemoveOptions: [] as unknown[],
   };
 
   const ctx = {
+    location: { directory: "/project", project: { id: "prj_1" } },
+    worktree: {
+      create: async (input: unknown, options: unknown) => {
+        calls.worktreeCreate.push(input);
+        calls.worktreeCreateOptions.push(options);
+        const name = (input as { name?: string }).name;
+        if (name === "broken") throw new Error("git unavailable");
+        return { directory: `/worktrees/${name ?? "worktree"}` };
+      },
+      remove: async (input: unknown, options: unknown) => {
+        calls.worktreeRemove.push(input);
+        calls.worktreeRemoveOptions.push(options);
+        if ((input as { directory: string }).directory === "/broken") {
+          throw new Error("worktree is dirty");
+        }
+      },
+    },
     agent: {
       get: async (input: unknown) => {
         calls.agentGet.push(input);
@@ -45,6 +66,7 @@ function makeContext() {
           parentID: "ses_parent",
           title: "Child session",
           agent: "general",
+          location: { directory: "/project/lead" },
         };
       },
       create: async (input: unknown, options: unknown) => {
@@ -107,6 +129,7 @@ describe("OpenCode runtime adapter", () => {
       parentID: "ses_parent",
       title: "Child session",
       agent: "general",
+      location: { directory: "/project/lead" },
     });
     expect(await runtime.getSession("missing")).toBeUndefined();
     await expect(runtime.getSession("broken")).rejects.toThrow();
@@ -134,6 +157,7 @@ describe("OpenCode runtime adapter", () => {
       agent: "general",
       title: "Child title",
       model,
+      location: { directory: "/worktrees/reviewer" },
       signal: controller.signal,
     });
 
@@ -143,8 +167,56 @@ describe("OpenCode runtime adapter", () => {
       agent: "general",
       title: "Child title",
       model,
+      location: { directory: "/worktrees/reviewer" },
     });
     expect(calls.createOptions[0]).toMatchObject({ signal: controller.signal });
+  });
+
+  test("creates and removes worktrees through the project worktree API", async () => {
+    const { ctx, calls } = makeContext();
+    const runtime = createOpenCodeRuntime(ctx as any);
+    const controller = new AbortController();
+
+    const created = await runtime.createWorktree("agent-teams-reviewer", controller.signal);
+    expect(created).toEqual({ directory: "/worktrees/agent-teams-reviewer" });
+    expect(calls.worktreeCreate[0]).toEqual({
+      projectID: "prj_1",
+      name: "agent-teams-reviewer",
+    });
+    expect(calls.worktreeCreateOptions[0]).toMatchObject({
+      signal: controller.signal,
+    });
+
+    await runtime.removeWorktree(created.directory, controller.signal);
+    expect(calls.worktreeRemove[0]).toEqual({
+      projectID: "prj_1",
+      directory: "/worktrees/agent-teams-reviewer",
+      force: false,
+    });
+    expect(calls.worktreeRemoveOptions[0]).toMatchObject({
+      signal: controller.signal,
+    });
+  });
+
+  test("wraps worktree failures and honors abort", async () => {
+    const { ctx } = makeContext();
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    await expect(runtime.createWorktree("broken")).rejects.toMatchObject({
+      code: "WORKTREE_CREATE_FAILED",
+    });
+    await expect(runtime.removeWorktree("/broken")).rejects.toMatchObject({
+      code: "WORKTREE_REMOVE_FAILED",
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      runtime.createWorktree("any", controller.signal),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    await expect(
+      runtime.removeWorktree("/any", controller.signal),
+    ).rejects.toMatchObject({ code: "ABORTED" });
   });
 
   test("forwards prompt delivery, id, metadata, and resume", async () => {
