@@ -47,12 +47,31 @@ import {
   type TeamResult,
   type TeamSummary,
   type TeamTask,
+  type TokenUsage,
   type UpdateTaskInput,
   type WaitResult,
 } from "./types";
 
 const MAX_ASSIGNMENT_LENGTH = 100_000;
 const ajv = new Ajv({ allErrors: true, strict: false });
+
+/** Live usage events report cache counters as `cache.{read,write}`. */
+function normalizeEventTokens(tokens: {
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cache?: { read?: number; write?: number };
+}): TokenUsage {
+  return {
+    input: tokens.input,
+    output: tokens.output,
+    reasoning: tokens.reasoning,
+    cacheRead: tokens.cacheRead ?? tokens.cache?.read ?? 0,
+    cacheWrite: tokens.cacheWrite ?? tokens.cache?.write ?? 0,
+  };
+}
 
 export interface TeamServiceOptions {
   store: TeamStore;
@@ -1190,8 +1209,9 @@ export class TeamService {
             input: number;
             output: number;
             reasoning: number;
-            cacheRead: number;
-            cacheWrite: number;
+            cacheRead?: number;
+            cacheWrite?: number;
+            cache?: { read?: number; write?: number };
           };
         }
       | undefined;
@@ -1211,7 +1231,7 @@ export class TeamService {
           teamID,
           sessionID,
           event.data.cost,
-          event.data.tokens,
+          normalizeEventTokens(event.data.tokens),
         );
       }
       return;
@@ -1499,8 +1519,9 @@ export class TeamService {
               input: number;
               output: number;
               reasoning: number;
-              cacheRead: number;
-              cacheWrite: number;
+              cacheRead?: number;
+              cacheWrite?: number;
+              cache?: { read?: number; write?: number };
             };
           };
           durable?: { seq?: number };
@@ -1563,6 +1584,15 @@ export class TeamService {
                 sessionID?: string;
                 status?: { type?: string } | undefined;
                 error?: { message?: string } | undefined;
+                cost?: number;
+                tokens?: {
+                  input: number;
+                  output: number;
+                  reasoning: number;
+                  cacheRead?: number;
+                  cacheWrite?: number;
+                  cache?: { read?: number; write?: number };
+                };
               };
               durable?: { seq?: number };
             },
@@ -1795,7 +1825,7 @@ export class TeamService {
     teamID: string,
     sessionID: string,
     cost: number,
-    tokens: NonNullable<TeamMember["tokens"]>,
+    tokens: TokenUsage,
   ): Promise<void> {
     let shouldInterrupt = false;
     await this.locks.run(teamID, async () => {

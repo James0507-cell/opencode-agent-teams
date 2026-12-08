@@ -1238,8 +1238,7 @@ describe("team service", () => {
           input: 100,
           output: 50,
           reasoning: 10,
-          cacheRead: 5,
-          cacheWrite: 2,
+          cache: { read: 5, write: 2 },
         },
       },
     });
