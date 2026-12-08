@@ -440,7 +440,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_wait",
     description:
-      "Wait for the next team event (member status change or message) or a timeout. Event-driven; do not poll. Returns a fresh team summary.",
+      "Wait for the next team event (member status change, message, or task mutation) or a timeout. Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted.",
     input: WAIT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -477,7 +477,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_interrupt",
     description:
-      "Interrupt a teammate's current turn. Lead-only. Queued messages stay parked; the teammate remains available for follow-ups.",
+      "Interrupt a teammate's current turn. Lead-only. Queued messages stay parked; an already-admitted inbox item may still run. Use team_remove with delete_session for a hard stop. The teammate remains available for follow-ups.",
     input: INTERRUPT_INPUT,
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["interrupt"], {
@@ -598,7 +598,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_get",
     description:
-      "Read one shared task by ID, including its revision, owner, dependencies, and write scopes.",
+      "Read one shared task by ID, including its generation, revision, owner, dependencies, and write scopes.",
     input: TASK_GET_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -610,7 +610,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_update",
     description:
-      "Apply a compare-and-set task transition. Read the task first and pass its current revision. Claim, complete, release, reopen, edit, reassign, or delete.",
+      "Apply a compare-and-set task transition. Read the task first and pass its current generation and revision. Claim, complete, release, reopen, edit, reassign, or delete.",
     input: TASK_UPDATE_INPUT,
     execute: async (input, context) => {
       const resource = input.action === "delete" ? "task:delete" : "task:update";
