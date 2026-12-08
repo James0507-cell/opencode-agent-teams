@@ -1,0 +1,312 @@
+import { describe, expect, test } from "bun:test";
+import { DEFAULT_CONFIG } from "../src/config";
+import { TeamService } from "../src/service";
+import { MemoryTeamStore } from "../src/store";
+import {
+  registerTeamTools,
+  type PermissionLike,
+  type ToolDefinition,
+} from "../src/tools";
+import type { TeamConfig } from "../src/types";
+import { FakeRuntime, toolContext } from "./helpers/fake-runtime";
+
+function setup(
+  overrides: Partial<TeamConfig> = {},
+  permissionOverride?: PermissionLike["assert"],
+) {
+  const runtime = new FakeRuntime();
+  const store = new MemoryTeamStore();
+  const config = { ...DEFAULT_CONFIG, ...overrides };
+  const service = new TeamService({ store, runtime, config, now: () => 100 });
+  const tools = new Map<string, ToolDefinition>();
+  const permissions: Array<Parameters<PermissionLike["assert"]>[0]> = [];
+  const permission: PermissionLike = {
+    assert:
+      permissionOverride ??
+      (async (input) => {
+        permissions.push(input);
+      }),
+  };
+
+  registerTeamTools(
+    { add: (tool) => tools.set(tool.name, tool) },
+    service,
+    config,
+    permission,
+  );
+
+  const call = async (
+    name: string,
+    input: unknown,
+    sessionID = "ses_lead",
+  ) => {
+    const tool = tools.get(name);
+    if (!tool) throw new Error(`Tool "${name}" is not registered.`);
+    return tool.execute(input, toolContext(sessionID));
+  };
+
+  return { runtime, store, service, tools, permissions, call };
+}
+
+function parse(result: { content: string }) {
+  return JSON.parse(result.content);
+}
+
+describe("team tools", () => {
+  test("registers the complete tool surface in order", () => {
+    const { tools } = setup();
+    expect([...tools.keys()]).toEqual([
+      "team_spawn",
+      "team_list",
+      "team_send",
+      "team_wait",
+      "team_message_list",
+      "team_interrupt",
+      "team_remove",
+      "team_disband",
+      "team_task_create",
+      "team_task_list",
+      "team_task_get",
+      "team_task_update",
+    ]);
+  });
+
+  test("spawns through the tool and asserts the subagent permission", async () => {
+    const { permissions, call } = setup();
+    const body = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        agent: "general",
+        task: "Review the diff",
+      }),
+    );
+
+    expect(body.ok).toBe(true);
+    expect(body.member.name).toBe("reviewer");
+    expect(permissions).toHaveLength(1);
+    expect(permissions[0]).toMatchObject({
+      sessionID: "ses_lead",
+      agent: "build",
+      action: "subagent",
+      resources: ["general"],
+    });
+  });
+
+  test("propagates a permission rejection instead of returning an error envelope", async () => {
+    const { runtime, store, call } = setup({}, async () => {
+      throw new Error("denied by the user");
+    });
+
+    await expect(
+      call("team_spawn", { name: "reviewer", task: "Review" }),
+    ).rejects.toThrow("denied by the user");
+    expect(runtime.prompts).toHaveLength(0);
+    expect(await store.list()).toHaveLength(0);
+  });
+
+  test("supports member messaging, removal, and removed-member denial", async () => {
+    const { runtime, permissions, call } = setup();
+    const spawned = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    const memberID = spawned.member.sessionID as string;
+
+    const sent = parse(
+      await call("team_send", { to: "lead", message: "I found an issue." }, memberID),
+    );
+    expect(sent.ok).toBe(true);
+    expect(sent.to).toBe("lead");
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["send:lead"],
+    });
+    expect(runtime.prompts.at(-1)?.sessionID).toBe("ses_lead");
+
+    const removed = parse(
+      await call("team_remove", { name: "reviewer" }),
+    );
+    expect(removed.ok).toBe(true);
+    expect(removed.member.status).toBe("removed");
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["remove:reviewer"],
+    });
+
+    const denied = parse(await call("team_list", {}, memberID));
+    expect(denied.ok).toBe(false);
+    expect(denied.error.code).toBe("NOT_A_TEAM_MEMBER");
+
+    const undeliverable = parse(
+      await call("team_send", { to: "reviewer", message: "hello" }),
+    );
+    expect(undeliverable.ok).toBe(false);
+    expect(undeliverable.error.code).toBe("MEMBER_NOT_FOUND");
+  });
+
+  test("applies a task compare-and-set and exposes stale revisions", async () => {
+    const { permissions, call } = setup();
+    const created = parse(
+      await call("team_task_create", {
+        subject: "Review auth",
+        write_scopes: ["src/auth"],
+      }),
+    );
+    expect(created.ok).toBe(true);
+    expect(created.task.id).toBe("task-1");
+
+    const claimed = parse(
+      await call("team_task_update", {
+        id: "task-1",
+        revision: 1,
+        action: "claim",
+      }),
+    );
+    expect(claimed.ok).toBe(true);
+    expect(claimed.task.revision).toBe(2);
+    expect(claimed.task.owner.name).toBe("lead");
+
+    const stale = parse(
+      await call("team_task_update", {
+        id: "task-1",
+        revision: 1,
+        action: "complete",
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.error.code).toBe("TASK_STALE_REVISION");
+    expect(stale.error.details.currentRevision).toBe(2);
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["task:task-1:complete"],
+    });
+
+    const completed = parse(
+      await call("team_task_update", {
+        id: "task-1",
+        revision: 2,
+        action: "complete",
+      }),
+    );
+    expect(completed.ok).toBe(true);
+    expect(completed.task.status).toBe("completed");
+  });
+
+  test("lists and reads stored messages, including queued ones", async () => {
+    const { store, service, call } = setup();
+    const reviewer = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    const memberID = reviewer.member.sessionID as string;
+
+    await call("team_send", { to: "lead", message: "first" }, memberID);
+    await call("team_send", { to: "lead", message: "second" }, memberID);
+
+    const team = await store.get("ses_lead");
+    team!.messages.push({
+      id: "msg-queued",
+      from: { sessionID: "ses_lead", name: "lead" },
+      to: { sessionID: memberID, name: "reviewer" },
+      text: "queued payload",
+      status: "queued",
+      createdAt: 3,
+    });
+    await store.put(team!);
+
+    const all = parse(await call("team_message_list", {}));
+    expect(all.ok).toBe(true);
+    expect(all.total).toBe(3);
+    expect(all.messages.map((message: { id: string }) => message.id)).toEqual([
+      "msg-1",
+      "msg-2",
+      "msg-queued",
+    ]);
+
+    const queued = parse(
+      await call("team_message_list", { status: "queued" }),
+    );
+    expect(queued.messages).toHaveLength(1);
+    expect(queued.messages[0].text).toBe("queued payload");
+
+    const one = parse(
+      await call("team_message_list", { id: "msg-1" }),
+    );
+    expect(one.messages).toHaveLength(1);
+    expect(one.messages[0].text).toBe("first");
+
+    const missing = parse(
+      await call("team_message_list", { id: "msg-404" }),
+    );
+    expect(missing.ok).toBe(false);
+    expect(missing.error.code).toBe("MESSAGE_NOT_FOUND");
+  });
+
+  test("truncates long descriptions in task lists but not in task reads", async () => {
+    const { call } = setup();
+    const description = "x".repeat(400);
+    const created = parse(
+      await call("team_task_create", {
+        subject: "Long task",
+        description,
+      }),
+    );
+
+    const listed = parse(await call("team_task_list", {}));
+    const brief = listed.tasks.find(
+      (task: { id: string }) => task.id === created.task.id,
+    );
+    expect(brief.description).toHaveLength(240);
+    expect(brief.description.endsWith("...")).toBe(true);
+    expect(brief.descriptionTruncated).toBe(true);
+
+    const read = parse(
+      await call("team_task_get", { id: created.task.id }),
+    );
+    expect(read.task.description).toBe(description);
+  });
+
+  test("disbands through the tool and interrupts active members", async () => {
+    const { runtime, store, permissions, call } = setup();
+    const spawned = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+
+    const disbanded = parse(await call("team_disband", {}));
+    expect(disbanded.ok).toBe(true);
+    expect(disbanded.teamID).toBe("ses_lead");
+    expect(disbanded.interrupted).toEqual(["reviewer"]);
+    expect(runtime.interrupts).toEqual([spawned.member.sessionID]);
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["disband"],
+    });
+  });
+
+  test("returns model-visible errors for unknown teams and tasks", async () => {
+    const { call } = setup();
+
+    const missingSession = parse(await call("team_list", {}, "ses_missing"));
+    expect(missingSession.ok).toBe(false);
+    expect(missingSession.error.code).toBe("SESSION_NOT_FOUND");
+
+    const noTeam = parse(
+      await call("team_task_get", { id: "task-404" }, "ses_lead"),
+    );
+    expect(noTeam.ok).toBe(false);
+    expect(noTeam.error.code).toBe("TEAM_NOT_FOUND");
+
+    await call("team_list", {});
+    const noTask = parse(
+      await call("team_task_get", { id: "task-404" }),
+    );
+    expect(noTask.ok).toBe(false);
+    expect(noTask.error.code).toBe("TASK_NOT_FOUND");
+  });
+
+  test("keeps read-only tools free of permission prompts", async () => {
+    const { permissions, call } = setup();
+    const listed = parse(await call("team_list", {}));
+    expect(listed.ok).toBe(true);
+    expect(permissions).toHaveLength(0);
+  });
+});

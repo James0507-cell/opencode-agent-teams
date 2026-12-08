@@ -1,0 +1,70 @@
+import { describe, expect, test } from "bun:test";
+import { DEFAULT_CONFIG, assertEnabled, readConfig } from "../src/config";
+import { TeamError, type TeamConfig } from "../src/types";
+
+describe("configuration", () => {
+  test("exposes documented defaults", () => {
+    const config = readConfig(undefined);
+    expect(config).toEqual(DEFAULT_CONFIG);
+  });
+
+  test("accepts boolean enabled and ignores invalid types", () => {
+    expect(readConfig({ enabled: false }).enabled).toBe(false);
+    expect(readConfig({ enabled: true }).enabled).toBe(true);
+    expect(readConfig({ enabled: "false" }).enabled).toBe(true);
+  });
+
+  test("clamps numeric options into safe ranges", () => {
+    const low = readConfig({
+      maxMembers: 0,
+      maxTasks: 0,
+      maxMessages: 0,
+      maxMessageBytes: 0,
+      waitTimeoutMs: 0,
+    });
+    expect(low.maxMembers).toBe(1);
+    expect(low.maxTasks).toBe(1);
+    expect(low.maxMessages).toBe(10);
+    expect(low.maxMessageBytes).toBe(1024);
+    expect(low.waitTimeoutMs).toBe(1000);
+
+    const high = readConfig({
+      maxMembers: 1000,
+      maxTasks: 100_000,
+      maxMessages: 100_000,
+      maxMessageBytes: 10_000_000,
+      waitTimeoutMs: 10_000_000,
+    });
+    expect(high.maxMembers).toBe(32);
+    expect(high.maxTasks).toBe(1024);
+    expect(high.maxMessages).toBe(5000);
+    expect(high.maxMessageBytes).toBe(1024 * 1024);
+    expect(high.waitTimeoutMs).toBe(300_000);
+  });
+
+  test("falls back on non-numeric and empty values", () => {
+    const config = readConfig({
+      maxMembers: "not a number",
+      maxTasks: Number.NaN,
+      maxMessages: Number.POSITIVE_INFINITY,
+      maxMessageBytes: {},
+      waitTimeoutMs: null,
+      defaultAgent: "  ",
+      defaultDelivery: "steer",
+    });
+    expect(config.maxMembers).toBe(DEFAULT_CONFIG.maxMembers);
+    expect(config.maxTasks).toBe(DEFAULT_CONFIG.maxTasks);
+    expect(config.maxMessages).toBe(DEFAULT_CONFIG.maxMessages);
+    expect(config.maxMessageBytes).toBe(DEFAULT_CONFIG.maxMessageBytes);
+    expect(config.waitTimeoutMs).toBe(DEFAULT_CONFIG.waitTimeoutMs);
+    expect(config.defaultAgent).toBe(DEFAULT_CONFIG.defaultAgent);
+    expect(config.defaultDelivery).toBe("steer");
+  });
+
+  test("assertEnabled rejects a disabled configuration", () => {
+    expect(() =>
+      assertEnabled({ ...DEFAULT_CONFIG, enabled: false } as TeamConfig),
+    ).toThrow(TeamError);
+    expect(() => assertEnabled(DEFAULT_CONFIG)).not.toThrow();
+  });
+});
