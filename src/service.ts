@@ -113,75 +113,90 @@ export class TeamService {
   /** Rebuild the session -> team index after a restart. Never auto-resumes work. */
   async hydrate(): Promise<void> {
     const teams = await this.store.list();
-    for (const team of teams) {
-      if (this.location && team.location && team.location !== this.location) {
+    for (const listed of teams) {
+      if (
+        this.location &&
+        listed.location &&
+        listed.location !== this.location
+      ) {
         continue;
       }
-      const legacyLocation =
-        this.location !== undefined && team.location === undefined;
+      // Reload and apply under the shared lock so a concurrent mutation cannot
+      // be overwritten by a stale snapshot at startup.
+      await this.locks.run(listed.id, () => this.hydrateTeam(listed.id));
+    }
+  }
 
-      const lead = await this.lookupSession(team.leadSessionID);
-      if (lead.missing) {
-        if (legacyLocation) {
-          console.error(
-            "[agent-teams] skipping legacy team with no location; lead not visible here",
-            team.id,
-          );
-          continue;
-        }
-        await this.store.remove(team.id);
-        this.forgetTeam(team);
-        continue;
-      }
-      if (lead.unknown) {
-        console.error(
-          "[agent-teams] could not verify lead session",
-          team.leadSessionID,
-        );
-        if (legacyLocation) continue;
-      }
+  private async hydrateTeam(teamID: string): Promise<void> {
+    const team = await this.store.get(teamID);
+    if (!team) return;
+    if (this.location && team.location && team.location !== this.location) {
+      return;
+    }
+    const legacyLocation =
+      this.location !== undefined && team.location === undefined;
 
-      this.indexTeam(team);
-      let dirty = false;
+    const lead = await this.lookupSession(team.leadSessionID);
+    if (lead.missing) {
       if (legacyLocation) {
-        team.location = this.location;
+        console.error(
+          "[agent-teams] skipping legacy team with no location; lead not visible here",
+          team.id,
+        );
+        return;
+      }
+      await this.store.remove(team.id);
+      this.forgetTeam(team);
+      return;
+    }
+    if (lead.unknown) {
+      console.error(
+        "[agent-teams] could not verify lead session",
+        team.leadSessionID,
+      );
+      if (legacyLocation) return;
+    }
+
+    this.indexTeam(team);
+    let dirty = false;
+    if (legacyLocation) {
+      team.location = this.location;
+      dirty = true;
+    }
+
+    const retained = pruneMessages(team.messages, this.config.maxMessages);
+    if (retained.length !== team.messages.length) {
+      team.messages = retained;
+      dirty = true;
+    }
+
+    for (const member of team.members) {
+      if (member.status === "removed") continue;
+      const check = await this.lookupSession(member.sessionID);
+      if (check.unknown) {
+        console.error(
+          "[agent-teams] could not verify teammate session",
+          member.sessionID,
+        );
+      }
+      if (check.missing) {
+        this.markMemberRemoved(team, member);
+        dirty = true;
+        continue;
+      }
+      if (check.session && this.applyUsage(member, check.session)) {
         dirty = true;
       }
-
-      const retained = pruneMessages(team.messages, this.config.maxMessages);
-      if (retained.length !== team.messages.length) {
-        team.messages = retained;
+      if (member.status === "starting" || member.status === "running") {
+        member.status = "inactive";
+        member.updatedAt = this.now();
         dirty = true;
       }
+    }
 
-      for (const member of team.members) {
-        if (member.status === "removed") continue;
-        const check = await this.lookupSession(member.sessionID);
-        if (check.unknown) {
-          console.error(
-            "[agent-teams] could not verify teammate session",
-            member.sessionID,
-          );
-        }
-        if (check.missing) {
-          this.markMemberRemoved(team, member);
-          dirty = true;
-          continue;
-        }
-        if (check.session && this.applyUsage(member, check.session)) {
-          dirty = true;
-        }
-        if (member.status === "starting" || member.status === "running") {
-          member.status = "inactive";
-          member.updatedAt = this.now();
-          dirty = true;
-        }
-      }
-
-      if (dirty) {
-        team.updatedAt = this.now();
-        await this.store.put(team);
-      }
+    if (dirty) {
+      team.updatedAt = this.now();
+      await this.store.put(team);
     }
   }
 

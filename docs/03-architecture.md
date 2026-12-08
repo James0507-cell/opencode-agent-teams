@@ -362,13 +362,14 @@ Task updates require the caller's `generation` and `revision`. The task board ch
 `hydrate()`:
 
 1. Scans all `team/` keys.
-2. Verifies the lead session. If the lead is confirmed missing, deletes the team record and stops processing that team.
-3. Rebuilds `sessionIndex`.
-4. Prunes retained terminal messages above `maxMessages`.
-5. Verifies each non-removed member's session. Confirmed-missing sessions are marked `removed`, their in-progress tasks are released, and queued mail is failed.
-6. Demotes surviving `starting`/`running` members to `inactive`.
-7. Persists changed teams.
-8. Does **not** auto-resume work or replay queued messages.
+2. For each team, reloads it and applies hydration under the shared team lock, so a concurrent mutation cannot be overwritten by a stale startup snapshot.
+3. Verifies the lead session. If the lead is confirmed missing, deletes the team record and stops processing that team.
+4. Rebuilds `sessionIndex`.
+5. Prunes retained terminal messages above `maxMessages`.
+6. Verifies each non-removed member's session. Confirmed-missing sessions are marked `removed`, their in-progress tasks are released, and queued mail is failed.
+7. Demotes surviving `starting`/`running` members to `inactive`.
+8. Persists changed teams.
+9. Does **not** auto-resume work or replay queued messages.
 
 Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. A missing lookup is retried once before it is treated as confirmed deletion. Legacy records without a `location` are adopted only by a location that can see their lead; otherwise they are skipped, not deleted. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
 

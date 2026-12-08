@@ -41,6 +41,7 @@ All notable changes to this project are documented here.
 - Removed dead `TEAM_POLICY`/`isTeamState` exports and corrected the budget/removal doc comments.
 - Waiters share a process-wide notifier, so a worktree-location `team_wait` wakes when the lead-location instance processes the event.
 - Resync preserves budget-failed status/error, and clearing the cap moves a cap-failed member to inactive; legacy stored `$async` schemas are rejected at read time; wildcard permission rules (`team*`, `task:*`, `?`) are evaluated.
+- Hydration reloads and applies each team under the shared team lock, closing the last same-process startup race with a concurrent removal.
 
 ### Tests
 
