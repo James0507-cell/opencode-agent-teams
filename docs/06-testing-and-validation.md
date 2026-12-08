@@ -186,7 +186,15 @@ Observed:
 
 **Pass:** plugin loads, `team_list` is registered, and the read returns an empty summary without creating storage.
 
-A second run called `team_spawn({name:"tester", agent:"explore", task:"Reply with the single word ok..."})`, then `team_wait({timeout_ms:15000})`, then `team_list`. The roster showed `tester` as `running`, the child session was created with the lead as parent, and the assignment was accepted. `team_wait` woke on the execution-start event; a second wait is required to observe completion. This confirms the assignment prompt and event stream still work after the stable-prompt-ID and abort-signal changes.
+A second run called `team_spawn({name:"tester", agent:"explore", task:"Reply with the single word ok..."})`, then `team_wait({timeout_ms:15000})`, then `team_list`. The roster showed `tester` as `running`, the child session was created with the lead as parent, and the assignment was accepted. `team_wait` woke on the execution-start event; a second wait is required to observe completion.
+
+A third run spawned `tester2`, waited, waited again if the member was still running, then listed the team. The final summary showed `tester2` as `inactive` and `capacity.running: 0`:
+
+```json
+{"ok":true,"team":{"members":[{"name":"tester2","sessionID":"ses_daccc88b6ffezfQ8XIWffmxvmP","agent":"explore","status":"inactive","description":"Reply with the single word ok. Do not call any tools."}],"capacity":{"running":0,"limit":8},"messages":{"queued":0,"delivered":0,"failed":0}}}
+```
+
+**Pass:** the assignment was delivered, the event stream transitioned the member from running to idle, and the roster stayed consistent. This revalidates the spawn, assignment, wait, and status paths after the stable-prompt-ID and abort-signal changes.
 
 ### 3.5 Remaining live tests
 
