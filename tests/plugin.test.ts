@@ -30,9 +30,18 @@ function createFakeContext() {
   const ctx = {
     options: {},
     app: { version: "2.4.5" },
-    location: { directory: "/tmp/team-test" },
+    location: {
+      directory: "/tmp/team-test",
+      project: { id: "prj_team_test" },
+    },
     storage,
     permission: { assert: async () => {} },
+    worktree: {
+      create: async (input: { name?: string }) => ({
+        directory: `/tmp/team-worktrees/${input.name ?? "worktree"}`,
+      }),
+      remove: async () => {},
+    },
     event: {
       subscribe: async function* (options?: { signal?: AbortSignal }) {
         await new Promise<void>((resolve) => {
@@ -108,6 +117,34 @@ describe("plugin registration", () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.team.teamID).toBe("ses_lead");
     expect(parsed.team.members).toEqual([]);
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  test("spawns a teammate in a worktree through the plugin adapter", async () => {
+    const { ctx, tools } = createFakeContext();
+    const cleanup = await plugin.setup(ctx as any);
+    const spawn = tools.find((tool) => tool.name === "team_spawn");
+    expect(spawn).toBeDefined();
+
+    const result = await spawn!.execute(
+      { name: "reviewer", task: "Review", worktree: true },
+      {
+        sessionID: "ses_lead",
+        agent: "build",
+        messageID: "msg_1",
+        id: "call_1",
+        signal: new AbortController().signal,
+      },
+    );
+    const parsed = JSON.parse(result.content);
+    expect(parsed.ok).toBe(true);
+    expect(
+      (parsed.member.worktree as string).startsWith(
+        "/tmp/team-worktrees/agent-teams-reviewer-",
+      ),
+    ).toBe(true);
+    expect(parsed.team.members[0].worktree).toBe(parsed.member.worktree);
 
     if (typeof cleanup === "function") await cleanup();
   });
