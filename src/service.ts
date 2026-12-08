@@ -1107,6 +1107,8 @@ export class TeamService {
 
         const session = check.session;
         if (!session) continue;
+        const hasTime =
+          session.time?.busy !== undefined || session.time?.idle !== undefined;
         const busy =
           session.time?.busy !== undefined &&
           (session.time.idle === undefined ||
@@ -1122,6 +1124,13 @@ export class TeamService {
             member.lastError = undefined;
             dirty = true;
           }
+        } else if (
+          !hasTime &&
+          (member.status === "running" || member.status === "starting")
+        ) {
+          // No timestamp to prove the session is idle; do not trust a possibly
+          // stale outcome over the current running status.
+          continue;
         } else if (session.outcome === "failed") {
           if (member.status !== "failed") {
             member.status = "failed";
@@ -1504,7 +1513,9 @@ export class TeamService {
         agent: member.agent,
         status: member.status,
         description: member.description.slice(0, 500),
-        ...(member.lastError ? { lastError: member.lastError } : {}),
+        ...(member.lastError
+          ? { lastError: member.lastError.slice(0, 500) }
+          : {}),
       })),
       capacity: { running, limit: this.config.maxMembers },
       tasks: taskSummary(team),

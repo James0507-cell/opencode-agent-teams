@@ -480,6 +480,23 @@ describe("team service", () => {
     expect(done.member.status).toBe("running");
   });
 
+  test("resync does not trust a stale outcome without timestamps", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.sessions.set(reviewer.member.sessionID, {
+      ...runtime.sessions.get(reviewer.member.sessionID)!,
+      outcome: "succeeded",
+    });
+
+    await service.resync();
+
+    const team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("running");
+  });
+
   test("reconnects the event stream and resyncs after a failure", async () => {
     const { runtime, store } = setup();
     const service = new TeamService({
@@ -577,6 +594,7 @@ describe("team service", () => {
     runtime.sessions.set(failed.member.sessionID, {
       ...runtime.sessions.get(failed.member.sessionID)!,
       outcome: "failed",
+      time: { busy: 100, idle: 200 },
     });
     runtime.sessions.set(finished.member.sessionID, {
       ...runtime.sessions.get(finished.member.sessionID)!,
