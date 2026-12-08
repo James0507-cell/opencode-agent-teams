@@ -92,9 +92,9 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           parentID: session.parentID,
           title: session.title,
           agent: session.agent,
-          location: session.location
-            ? { directory: session.location.directory }
-            : undefined,
+          ...(session.location
+            ? { location: { directory: session.location.directory } }
+            : {}),
           outcome: session.outcome,
           cost: session.cost,
           tokens: session.tokens
@@ -123,7 +123,7 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           agent: input.agent as Agent.ID,
           title: input.title,
           model: input.model as Model.Ref | undefined,
-          location: input.location,
+          ...(input.location ? { location: input.location } : {}),
         },
         input.signal ? { signal: input.signal } : undefined,
       );
