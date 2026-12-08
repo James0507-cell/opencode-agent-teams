@@ -37,8 +37,8 @@ The runtime seam is deliberately narrow (`src/runtime.ts`). Event handling depen
 ## 3. Storage policy
 
 - Durable values are plain JSON.
-- `schemaVersion` is `1`.
-- Optional fields may be added without a version bump; `normalizeTeam` validates nested records, fills defaults, drops invalid entries, and recomputes counters.
+- `schemaVersion` is `1`. A record with a higher schema version is ignored rather than silently downgraded.
+- Optional fields may be added without a version bump; `normalizeTeam` validates nested records, fills defaults, drops invalid entries, deduplicates IDs/names, and recomputes counters.
 - Removing or renaming a required field, changing a status enum, or changing ID semantics requires a migration and a new ADR.
 - There is no multi-process CAS. One OpenCode server per team.
 

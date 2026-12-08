@@ -58,10 +58,10 @@
 ```text
 bun run check
 $ tsc --noEmit
-110 pass
+111 pass
 0 fail
-390 expect() calls
-Ran 110 tests across 10 files.
+391 expect() calls
+Ran 111 tests across 10 files.
 plugin smoke ok: opencode-agent-teams
 ```
 
@@ -118,7 +118,7 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Architecture Research Agent | Verify OpenCode 2.4.5 APIs, event payloads, TUI/RPC feasibility | Identified permission granularity, reconnect gaps, removal semantics, event ordering, abort/prompt-ID gaps; all P0/P1 addressed. |
 | Documentation Agent | Audit docs against code | Identified stale counts, missing lifecycle/operations/security docs, permission wording; addressed and re-audited. |
 | Independent Code Review Agent | Audit core modules for data loss, authorization, concurrency | Found task-dependent deletion, generation reuse, permission normalization, wait race, send/remove race, validation, and payload-bound gaps; all P1 and high-value P2 items addressed. |
-| Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 110 tests across 10 files; ~93% line coverage. |
+| Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 111 tests across 10 files; ~93% line coverage. |
 
 ---
 

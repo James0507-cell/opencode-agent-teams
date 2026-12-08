@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 110 pass
+ 111 pass
  0 fail
- 390 expect() calls
-Ran 110 tests across 10 files.
+ 391 expect() calls
+Ran 111 tests across 10 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -50,12 +50,12 @@ plugin smoke ok: opencode-agent-teams
 |---|---|---|
 | Names | `tests/names.test.ts` | normalization, invalid names, reserved `lead`, default naming that skips removed names |
 | Config | `tests/config.test.ts` | defaults, clamping, invalid-type fallback, disabled plugin |
-| Task board | `tests/task-board.test.ts` | create, IDs, revisions, deps, cycles, claims, completion, reopen authorization, reassign, stale revision, write scopes, limits, tombstones |
+| Task board | `tests/task-board.test.ts` | create, IDs, generations, revisions, deps, cycles, claims, completion, reopen/delete dependents, reassign, stale revision/generation, canonical write scopes, limits, tombstones |
 | Messages | `tests/messages.test.ts` | retention cap, newest-first pruning, queued-message preservation, ordering |
 | Store | `tests/store.test.ts` | plugin storage adapter, memory clone, normalization, config clamps |
 | Sync | `tests/sync.test.ts` | per-key serialization, independent keys, rejection isolation, waiter notify/timeout/abort |
-| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing |
-| Tools | `tests/tools.test.ts` | registration order, permission resources, permission rejection, member removal denial, CAS errors, message inspection, task description truncation, disband |
+| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing, generation checks, send/remove race, input validation |
+| Tools | `tests/tools.test.ts` | registration order, permission resources/metadata, permission rejection, member removal denial, CAS errors, message inspection, payload truncation, destructive flags, input validation, disband |
 | Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt |
 | Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution |
 

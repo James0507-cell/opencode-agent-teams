@@ -45,7 +45,7 @@ All notable changes to this project are documented here.
 
 ### Tests
 
-- Expanded from 30 to 110 tests across 10 files, including tool handlers, permissions, runtime adapter, concurrency, event sequencing, restart recovery, reconnect, and retention.
+- Expanded from 30 to 111 tests across 10 files, including tool handlers, permissions, runtime adapter, concurrency, event sequencing, restart recovery, reconnect, and retention.
 
 ## [0.1.0] — 2026-12-08
 

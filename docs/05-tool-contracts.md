@@ -21,7 +21,7 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 | `name` | string | no | Unique teammate name: 1–32 letters, digits, or hyphens, starting with a letter, not `lead`. Input is normalized to lower-case. A removed member's name stays reserved. |
 | `agent` | string | no | OpenCode agent ID with mode `subagent` or `all`. Defaults to config `defaultAgent`. |
 | `task` | string | yes | Complete assignment: context, expected output, completion criteria. |
-| `description` | string | no | Short roster/task-board description. Defaults to the first 160 chars of `task`. |
+| `description` | string | no | Short roster/task-board description, max 500 chars. Defaults to the first 160 chars of `task`. |
 | `model` | object | no | `{ providerID, id, variant? }` model override. |
 
 ### Result
@@ -137,13 +137,13 @@ Empty object.
 2. Prompt the target with `Agent <sender> sent a message:\n\n<text>` and a stable prompt ID derived from the team and message IDs.
 3. Mark `delivered` on inbox acceptance.
 4. Mark `failed` if the prompt throws; return `MESSAGE_DELIVERY_FAILED` with the stored message ID.
-5. Never transition a message that is already `delivered` or `failed`.
+5. Never transition a message that is already `delivered` or `failed`. If removal races with delivery, the send reports `MESSAGE_DELIVERY_FAILED`.
 
 Delivery is **acceptance-based**, not exactly-once. The target sees a user-role message, not a native agent-message event. The sender name is in the text and metadata. A crash after storage but before delivery leaves the message `queued`; inspect it with `team_message_list` and resend if needed.
 
 ### Errors
 
-`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `NOT_A_TEAM_MEMBER`.
+`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `NOT_A_TEAM_MEMBER`, `INVALID_ARGUMENT`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ---
 
@@ -178,6 +178,10 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 ### Notes
 
 The current implementation waits on any team event, not only the caller's inbox. A teammate may wake on another member's event. A future version can add per-member inbox filtering.
+
+### Errors
+
+`TEAM_NOT_FOUND`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`, `INVALID_ARGUMENT`.
 
 ---
 
