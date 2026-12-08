@@ -215,10 +215,16 @@ A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface:
 | Disband while keeping child sessions | PASS |
 | Permission deny for `team:remove` | PASS (denied) |
 | Restart after graceful stop and SIGKILL | PASS (members inactive, same generation) |
+| Worktree isolation `worktree: true` | PASS — child ran in the worktree, `worktreeRemoved` cleared it, Git worktree list returned to the original checkout |
+| Worktree cleanup `remove_worktree: true` | PASS |
 
 The `explore` failure is an agent-policy limitation, not a transport bug: its ruleset denies `*/*` after the allowlist, so plugin team tools are not visible to the child. The plugin now validates the target agent's tool policy at spawn and rejects agents that cannot use the required team tools (`team_list`, `team_send`, `team_task_list`, `team_task_update`). Use `general` or another agent whose policy allows those tools.
 
-Not yet live-tested: cost guard, structured result validation, worktree isolation, RPC/TUI.
+Not yet live-tested: cost guard, structured result validation, RPC/TUI rendering.
+
+Worktree isolation and cleanup were live-tested in a scratch Git repository:
+`team_spawn({worktree:true})` placed the child in the worktree, and
+`team_remove({remove_worktree:true})` removed it and reported the directory.
 
 ### 3.7 Remaining live tests
 
