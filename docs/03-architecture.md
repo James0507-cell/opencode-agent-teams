@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** MVP server-side core hardened with lifecycle controls, bounded retention, and restart reconciliation; TUI and advanced semantics ahead.
+**Status:** MVP server-side core hardened with lifecycle controls, bounded retention, restart reconciliation, and optional per-teammate worktree isolation; TUI and advanced semantics ahead.
 
 ---
 
@@ -39,7 +39,7 @@ src/
   messages.ts     Bounded message retention; queued messages are never pruned.
   store.ts        TeamStore interface; plugin-storage adapter; memory store;
                   JSON normalization.
-  runtime.ts      TeamRuntime seam; OpenCode adapter over session/agent APIs.
+  runtime.ts      TeamRuntime seam; OpenCode adapter over session/agent/worktree APIs.
   sync.ts         KeyedMutex (per-team serialization) + TeamNotifier (event wait).
   prompts.ts      Team policy and teammate assignment prompt.
   types.ts        Domain types, config, errors, summary shapes.
@@ -81,10 +81,12 @@ interface TeamRuntime {
   prompt(input): Promise<{ messageID?: string }>;
   interrupt(sessionID, signal?): Promise<{ interrupted: boolean }>;
   removeSession(sessionID, signal?): Promise<void>;
+  createWorktree(name, signal?): Promise<{ directory: string }>;
+  removeWorktree(directory, signal?): Promise<void>;
 }
 ```
 
-`getAgent` and `getSession` return `undefined` only for confirmed not-found errors; transient failures propagate so callers do not mistake them for deletion.
+`getAgent` and `getSession` return `undefined` only for confirmed not-found errors; transient failures propagate so callers do not mistake them for deletion. `createChild` accepts `location?: { directory }`, passed through to `session.create`. Worktree creation uses `ctx.worktree.create({ projectID: ctx.location.project.id, name })`; removal uses `force: false` so uncommitted work is never discarded implicitly. Adapter failures are wrapped as `WORKTREE_CREATE_FAILED`, `WORKTREE_REMOVE_FAILED`, or `ABORTED`.
 
 Unit tests use `FakeRuntime`; production uses `createOpenCodeRuntime(ctx)`.
 
@@ -144,6 +146,7 @@ TeamMember {
   lastEventAt?: number        // event timestamp ordering guard
   lastEventSeq?: number       // durable event ordering guard
   lastError?: string          // last execution failure, cleared on the next turn
+  worktree?: string           // isolated worktree directory, if spawned with worktree: true
 }
 
 TeamTask {
@@ -201,13 +204,17 @@ sequenceDiagram
   participant R as OpenCode runtime
   participant C as Child session
 
-  L->>T: team_spawn({name, agent, task})
+  L->>T: team_spawn({name, agent, task, worktree?})
   T->>T: permission.assert("subagent", agent)
   T->>S: spawn(leadSessionID, input)
   S->>S: resolve/create team; require lead
   S->>R: getAgent(agent)
   R-->>S: mode
-  S->>R: createChild({parentID, agent, model, signal})
+  opt worktree: true
+    S->>R: createWorktree(name)
+    R-->>S: directory
+  end
+  S->>R: createChild({parentID, agent, model, location?})
   R->>C: create child session
   R-->>S: child sessionID
   S->>S: add member; persist
@@ -218,7 +225,7 @@ sequenceDiagram
   T-->>L: JSON result
 ```
 
-The child's parent is the lead, so OpenCode automatically sends the child's last reply to the lead when it finishes.
+The child's parent is the lead, so OpenCode automatically sends the child's last reply to the lead when it finishes. With `worktree: true`, the worktree path is stored on the member, returned in the summary, and included in the assignment prompt, which states that the lead uses a different checkout.
 
 ### 4.2 Send and wait
 
@@ -280,22 +287,26 @@ sequenceDiagram
   participant R as Runtime
   participant St as Storage
 
-  L->>S: team_remove({name, delete_session?})
+  L->>S: team_remove({name, delete_session?, remove_worktree?})
   S->>S: lock team; require lead
   S->>R: interrupt(member)
   S->>St: status=removed; release owned tasks; fail queued mail
+  opt remove_worktree
+    S->>R: removeWorktree(recorded path)
+  end
   S->>R: remove session when delete_session
-  S-->>L: member + releasedTasks + failedMessages
+  S-->>L: member + releasedTasks + failedMessages + worktree errors
 
-  L->>S: team_disband({delete_sessions?})
+  L->>S: team_disband({delete_sessions?, remove_worktrees?})
   S->>S: lock team; require lead
   S->>R: interrupt every non-removed member
   S->>St: remove team record
   S->>R: remove child sessions when delete_sessions
-  S-->>L: teamID + interrupted + deletedSessions + errors
+  S->>R: remove recorded worktrees when remove_worktrees
+  S-->>L: teamID + interrupted + deletedSessions + removedWorktrees + errors
 ```
 
-Removal writes a tombstone instead of deleting the member, so historical task owners and messages keep a referent. Disband deletes the whole team record. Both operations are lead-only and permission-gated. Child sessions are kept by default; `delete_session`/`delete_sessions` removes them when the operator wants to stop parked inbox items as well.
+Removal writes a tombstone instead of deleting the member, so historical task owners and messages keep a referent. Disband deletes the whole team record. Both operations are lead-only and permission-gated. Child sessions are kept by default; `delete_session`/`delete_sessions` removes them when the operator wants to stop parked inbox items as well. Worktrees are also kept by default because they may contain uncommitted work. `remove_worktree`/`remove_worktrees` removes them non-forced and reports failures; a successful member worktree removal clears the recorded path.
 
 ---
 
@@ -370,7 +381,10 @@ Each teammate runs under the target agent's permission rules plus the session-sc
 |---|---|
 | Agent not found / primary-only | `TeamError`, model-visible result; no child created. |
 | Team full / name taken | `TeamError`; no child created. |
-| `session.create` fails | `SESSION_CREATE_FAILED`; no member persisted. |
+| `session.create` fails | `SESSION_CREATE_FAILED`; no member persisted. An isolated worktree created for the attempt is removed best-effort. |
+| Worktree creation fails | `WORKTREE_CREATE_FAILED`; no child session or member persisted. |
+| Spawn persistence fails | Child session and isolated worktree removed best-effort; `SPAWN_STORE_FAILED`. |
+| Worktree cleanup fails | Member/session removal or disband still succeeds; `worktreeRemoveError` or an entry in `errors` reports the failure. |
 | Assignment prompt fails | Member persisted as `failed`; error includes child session ID. |
 | Message prompt fails | Message persisted as `failed`; error returned. |
 | Task stale revision | `TASK_STALE_REVISION` with current revision. |
@@ -379,12 +393,11 @@ Each teammate runs under the target agent's permission rules plus the session-sc
 | Dependency cycle/missing | `TASK_CYCLE` / `TASK_DEPENDENCY_NOT_FOUND`. |
 | Delete/reopen with dependents | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS`; completed tasks cannot gain incomplete dependencies. |
 | Unsupported/corrupt storage record | `TEAM_SCHEMA_UNSUPPORTED` / `TEAM_RECORD_UNREADABLE`; the record is not overwritten. |
-| Spawn persistence fails | Child session removed best-effort; `SPAWN_STORE_FAILED`. |
 | Event subscription ends | Plugin logs the failure; tools still work from storage. |
 | Restart | Confirmed-missing members removed; surviving members inactive; no auto-resume. |
 | Transient session lookup during hydrate | Logged; member status untouched, then demoted to inactive if it was running. |
 | Lead session deleted | Team storage removed; child sessions are left to OpenCode. |
-| Member removed or session deleted | In-progress tasks released, queued mail failed, name reserved; optional session deletion. |
+| Member removed or session deleted | In-progress tasks released, queued mail failed, name reserved; optional session and worktree deletion. |
 
 The plugin never swallows a permission rejection. `ctx.permission.assert` errors propagate as tool failures, ending the step if the user rejects.
 
@@ -413,4 +426,4 @@ A standalone orchestrator would duplicate session, model, permission, and event 
 - **Session-log journal** — append task/message events to session instructions or synthetic messages for replay/audit.
 - **Fork mode** — use `ctx.session.fork` and wire the fork into the roster with a completed-prefix context.
 - **Budget guard** — read session usage and enforce a token/cost ceiling per teammate.
-- **Worktree strategy** — create a worktree per write-heavy teammate; still advisory, but reduces collisions.
+- **Worktree review and merge** — inspect a teammate's branch, summarize its diff, and offer an explicit merge or cleanup step beyond the current create/remove lifecycle.

@@ -32,14 +32,14 @@ It does **not** provide a named roster, sibling messaging, a shared task board, 
 
 ## What works now
 
-- `team_spawn` — create a named teammate in a child session, with an agent/model and an assignment.
-- `team_list` — roster, status, capacity, task counts, message counts, write-scope warnings.
+- `team_spawn` — create a named teammate in a child session, with an agent/model and an assignment. Optional `worktree: true` starts the teammate in an isolated Git worktree.
+- `team_list` — roster, status, capacity, task counts, message counts, member worktree paths, write-scope warnings.
 - `team_send` — durable message to the lead or another teammate, with `steer`/`queue` delivery.
 - `team_wait` — event-driven wait for the next team activity; no polling.
 - `team_message_list` — inspect recent messages, filter by status, or read one message's full text.
 - `team_interrupt` — stop a teammate's current turn.
-- `team_remove` — remove a teammate, release its tasks, and fail queued mail addressed to it.
-- `team_disband` — attempt to interrupt every non-removed member and delete the team's shared state.
+- `team_remove` — remove a teammate, release its tasks, and fail queued mail addressed to it; optionally remove its worktree.
+- `team_disband` — attempt to interrupt every non-removed member and delete the team's shared state; optionally remove recorded worktrees.
 - `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` — shared task board with `blockedBy`, revisions, ownership, and advisory `writeScopes`.
 - Durable plugin storage, bounded message retention, restart reconciliation, member/task caps, and permission checks.
 
@@ -131,14 +131,14 @@ OpenCode's default agent policy allows every action (`*`/`*`). Custom `team` act
 
 | Tool | Who | Purpose |
 |---|---|---|
-| `team_spawn` | Lead | Start a named teammate with an assignment. |
-| `team_list` | All members | Roster, capacity, task/message counts, warnings. |
+| `team_spawn` | Lead | Start a named teammate with an assignment; optionally in an isolated Git worktree. |
+| `team_list` | All members | Roster, capacity, task/message counts, worktree paths, warnings. |
 | `team_send` | All members | Message the lead or a peer; stored before delivery. |
 | `team_wait` | All members | Wait for the next team event or timeout. |
 | `team_message_list` | All members | List recent messages, filter by status, or read one full message. |
 | `team_interrupt` | Lead | Stop a teammate's current turn. |
-| `team_remove` | Lead | Remove a teammate and clean up its tasks and queued mail. |
-| `team_disband` | Lead | Attempt to interrupt every non-removed member and delete shared team state. |
+| `team_remove` | Lead | Remove a teammate, clean up its tasks and queued mail, optionally remove its worktree. |
+| `team_disband` | Lead | Attempt to interrupt every non-removed member and delete shared team state; optionally remove recorded worktrees. |
 | `team_task_create` | All members | Add a task with dependencies and write scopes. |
 | `team_task_list` | All members | List/filter tasks; long descriptions are truncated. |
 | `team_task_get` | All members | Read one task at its current revision. |
@@ -149,6 +149,8 @@ Tool inputs use `snake_case` (for example `blocked_by`, `write_scopes`, `timeout
 ```json
 { "ok": true, "team": { "...": "..." } }
 ```
+
+Worktree isolation is per spawn, not a global config option. `team_spawn({ worktree: true })` creates a fresh worktree, starts the child session there, and records the path on the member. Cleanup is opt-in: pass `remove_worktree: true` to `team_remove` or `remove_worktrees: true` to `team_disband`. Removal is non-forced, so a dirty worktree fails and the failure is reported rather than discarding uncommitted work. The plugin does not merge worktree branches.
 
 Errors are returned as model-visible results:
 
@@ -183,12 +185,15 @@ Lead:
 
 `team_wait` is any-event: a single call may return when a teammate starts running. Repeat the wait (or check the task board) until the work is complete.
 
+For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The child runs in its own branch/worktree, `team_list` shows the path, and the teammate is told to commit before reporting. Merge whatever you want from that branch manually; cleanup stays explicit.
+
 ---
 
 ## How it works
 
 - The **lead session ID is the team ID**. A per-team generation distinguishes a re-created team so stale task/message IDs are rejected.
 - A teammate is created with `session.create({ parentID: leadSessionID, agent, model })`.
+- With `worktree: true`, the plugin creates a Git worktree through `ctx.worktree.create` and passes its directory as `session.create.location`. The worktree path is stored on the member, shown in `team_list`, and included in the assignment prompt. The worktree is not merged or deleted automatically.
 - OpenCode automatically sends the child's last reply to the lead as a `<background-result kind="subagent">` message and wakes the lead.
 - `team_send` stores a message in plugin storage, then prompts the target session with sender framing. The message is marked `delivered` when the inbox accepts it, not when the model reads it.
 - `team_wait` is event-driven. The event router watches `session.status`, `session.idle`, `session.execution.*`, and `session.deleted`; durable event sequences keep stale events from regressing member status.
@@ -204,8 +209,8 @@ Lead:
 - Teammates are ordinary child sessions. Each teammate runs under the target agent's permission rules plus the session-scoped rules in effect when the child session is created. The plugin adds no grants and passes no per-teammate permissions override.
 - `team_spawn` asserts OpenCode's `subagent` permission. `team_send`, `team_interrupt`, `team_remove`, `team_disband`, and task mutations assert the custom `team` action; the resources are coarse categories (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`). Read-only tools do not prompt.
 - OpenCode's base agent policy allows every action, so custom `team` actions are allowed by default. Add explicit `ask` or `deny` rules for `remove`, `disband`, and `task:delete` if you want those gated.
-- `team_remove` and `team_disband` are lead-only and permission-gated. `team_disband` deletes shared roster, task, and message state; it does not delete child sessions unless `delete_sessions: true` is passed. `team_remove` has the equivalent `delete_session` option. Both are destructive when deletion is enabled.
-- All members share one working directory. `write_scopes` is advisory, not a filesystem lock or a security boundary. Use disjoint scopes or separate worktrees for write-heavy work.
+- `team_remove` and `team_disband` are lead-only and permission-gated. `team_disband` deletes shared roster, task, and message state; it does not delete child sessions unless `delete_sessions: true` is passed. `team_remove` has the equivalent `delete_session` option. Both are destructive when deletion or worktree cleanup is enabled.
+- All members share one working directory unless they were spawned with `worktree: true`. Worktree isolation reduces filesystem collisions but is not a security boundary: teammates still run under the same OpenCode permissions, and the plugin does not merge, review, or push their branches. `write_scopes` remains advisory. Worktrees are not removed by default because they may contain uncommitted work.
 - Message text and task descriptions are stored as plain JSON in plugin storage and are visible to team members through tools. Do not put secrets in messages or teammate final replies.
 - Plugin storage and the per-team mutex are local to one OpenCode server process. Multiple servers on the same project are not coordinated.
 
@@ -214,11 +219,12 @@ Lead:
 ## Current limitations
 
 - **Single process.** The task-board mutex is in-process. Multiple OpenCode servers on one project are not coordinated.
-- **Shared checkout.** There is no worktree isolation, merge, or filesystem lock. `writeScopes` is advisory.
+- **Opt-in worktree isolation, no merge.** `team_spawn({ worktree: true })` isolates a teammate in a Git worktree, but the plugin does not merge, rebase, push, or delete that branch. Cleanup is opt-in through `team_remove`/`team_disband`; a dirty worktree is left in place and the failure is reported.
+- **Shared checkout by default.** Without `worktree: true`, all members share one checkout and `writeScopes` is advisory. There is still no filesystem lock.
 - **Emulated messaging.** `session.prompt` delivers a user-role message, not a native agent-message event. Delivery is acceptance-based; stable prompt IDs make transport retries idempotent, but a crash can still leave a queued message for manual retry.
 - **No automatic replay.** Restart reconciliation marks missing members and fails their queued mail; it does not auto-resume work or resend messages.
 - **No team transfer.** The team is keyed by and led by the lead session. `team_disband` or deletion of the lead session removes shared state; there is no ownership transfer.
-- **Child sessions outlive membership.** `team_remove` and `team_disband` do not delete child sessions unless `delete_session`/`delete_sessions` is true. Removed members lose team-tool access, but an inbox item already admitted by the host may still run later. Delete the session when that matters.
+- **Child sessions and worktrees outlive membership.** `team_remove` and `team_disband` do not delete child sessions unless `delete_session`/`delete_sessions` is true, and do not remove worktrees unless `remove_worktree`/`remove_worktrees` is true. Removed members lose team-tool access, but an inbox item already admitted by the host may still run later. Delete the session when that matters.
 - **Bounded history.** Delivered/failed messages beyond `maxMessages` are pruned. Queued messages are retained.
 - **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.
@@ -255,7 +261,7 @@ src/
   task-board.ts   Task DAG + CAS transitions
   messages.ts     Bounded message retention
   store.ts        Plugin storage adapter + memory store
-  runtime.ts      OpenCode session adapter + runtime seam
+  runtime.ts      OpenCode session/worktree adapter + runtime seam
   sync.ts         Per-team mutex + event waiter
   prompts.ts      Teammate policy and assignment prompt
   types.ts        Domain types
