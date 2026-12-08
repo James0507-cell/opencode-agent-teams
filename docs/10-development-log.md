@@ -134,6 +134,11 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `3a54a64` | Document lifecycle, permissions, operations, and compatibility. |
 | `6878d6f` | Keep runtime calls outside the team lock; conservative resync. |
 | `c40842e` | Align read-only message listing; pin tested plugin API. |
+| `48f58a4` | Add development log. |
+| `c019747` | Serialize resync writes; clear stale failure state. |
+| `0e5876f` | Record live spawn/wait/idle validation. |
+| `23f36e9` | Close review findings on task integrity, generations, and waits. |
+| `b4aaf94` | Align permissions, lifecycle, generations, and review docs. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
