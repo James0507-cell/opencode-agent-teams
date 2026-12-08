@@ -331,7 +331,7 @@ Task updates require the caller's `revision`. The task board checks it before an
 6. Persists changed teams.
 7. Does **not** auto-resume work or replay queued messages.
 
-Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
+Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. A missing lookup is retried once before it is treated as confirmed deletion. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
 
 ### 5.4 Multi-process
 

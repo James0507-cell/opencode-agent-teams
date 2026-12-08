@@ -105,6 +105,7 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Abort was reported as a timeout. | `aborted` is a separate wait outcome. |
 | Resync could not recover missed busy/completion events. | Uses `time.busy`/`time.idle` and `outcome`, applied only if no newer event arrived. |
 | A deleted lead session left an orphaned team after restart. | Hydrate/resync verify the lead and remove the record. |
+| A transient 404 could wipe roster state. | Missing lookups are retried once before removal; transient errors are ignored. |
 | Spawn persistence failure orphaned a child session. | Best-effort session removal with `SPAWN_STORE_FAILED`. |
 | A second notifier waiter replaced the first waiter's set. | Waiter sets are shared per team. |
 

@@ -93,21 +93,17 @@ export class TeamService {
         continue;
       }
 
-      let leadExists: boolean | undefined;
-      try {
-        leadExists = (await this.runtime.getSession(team.leadSessionID)) !== undefined;
-      } catch (error) {
-        leadExists = undefined;
-        console.error(
-          "[agent-teams] could not verify lead session",
-          team.leadSessionID,
-          error,
-        );
-      }
-      if (leadExists === false) {
+      const lead = await this.lookupSession(team.leadSessionID);
+      if (lead.missing) {
         await this.store.remove(team.id);
         this.forgetTeam(team);
         continue;
+      }
+      if (lead.unknown) {
+        console.error(
+          "[agent-teams] could not verify lead session",
+          team.leadSessionID,
+        );
       }
 
       this.indexTeam(team);
@@ -121,18 +117,14 @@ export class TeamService {
 
       for (const member of team.members) {
         if (member.status === "removed") continue;
-        let exists: boolean | undefined;
-        try {
-          exists = (await this.runtime.getSession(member.sessionID)) !== undefined;
-        } catch (error) {
-          exists = undefined;
+        const check = await this.lookupSession(member.sessionID);
+        if (check.unknown) {
           console.error(
             "[agent-teams] could not verify teammate session",
             member.sessionID,
-            error,
           );
         }
-        if (exists === false) {
+        if (check.missing) {
           this.markMemberRemoved(team, member);
           dirty = true;
           continue;
@@ -1047,18 +1039,8 @@ export class TeamService {
     team: TeamRecord,
     signal?: AbortSignal,
   ): Promise<void> {
-    let leadExists: boolean | undefined;
-    try {
-      leadExists = (await this.runtime.getSession(team.leadSessionID)) !== undefined;
-    } catch (error) {
-      leadExists = undefined;
-      console.error(
-        "[agent-teams] resync could not verify lead session",
-        team.leadSessionID,
-        error,
-      );
-    }
-    if (leadExists === false) {
+    const lead = await this.lookupSession(team.leadSessionID, signal);
+    if (lead.missing) {
       await this.locks.run(team.id, async () => {
         const current = await this.store.get(team.id);
         if (!current || current.generation !== team.generation) return;
@@ -1067,6 +1049,12 @@ export class TeamService {
         this.notifier.notify(team.id);
       });
       return;
+    }
+    if (lead.unknown) {
+      console.error(
+        "[agent-teams] resync could not verify lead session",
+        team.leadSessionID,
+      );
     }
 
     const checks: Array<{
@@ -1079,24 +1067,19 @@ export class TeamService {
     for (const member of team.members) {
       if (signal?.aborted) return;
       if (member.status === "removed") continue;
-      let session: Awaited<ReturnType<TeamRuntime["getSession"]>>;
-      let missing = false;
-      try {
-        session = await this.runtime.getSession(member.sessionID);
-        missing = session === undefined;
-      } catch (error) {
+      const check = await this.lookupSession(member.sessionID, signal);
+      if (check.unknown) {
         console.error(
           "[agent-teams] resync could not verify teammate session",
           member.sessionID,
-          error,
         );
         continue;
       }
       checks.push({
         sessionID: member.sessionID,
         lastEventAt: member.lastEventAt,
-        missing,
-        ...(session ? { session } : {}),
+        missing: check.missing,
+        ...(check.session ? { session: check.session } : {}),
       });
     }
 
@@ -1464,6 +1447,31 @@ export class TeamService {
     for (const member of team.members) {
       this.sessionIndex.delete(member.sessionID);
     }
+  }
+
+  /**
+   * A single not-found can be transient at startup or during a reconnect.
+   * Retry once before treating a session as confirmed missing.
+   */
+  private async lookupSession(
+    sessionID: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    session?: Awaited<ReturnType<TeamRuntime["getSession"]>>;
+    missing: boolean;
+    unknown: boolean;
+  }> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (signal?.aborted) return { missing: false, unknown: true };
+      try {
+        const session = await this.runtime.getSession(sessionID);
+        if (session) return { session, missing: false, unknown: false };
+      } catch {
+        return { missing: false, unknown: true };
+      }
+      if (attempt === 0) await delay(25, signal);
+    }
+    return { missing: true, unknown: false };
   }
 
   private assertGeneration(team: TeamRecord, expected: string): void {

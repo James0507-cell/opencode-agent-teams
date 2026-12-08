@@ -56,7 +56,7 @@ The runtime seam is deliberately narrow (`src/runtime.ts`). Event handling depen
 ## 5. Deprecations and risks
 
 - `session.idle` is marked deprecated in 2.4.5; `session.status` is the primary signal. The plugin keeps `session.idle` as a fallback.
-- OpenCode event subscriptions are live-only: no replay and no automatic reconnection. The plugin reconnects with backoff, verifies the lead/member sessions, and reconciles `time`/`outcome` when available; events that leave no session-state trace cannot be recovered.
+- OpenCode event subscriptions are live-only: no replay and no automatic reconnection. The plugin reconnects with backoff, verifies the lead/member sessions (retrying a missing lookup once), and reconciles `time`/`outcome` when available; events that leave no session-state trace cannot be recovered.
 - Server plugins cannot cancel an already-admitted inbox item. Use `delete_session`/`delete_sessions` when a removed teammate must be stopped completely.
 - TUI and RPC parts are not included in 0.2.0. See [ADR 0006](adr/0006-defer-tui.md).
 
