@@ -1,0 +1,79 @@
+# RPC and TUI panel
+
+The plugin now ships three parts from one package:
+
+| Export | Runtime | Purpose |
+|---|---|---|
+| `.` | OpenCode server | Tools, storage, coordination, event handling. |
+| `./rpc` | Server + clients | Typed, read-only `team.state` contract. |
+| `./tui` | Terminal UI | Agent Teams session panel and command. |
+
+## 1. RPC contract
+
+`src/rpc.ts` defines `TeamRpc` with id `opencode.agent-teams` and one method:
+
+```ts
+state({ teamID: string }): { found: boolean; state?: TeamState }
+```
+
+- `teamID` is the lead session ID.
+- `found: false` is a normal read result; the RPC never creates a team.
+- The DTO has `schemaVersion: 1`, bounded members (50), tasks (100, active first), warnings (20), truncated descriptions/subjects (160 chars), and no message bodies or task descriptions.
+- Input/output use Standard Schemas derived from Effect Schema; the server validates both.
+- The method is read-only and does not assert a tool permission. It is reachable by any client with server access; the DTO deliberately excludes secrets and full text.
+
+Clients can call it through the generated client:
+
+```ts
+const result = await context.client.rpc(TeamRpc).state(
+  { teamID: rootSessionID },
+  { location: session.location },
+);
+```
+
+## 2. TUI panel
+
+`src/tui.tsx` registers:
+
+- a `session.panel` contribution named `agent-teams`;
+- a global palette command **Agent Teams** (`agent-teams.open`) that opens the panel;
+- no default keybinding, so it cannot conflict with existing shortcuts.
+
+The panel:
+
+- computes the root session with `context.data.session.root(sessionID)`;
+- requests the compact state over RPC;
+- polls every 2 seconds and refreshes on `session.status`/`session.idle` events;
+- shows title/generation, running capacity, task/message counts, member status/cost/budget flags, tasks with owners and blockers, and write-scope warnings;
+- handles no-team, no-RPC, and error states;
+- cleans up polling, event listeners, and panel registration.
+
+## 3. Installation
+
+A normal local install loads every part:
+
+```jsonc
+{
+  "plugins": ["/absolute/path/to/opencode-agent-teams"]
+}
+```
+
+Reload OpenCode (`/reload`), open a session, and run **Agent Teams** from the command palette.
+
+TUI peer dependencies (`@opentui/core`, `@opentui/solid`, `solid-js`, `effect`) are provided by the host. They are declared as peers and installed as dev dependencies for typechecking.
+
+## 4. Verification
+
+- Server suite: 142 tests / 514 expectations.
+- TUI module import: default `setup` is a function.
+- `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
+- RPC handler and DTO projection are unit-tested.
+- The panel has not been rendered in a live interactive TUI in this environment; visual/manual QA is the remaining check.
+
+## 5. Limitations
+
+- The DTO is read-only; actions remain model tools, not panel buttons.
+- No live event stream for the panel: it polls plus event-triggered refresh.
+- Message bodies are intentionally excluded.
+- The TUI shows retained message counts only.
+- A remote server may host multiple locations; the panel passes the session location with the RPC call.

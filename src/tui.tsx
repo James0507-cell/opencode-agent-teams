@@ -434,7 +434,7 @@ function TeamPanel(props: {
  * shutdown logging coherent, but this module is loaded only from `./tui`.
  */
 export default Plugin.define({
-  id: "opencode-agent-teams",
+  id: "opencode-agent-teams.tui",
   async setup(context) {
     const rpc = context.client.rpc(TeamRpc);
 
