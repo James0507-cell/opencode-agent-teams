@@ -85,7 +85,7 @@ Use team_spawn to create a reviewer teammate, give it the diff review task,
 then create a shared task with write_scopes and wait for it.
 ```
 
-> The plugin must be loaded in the session's location. For a project-local install, put the plugin path in the project's `opencode.jsonc`; for all projects, put it in `~/.config/opencode/opencode.jsonc`.
+> The plugin must be loaded in every session's location. For a project-local install, put the plugin path in the project's `opencode.jsonc`; for all projects, put it in `~/.config/opencode/opencode.jsonc`. A worktree teammate runs in the worktree location, so the plugin must also be available there (global install, or a project config committed to the worktree).
 
 ---
 

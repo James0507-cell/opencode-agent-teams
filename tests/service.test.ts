@@ -1022,6 +1022,41 @@ describe("team service", () => {
     expect((await store.get("ses_lead"))?.location).toBe("/project/a");
   });
 
+  test("lets an isolated worktree member use team tools from its location", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const leadService = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+      location: "/project/lead",
+    });
+    const reviewer = await leadService.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+      worktree: true,
+    });
+    const worktree = reviewer.member.worktree!;
+    const memberService = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      newGeneration: () => "gen-2",
+      location: worktree,
+    });
+
+    const summary = await memberService.list(reviewer.member.sessionID);
+    expect(summary.members[0]?.worktree).toBe(worktree);
+
+    const created = await memberService.createTask(reviewer.member.sessionID, {
+      subject: "Worktree task",
+    });
+    expect(created.task.status).toBe("pending");
+  });
+
   test("does not delete a legacy no-location team from a location that cannot see its lead", async () => {
     const { runtime, store } = setup();
     await store.put(createTeamRecord("ses_lead", "Legacy", 1, "legacy-gen"));

@@ -88,6 +88,8 @@ interface TeamRuntime {
 
 `getAgent` and `getSession` return `undefined` only for confirmed not-found errors; transient failures propagate so callers do not mistake them for deletion. `createChild` accepts `location?: { directory }`, passed through to `session.create`. Worktree creation uses `ctx.worktree.create({ projectID: ctx.location.project.id, name })`; removal uses `force: false` so uncommitted work is never discarded implicitly. Adapter failures are wrapped as `WORKTREE_CREATE_FAILED`, `WORKTREE_REMOVE_FAILED`, or `ABORTED`.
 
+A worktree child session runs in a plugin instance whose location is the worktree, not the lead's checkout. The coordinator admits that session only when its `TeamMember.worktree` equals the instance location; unrelated locations and unlocated legacy teams remain isolated.
+
 Unit tests use `FakeRuntime`; production uses `createOpenCodeRuntime(ctx)`.
 
 ### 2.4 Task board

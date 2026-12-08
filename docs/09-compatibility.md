@@ -35,7 +35,7 @@ The runtime seam is deliberately narrow (`src/runtime.ts`). Event handling depen
 
 `session.inbox.delivered` is not used because message delivery is acceptance-based.
 
-Optional worktree isolation depends on `ctx.location.project.id` and the host's `ctx.worktree` implementation. The adapter passes only a project ID and a safe generated name to create; the host chooses the actual directory. Removal passes `force: false`, so a dirty worktree fails and is reported rather than deleted.
+Optional worktree isolation depends on `ctx.location.project.id` and the host's `ctx.worktree` implementation. The adapter passes only a project ID and a safe generated name to create; the host chooses the actual directory. Removal passes `force: false`, so a dirty worktree fails and is reported rather than deleted. A worktree member accesses the team from the worktree location only when its recorded `TeamMember.worktree` matches that location.
 
 ## 3. Storage policy
 

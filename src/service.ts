@@ -1595,7 +1595,7 @@ export class TeamService {
     if (cachedID) {
       const cached = await this.store.get(cachedID);
       if (cached) {
-        if (!this.inLocation(cached)) {
+        if (!this.canAccessTeam(cached, actorSessionID)) {
           throw new TeamError(
             "TEAM_NOT_FOUND",
             "This team belongs to another OpenCode location.",
@@ -1612,7 +1612,7 @@ export class TeamService {
         team.leadSessionID === actorSessionID ||
         team.members.some((member) => member.sessionID === actorSessionID);
       if (isActorTeam) {
-        if (!this.inLocation(team)) {
+        if (!this.canAccessTeam(team, actorSessionID)) {
           throw new TeamError(
             "TEAM_NOT_FOUND",
             "This team belongs to another OpenCode location.",
@@ -1863,6 +1863,20 @@ export class TeamService {
     return (
       this.location === undefined || team.location === this.location
     );
+  }
+
+  /**
+   * A worktree child session runs under its worktree's OpenCode location rather
+   * than the lead's checkout. Only that recorded member may cross the location
+   * boundary; other locations and unlocated legacy teams stay isolated.
+   */
+  private canAccessTeam(team: TeamRecord, sessionID: string): boolean {
+    if (this.inLocation(team)) return true;
+    if (team.location === undefined || this.location === undefined) {
+      return false;
+    }
+    const member = team.members.find((item) => item.sessionID === sessionID);
+    return member?.worktree !== undefined && member.worktree === this.location;
   }
 
   private assertGeneration(team: TeamRecord, expected: string): void {    if (team.generation !== expected) {
