@@ -186,6 +186,8 @@ Remaining live checks: structured-result validation, cost-guard trip, and intera
 | `3f8e696` | Normalize live usage-event cache counters. |
 | `92eac47` | Address final review findings. |
 | `3b271b3` | Reflect the review fixes in docs and counts. |
+| `27678ba` | Share team waiters and close review residuals. |
+| `df84ea1` | Apply hydration under the shared team lock. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
