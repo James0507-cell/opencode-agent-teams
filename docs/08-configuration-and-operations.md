@@ -1,6 +1,6 @@
 # Configuration and operations
 
-This guide covers the plugin options, permission setup, lifecycle behavior, troubleshooting, and storage cleanup for `opencode-agent-teams` 0.2.0.
+This guide covers the plugin options, permission setup, lifecycle behavior, troubleshooting, and storage cleanup for `opencode-agent-teams` 0.3.0.
 
 ---
 
@@ -48,6 +48,7 @@ All options are optional. Invalid types fall back to defaults; numeric values ar
 | `defaultAgent` | string | `"general"` | — | Agent when `team_spawn` omits `agent`. |
 | `defaultDelivery` | `"steer"` \| `"queue"` | `"queue"` | — | Default `team_send` delivery. |
 | `waitTimeoutMs` | number | `30000` | 1000–300000 | Default `team_wait` timeout. |
+| `maxMemberCostUsd` | number | `0` | 0–1,000,000 | Per-member cost cap in USD. `0` disables the guard; reaching it fails/interrupts the member and refuses new sends. |
 | `maxSeedContextChars` | number | `20000` | 1000–100000 | Character cap for a `team_spawn({ seed_context: true })` parent-context excerpt. |
 
 ---
@@ -93,6 +94,7 @@ Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`
 - **Team identity:** the lead session ID is the team ID.
 - **Active members:** `maxMembers` counts non-removed members. Removed names stay reserved.
 - **Context handoff:** `team_spawn({ seed_context: true })` reads the lead's recent user/assistant text, caps it at `maxSeedContextChars`, and prepends it to the assignment as a labeled excerpt. It is text-only, not a fork; tool calls, files, snapshots, reasoning, and revert state are not copied. The excerpt is not stored in plugin storage. See [ADR 0007](adr/0007-fork-via-context-handoff.md).
+- **Budget:** `maxMemberCostUsd` caps each member. Usage updates mark a member `budgetExceeded`, fail/interrupt it, and refuse later sends. See [Usage, budgets, and structured results](11-usage-budget-and-results.md).
 - **Removal:** `team_remove` attempts an interrupt, releases in-progress tasks, fails queued mail, and leaves the child session intact by default. Pass `delete_session: true` to delete the session.
 - **Disband:** `team_disband` attempts to interrupt every non-removed member and deletes the team record. Pass `delete_sessions: true` to delete all child sessions.
 - **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.

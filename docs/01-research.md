@@ -133,7 +133,7 @@ Important details discovered:
 
 ```sh
 bun run typecheck   # pass
-bun test            # 118 pass, 0 fail across 10 files
+bun test            # 167 pass, 0 fail across 13 files
 bun run smoke       # plugin smoke ok: opencode-agent-teams
 ```
 
@@ -152,7 +152,7 @@ Covered:
 - task claim/complete from a teammate
 - event-driven wait wakeup
 - interrupt path
-- plugin registration of all 12 tools and a real `team_list` call
+- plugin registration of all 13 tools and a real `team_list` call
 
 ### 5.2 Live OpenCode integration
 
@@ -203,14 +203,10 @@ This proves:
 
 ### 5.3 What is not yet live-tested
 
-- `team_send` between two live teammates.
-- `team_task_*` under a live multi-agent session.
-- restart hydration with a live server.
-- `team_remove`/`team_disband` with live child sessions.
-- permission ask/deny behavior (the smoke runs use `--auto`).
-- message inspection/recovery of queued or failed mail.
-- TUI/GUI panel.
-- fork-context teammates.
+- structured-result validation and the cost guard (dedicated 0.3.0 QA pass).
+- interactive TUI rendering (the module is typechecked and import-smoked).
+- message inspection/recovery of queued or failed mail under a forced failure.
+- fork-context teammates (no server-plugin fork API; see ADR 0007).
 - multi-process behavior.
 
 ---

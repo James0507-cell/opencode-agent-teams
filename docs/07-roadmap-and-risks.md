@@ -1,6 +1,6 @@
 # Roadmap and risks
 
-**Status:** M1 hardening complete in 0.2.0; M2 observability and advanced semantics ahead.
+**Status:** M1–M3 complete in 0.3.0 (observability, usage/cost, structured results, worktree isolation, context handoff). M4 ecosystem work remains future scope.
 
 ---
 
@@ -10,8 +10,8 @@
 |---|---|---|
 | **M0 — Scaffold** | Package, types, store, task board, coordinator, tools, tests, docs. | `bun run check` green; live `team_list` and spawn/wait pass. |
 | **M1 — MVP hardening** | Lifecycle controls, bounded retention, restart reconciliation, event ordering, reconnect, failure paths. | 118 automated tests pass; no known P1 data-loss bug. |
-| **M2 — Observability** | Compact state RPC first, then a read-only TUI panel; diagnostics, per-member usage/cost, event log. | A human can inspect and intervene in a live team. |
-| **M3 — Advanced semantics** | Fork teammates, structured output, budget guard, worktree isolation. | Fork/structured-output tests pass; budget stops at cap. |
+| **M2 — Observability** | Compact state RPC, read-only TUI panel, diagnostics, per-member usage/cost. | A human can inspect a live team; 0.3.0 ships `team.state` and the Agent Teams panel. |
+| **M3 — Advanced semantics** | Structured output, budget guard, worktree isolation, context handoff. | Structured results and budget tests pass; worktrees created/removed live. True fork remains blocked by the 2.4.5 plugin API (ADR 0007). |
 | **M4 — Ecosystem** | External backends, multi-process CAS, team templates. | At least one external backend is supported and documented. |
 
 ---
@@ -34,8 +34,8 @@
 | **Assignment/message prompt failure** — child exists but never receives work. | Low | Medium | Mark `failed`, keep session ID, return an error; `team_interrupt`/`team_remove` and message inspection support recovery. |
 | **Storage drift** — schema changes across plugin versions. | Medium | Medium | `schemaVersion`, `normalizeTeam`, optional fields, migration tests. |
 | **API instability** — OpenCode V2 plugin APIs can change. | High | High | Pin the tested version; keep the runtime seam narrow; re-run the validation matrix on upgrade. |
-| **Cost explosion** — each teammate is a full session. | Medium | High | `maxMembers` default 8; per-member budget in M3; docs recommend 2–3 to start. |
-| **Shared checkout collisions** — `writeScopes` is advisory. | High | High | Disjoint scopes, lead review, tests, optional worktrees in M3. |
+| **Cost explosion** — each teammate is a full session. | Medium | High | `maxMembers` default 8; optional `maxMemberCostUsd` guard fails and interrupts an over-budget member and refuses new sends; docs recommend 2–3 to start. |
+| **Shared checkout collisions** — `writeScopes` is advisory. | High | High | Disjoint scopes, lead review, tests, optional per-teammate worktrees. |
 | **Retention loses old history** — delivered/failed messages are pruned. | Certain | Low | Configurable `maxMessages`; queued messages are never pruned; document that external audit needs an export. |
 | **Removed names stay reserved** — a team cannot recycle a removed member's name. | Certain | Low | Keeps historical task owners unambiguous; default names search beyond the roster. |
 | **Permission escalation** — a teammate may run under broad agent or session rules. | Low | High | No extra grants and no per-teammate permission override; spawn uses `subagent` permission; document the two-layer permission model and recommend explicit `ask`/`deny` rules. |
@@ -45,13 +45,13 @@
 
 ## 3. Open questions
 
-1. **Fork mode:** should the first release after MVP support `team_spawn({mode:"fork"})`? It improves continuity but complicates parent/roster semantics.
+1. **Fork mode:** a true fork still needs a server-plugin `fork` API. 0.3.0 uses the text-only `seed_context` handoff; revisit when the API exists (ADR 0007).
 2. **Tool hiding:** can OpenCode dynamically hide tools per session/agent? If so, team tools could disappear for non-members instead of returning `NOT_A_TEAM_MEMBER`. A disabled plugin already registers no tools.
 3. **Message channel:** should messages use `session.synthetic` instead of user prompts? A synthetic message may pollute the transcript less, but may not start a turn the same way.
 4. **Task-change wakeups:** DSH does not wake agents on task changes; our notifier currently does. Should `team_wait` ignore task-only changes?
-5. **Budget:** read per-session usage from `ctx.session.get`/stats; enforce a hard cap by interrupting or refusing prompts.
-6. **Packaging:** publish as an npm package, a Git URL, or a local directory? The package currently exports TypeScript source, which OpenCode loads.
-7. **TUI/RPC:** should observability be a TUI panel fed by an RPC contract, or tool-only until the TUI API stabilizes?
+5. **Team-level budget:** per-member caps are implemented; a team-wide cap and pre-turn admission check remain open.
+6. **Packaging:** publish as an npm package, a Git URL, or a local directory? The package exports TypeScript source and remains `private: true`.
+7. **TUI/RPC:** resolved by ADR 0008; a GUI can reuse `TeamRpc`.
 
 ---
 
@@ -80,7 +80,7 @@
 ### MVP gate
 
 - [x] Typecheck.
-- [x] 118 automated tests across 10 files.
+- [x] 118 automated tests across 10 files at the 0.2.0 gate; 167 across 13 files at 0.3.0.
 - [x] Tool-layer and runtime-adapter tests.
 - [x] Live `team_list`.
 - [x] Live spawn/wait/auto-report.
@@ -88,15 +88,15 @@
 - [x] Failure-path tests (assignment, message, creation, hydration, removal).
 - [x] Message inspection/recovery tooling.
 - [x] README + docs updated for 0.2.0.
-- [ ] Live peer message.
-- [ ] Live task board.
-- [ ] Live restart with real sessions.
+- [x] Live peer message.
+- [x] Live task board.
+- [x] Live restart with real sessions.
 
 ### Beta gate
 
-- [ ] All MVP gate items.
-- [ ] TUI panel or equivalent live observability.
-- [ ] Budget/cost visibility.
+- [x] All MVP gate items.
+- [x] TUI panel (read-only; visual QA manual) or equivalent live observability.
+- [x] Budget/cost visibility and optional per-member cap.
 - [ ] At least one external user trial.
 
 ### 1.0 gate

@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** MVP server-side core hardened with lifecycle controls, bounded retention, restart reconciliation, and optional per-teammate worktree isolation; TUI and advanced semantics ahead.
+**Status:** 0.3.0 — hardened coordination core plus usage/cost tracking, structured results, a read-only RPC/TUI panel, optional worktree isolation, and opt-in parent-context handoff. True fork remains unavailable in the 2.4.5 server plugin API (ADR 0007).
 
 ---
 
@@ -40,9 +40,13 @@ src/
   store.ts        TeamStore interface; plugin-storage adapter; memory store;
                   JSON normalization.
   runtime.ts      TeamRuntime seam; OpenCode adapter over session/agent/worktree APIs.
+  agent-policy.ts Team-tool permission evaluation for spawn-time validation.
   sync.ts         KeyedMutex (per-team serialization) + TeamNotifier (event wait).
   prompts.ts      Team policy and teammate assignment prompt.
   types.ts        Domain types, config, errors, summary shapes.
+  state.ts        Bounded read-only state projection for RPC/TUI.
+  rpc.ts          Typed `team.state` RPC contract.
+  tui.tsx         Read-only TUI session panel and command.
 ```
 
 ### 2.1 Plugin entry
@@ -53,9 +57,10 @@ src/
 2. Returns early if disabled.
 3. Creates `PluginStorageTeamStore`, `createOpenCodeRuntime`, and `TeamService`.
 4. Calls `service.hydrate()` to rebuild the session index, verify member sessions, prune retained messages, and demote non-terminal members. A storage failure is logged and does not prevent tool registration.
-5. Registers the twelve tools in one `ctx.tool.transform`.
-6. Starts `service.watch(ctx, signal)` in the background.
-7. Returns a cleanup function that aborts the event loop.
+5. Registers the thirteen tools in one `ctx.tool.transform`.
+6. Registers the read-only `TeamRpc` after hydration and tools, with a disposal hook.
+7. Starts `service.watch(ctx, signal)` in the background.
+8. Returns a cleanup function that aborts the event loop and disposes the RPC registration.
 
 ### 2.2 Coordinator
 
@@ -81,6 +86,7 @@ interface TeamRuntime {
   prompt(input): Promise<{ messageID?: string }>;
   interrupt(sessionID, signal?): Promise<{ interrupted: boolean }>;
   removeSession(sessionID, signal?): Promise<void>;
+  getConversationText(sessionID, maxChars, signal?): Promise<string | undefined>;
   createWorktree(name, signal?): Promise<{ directory: string }>;
   removeWorktree(directory, signal?): Promise<void>;
 }
@@ -113,6 +119,16 @@ team/<leadSessionID>
 ```
 
 Each value is a `TeamRecord` with `schemaVersion: 1`. `normalizeTeam` fills missing optional fields so older records do not break the plugin. Message history is capped by `maxMessages` (default 200): queued messages are always retained, and terminal messages are kept newest-first. `team_message_list` exposes retained messages for recovery and diagnostics.
+
+### 2.6 Usage and structured results
+
+Session metadata events cause the coordinator to copy `cost` and token counters onto the member (`usageUpdatedAt` records freshness). When `maxMemberCostUsd` is positive and the reported cost reaches it, the member is marked `budgetExceeded`, failed, interrupted outside the team lock, and refused further `team_send` work. Usage is a cache, not an accounting ledger.
+
+`team_spawn({ result_schema })` validates the schema with Ajv at spawn and stores it on the member. `team_result` reads the member's last assistant reply from session context, parses it (including fenced JSON), and validates it against the schema. Results are not persisted in team storage.
+
+### 2.7 RPC and TUI
+
+The server registers `TeamRpc` (id `opencode.agent-teams`, method `state`) after hydration. The method takes the lead session ID and returns a bounded, versioned projection from `state.ts`; it never creates a team and contains no message bodies. The TUI part (`src/tui.tsx`) is a separate plugin id, registers a `session.panel` contribution and palette command, and calls the RPC through the host client. It polls every two seconds and also refreshes on session events. The panel is read-only.
 
 ---
 
@@ -148,7 +164,14 @@ TeamMember {
   lastEventAt?: number        // event timestamp ordering guard
   lastEventSeq?: number       // durable event ordering guard
   lastError?: string          // last execution failure, cleared on the next turn
+  cost?: number               // cached session cost
+  tokens?: { input, output, reasoning, cacheRead, cacheWrite }
+  usageUpdatedAt?: number     // last usage metadata event
+  budgetExceeded?: boolean    // cost cap reached; new work refused
+  resultSchema?: object       // optional JSON Schema for the final reply
   worktree?: string           // isolated worktree directory, if spawned with worktree: true
+  seededContext?: boolean     // assignment included a parent-context excerpt
+  contextSeedChars?: number   // size of that excerpt
 }
 
 TeamTask {
@@ -425,9 +448,8 @@ A standalone orchestrator would duplicate session, model, permission, and event 
 
 ## 9. Future architecture options
 
-- **TUI part** — a task-board panel and roster status using the TUI plugin API.
-- **GUI part** — a desktop panel with the same data through RPC.
+- **GUI part** — a desktop panel with the same data through the existing `TeamRpc` contract.
 - **Session-log journal** — append task/message events to session instructions or synthetic messages for replay/audit.
-- **Fork mode** — use `ctx.session.fork` and wire the fork into the roster with a completed-prefix context.
-- **Budget guard** — read session usage and enforce a token/cost ceiling per teammate.
+- **True fork mode** — only if a future OpenCode server plugin API exposes `ctx.session.fork`; the current alternative is the text-only `seed_context` handoff (ADR 0007).
+- **Budget enforcement extensions** — team-level (not just per-member) caps and pre-turn admission checks; the current guard reacts to usage events.
 - **Worktree review and merge** — inspect a teammate's branch, summarize its diff, and offer an explicit merge or cleanup step beyond the current create/remove lifecycle.

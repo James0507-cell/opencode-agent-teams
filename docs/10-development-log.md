@@ -1,6 +1,6 @@
 # Development log
 
-**Current release:** `0.2.0` (server-side core hardened)  
+**Current release:** `0.3.0` (coordination + observability + cost controls)
 **Last verified:** 2026-12-08, OpenCode 2.4.5, Bun 1.4.5, Linux x86_64.
 
 ---
@@ -11,8 +11,8 @@
 |---|---|---|
 | M0 — Scaffold | Complete | Package, types, store, task board, coordinator, tools, initial docs. |
 | M1 — MVP hardening | Complete | Lifecycle controls, retention, restart reconciliation, event ordering/reconnect, permission resources, runtime failure wrapping. |
-| M2 — Observability | Partially complete | `team_list`, `team_message_list`, `lastError`; compact RPC + read-only TUI deferred (ADR 0006). |
-| M3 — Advanced semantics | Pending | Fork teammates, structured output, budget guard, worktree isolation. |
+| M2 — Observability | Complete | `team_list`, `team_message_list`, `lastError`, usage/cost, `team.state` RPC, read-only TUI panel. |
+| M3 — Advanced semantics | Complete (fork blocked) | Structured results, per-member budget, worktree isolation, text-only context handoff. True fork needs a server-plugin API (ADR 0007). |
 | M4 — Ecosystem | Pending | External backends, multi-process coordination, templates. |
 
 ---
@@ -31,10 +31,16 @@
 - Restart: verify member sessions, remove confirmed-missing sessions, release tasks, fail queued mail addressed to them, demote surviving running members; transient lookup failures do not delete roster state.
 - Events: `session.status` + execution/idle/deleted; ordering by `created` and durable sequence; sticky failed status; `lastError`; reconnect with exponential backoff and conservative resync.
 - Runtime seam: not-found-aware agent/session lookups; structured errors; abort signals; no session metadata override.
+- Usage: per-member `cost`/`tokens` from session metadata; `maxMemberCostUsd` guard fails/interrupts over-budget members and refuses new sends.
+- Structured results: `result_schema` at spawn, Ajv validation, `team_result` reading the last reply.
+- Agent policy: spawn rejects agents whose ruleset denies required team tools (`AGENT_MISSING_TEAM_TOOLS`).
+- Worktree isolation: optional per-teammate Git worktree, location-aware child session, opt-in non-forced cleanup.
+- Context handoff: opt-in, capped, text-only parent-context excerpt (ADR 0007).
+- RPC/TUI: bounded read-only `team.state` DTO and the **Agent Teams** session panel (ADR 0008).
 
 ### Tools
 
-`team_spawn`, `team_list`, `team_send`, `team_wait`, `team_message_list`, `team_interrupt`, `team_remove`, `team_disband`, `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`.
+`team_spawn`, `team_list`, `team_send`, `team_wait`, `team_message_list`, `team_result`, `team_interrupt`, `team_remove`, `team_disband`, `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`.
 
 ### Permissions
 
@@ -49,7 +55,9 @@
 - README, CHANGELOG, tool contracts, architecture, product requirements, testing/validation, roadmap/risks.
 - CONTRIBUTING, SECURITY, configuration/operations, compatibility.
 - ADRs 0001–0006, including lifecycle/retention and TUI deferral.
-- PR template and CI hardening.
+- ADR 0007 (no true fork; context handoff), ADR 0008 (RPC/TUI adoption), ADR 0009 (worktree isolation).
+- Usage/budget/results and RPC/TUI guides.
+- PR template and CI hardening, including a packaging job.
 
 ---
 
@@ -58,24 +66,26 @@
 ```text
 bun run check
 $ tsc --noEmit
-118 pass
+167 pass
 0 fail
-410 expect() calls
-Ran 118 tests across 10 files.
+644 expect() calls
+Ran 167 tests across 13 files.
 plugin smoke ok: opencode-agent-teams
 ```
 
-Coverage (last run): ~95% functions, ~93% lines across `src/`.
+Coverage (0.3.0 domain suite): ~95% functions, ~93% lines across `src/`; the TUI module is typechecked and import-smoked rather than rendered.
 
-Live checks on OpenCode 2.4.5:
+Live checks on OpenCode 2.4.5 (0.2.0 and 0.3.0):
 
-- Plugin loads from the local checkout.
+- Plugin loads from the local checkout and from a packed install.
 - `team_list` returns the empty summary without creating storage.
 - `team_spawn` creates a child session, delivers the assignment, and `team_list` shows the member.
-- `team_wait` wakes on the execution-start event; a second wait observed `tester2` and later `tester3` transition to `inactive` with `capacity.running: 0`.
-- Prior 0.1.0 run observed the automatic `<background-result>`.
+- `team_wait` observes running → inactive transitions.
+- Peer messaging, task create/claim/complete, interrupt, remove/disband, permission deny, and restart (graceful and SIGKILL) passed.
+- Worktree isolation and cleanup passed in a scratch Git repository.
+- The agent-policy fix rejects `explore` and recommends `general`.
 
-Remaining live checks: peer messaging, live task-board flow, interrupt/remove/disband, permission deny/ask, restart with real sessions.
+Remaining live checks: structured-result validation, cost-guard trip, and interactive TUI rendering.
 
 ---
 
@@ -163,6 +173,14 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `795f273` | Log the final P1 fixes. |
 | `3013ac1` | Deny unlocated legacy teams to non-owning locations. |
 | `9c305b9` | Log the final location isolation fix. |
+| `2be10f5` | Add usage visibility, cost guard, and structured results. |
+| `5f54630` | Expose bounded read-only team state over RPC. |
+| `0809907` | Add the Agent Teams TUI state panel. |
+| `9546559` | Reject teammate agents that cannot use team tools. |
+| `e879da1` | Verify the plugin packs with its entrypoint in CI. |
+| `b499351` | Merge the read-only RPC and TUI branch. |
+| `7ee1b8a` | Merge optional teammate worktree isolation. |
+| `0df375a` | Merge optional parent-context handoff. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
@@ -170,10 +188,9 @@ Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
 ## 7. Next work
 
-1. Live two-teammate messaging and task-board validation.
-2. Live interrupt/remove/disband and permission ask/deny validation.
-3. Live restart with real sessions.
-4. Compact `team.state` RPC, then a read-only TUI panel.
-5. Cost/token visibility per member.
-6. Fork teammates, structured output, budget guard, worktree isolation.
-7. Packaging decision and a packed-install smoke test.
+1. Live structured-result and cost-guard validation (in progress).
+2. Interactive TUI visual QA.
+3. Team-level budget caps and pre-turn admission checks.
+4. True fork if a future server plugin API exposes it.
+5. External backend/multi-process coordination (M4).
+6. Packaging decision and an npm publication path.

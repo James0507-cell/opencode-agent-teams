@@ -1,6 +1,6 @@
 # OpenCode Agent Teams
 
-**Status:** 0.2.0 — hardened server-side core. Unit, coordinator, tool-layer, and runtime-adapter tests cover the full surface. Live-smoke-tested against **OpenCode 2.4.5** for plugin load, `team_list`, `team_spawn`, `team_wait`, and the automatic child report; see [Testing & validation](docs/06-testing-and-validation.md) for exact scope. Peer messaging, live task-board flows, remove/disband, permission denial, and restart are covered by automated tests; live validation for those paths remains.
+**Status:** 0.3.0 — coordination surface plus observability and cost controls. The suite covers the domain layer, coordinator, tools, runtime adapter, RPC projection, and TUI module. Live-tested against **OpenCode 2.4.5** for plugin load, spawn, peer messaging, the task board, interrupt, remove/disband, permission denial, restart (including SIGKILL), worktree isolation and cleanup, and the packaged install; see [Testing & validation](docs/06-testing-and-validation.md) for exact scope.
 
 **Repository:** <https://github.com/James0507-cell/opencode-agent-teams>
 
@@ -11,6 +11,8 @@ OpenCode Agent Teams adds a coordination layer on top of OpenCode's native subag
 - Named, durable teammates in child sessions.
 - A shared task board with dependencies and compare-and-set revisions.
 - Durable peer messaging, message inspection, wait, interrupt, removal, and disband controls.
+- Per-member cost/token tracking, an optional cost cap, and structured JSON results.
+- Optional isolated Git worktrees and a read-only TUI panel.
 - A lead session that owns the team, mirroring DeepSeek Harness's current Team design.
 
 It is a **plugin**, not a fork of OpenCode and not a separate agent runtime. Teammates are ordinary OpenCode child sessions with their own context and model, running under the target agent's permission rules.
@@ -41,9 +43,12 @@ It does **not** provide a named roster, sibling messaging, a shared task board, 
 - `team_remove` — remove a teammate, release its tasks, and fail queued mail addressed to it; optionally remove its worktree.
 - `team_disband` — attempt to interrupt every non-removed member and delete the team's shared state; optionally remove recorded worktrees.
 - `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` — shared task board with `blockedBy`, revisions, ownership, and advisory `writeScopes`.
+- `team_result` — read a teammate's last reply and validate it against an optional JSON Schema.
+- `team_list` member entries include `cost`, `tokens`, `budgetExceeded`, and `hasResultSchema`.
+- A read-only TUI session panel named **Agent Teams**, backed by a typed `team.state` RPC.
 - Durable plugin storage, bounded message retention, restart reconciliation, member/task caps, and permission checks.
 
-**Live integration check:** a lead session called `team_spawn` with the `explore` agent, the child replied `ok`, the lead received the automatic `<background-result>` message, and `team_list` returned the roster. See [Testing & validation](docs/06-testing-and-validation.md).
+**Live integration:** the 0.3.0 QA pass exercised plugin load, `team_list`, spawn, peer messaging with `general` agents, task create/claim/complete, interrupt, remove, disband, permission denial, restart after both graceful stop and SIGKILL, and worktree creation/cleanup in a scratch Git repository. The `explore` agent denies team tools; spawn now rejects it with `AGENT_MISSING_TEAM_TOOLS`. See [Testing & validation](docs/06-testing-and-validation.md).
 
 ---
 
@@ -104,6 +109,7 @@ All options are optional. Numeric values are clamped into safe ranges; invalid t
 | `defaultAgent` | `general` | Agent used when `team_spawn` omits `agent`. |
 | `defaultDelivery` | `queue` | Default `team_send` delivery. |
 | `waitTimeoutMs` | `30000` | Default `team_wait` timeout, 1–300 seconds. |
+| `maxMemberCostUsd` | `0` | Per-member cost cap in USD, 0–1,000,000. `0` disables the guard. |
 | `maxSeedContextChars` | `20000` | Character cap for `team_spawn({ seed_context: true })`, 1,000–100,000. |
 
 ### Permissions
@@ -145,6 +151,7 @@ OpenCode's default agent policy allows every action (`*`/`*`). Custom `team` act
 | `team_task_list` | All members | List/filter tasks; long descriptions are truncated. |
 | `team_task_get` | All members | Read one task at its current revision. |
 | `team_task_update` | Claim: any member; others: owner/lead; reassign: lead | Claim, complete, release, reopen, edit, reassign, delete. |
+| `team_result` | All members | Read a teammate's last reply; validate it when the member has a `result_schema`. |
 
 Tool inputs use `snake_case` (for example `blocked_by`, `write_scopes`, `timeout_ms`). The nested `model` object follows OpenCode's `Model.Ref` shape (`providerID`, `id`, `variant`). Results use a compact JSON envelope:
 
@@ -161,6 +168,16 @@ Errors are returned as model-visible results:
 ```
 
 See [Tool contracts](docs/05-tool-contracts.md) for full semantics and schemas.
+
+---
+
+## TUI panel
+
+The package also exports a read-only TUI part (`./tui`). It registers a session panel named **Agent Teams** and a palette command **Agent Teams** with no default keybinding. The panel shows the roster, capacity, task/message counts, member cost and budget flags, tasks with owners/blockers, and write-scope warnings.
+
+The panel asks the server part for a compact, bounded DTO over RPC (`team.state`). It polls every two seconds and refreshes on session events; it never reads plugin storage directly and never mutates a team. Actions stay in the model tools.
+
+Peer dependencies (`@opentui/core`, `@opentui/solid`, `solid-js`, `effect`) are provided by the host. See [RPC and TUI](docs/12-rpc-and-tui.md).
 
 ---
 
@@ -231,9 +248,11 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 - **No team transfer.** The team is keyed by and led by the lead session. `team_disband` or deletion of the lead session removes shared state; there is no ownership transfer.
 - **Child sessions and worktrees outlive membership.** `team_remove` and `team_disband` do not delete child sessions unless `delete_session`/`delete_sessions` is true, and do not remove worktrees unless `remove_worktree`/`remove_worktrees` is true. Removed members lose team-tool access, but an inbox item already admitted by the host may still run later. Delete the session when that matters.
 - **Bounded history.** Delivered/failed messages beyond `maxMessages` are pruned. Queued messages are retained.
+- **Usage is a cache.** `cost` and `tokens` come from session metadata events; use OpenCode's session data for authoritative billing. The cost cap is checked on usage events, so one in-flight turn can slightly exceed it before the interrupt lands.
 - **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.
-- **No UI panel yet.** Tool results work; a TUI/GUI task board is planned.
+- **Read-only TUI panel.** The panel observes; it has no buttons for interrupt/remove/disband and does not render message bodies. Full visual QA in an interactive terminal is still manual.
+- **Agent tool policy.** Spawn rejects agents whose permission ruleset denies the required team tools. `explore` is rejected; use `general` or another agent that allows `team_list`, `team_send`, `team_task_list`, and `team_task_update`.
 - **No true fork.** Teammates start as fresh child sessions. `seed_context: true` copies a truncated, text-only excerpt of the lead's recent conversation; it does not copy tool calls, files, snapshots, reasoning, or revert state. See [ADR 0007](docs/adr/0007-fork-via-context-handoff.md).
 - **Experimental API.** OpenCode V2 plugin APIs can change; pin the OpenCode version you test.
 
@@ -251,7 +270,7 @@ bun run smoke
 bun run check
 ```
 
-The suite covers the domain layer, task board, storage normalization, coordinator, plugin registration, tool handlers and permissions, the OpenCode runtime adapter, concurrency, restart reconciliation, and message retention.
+The suite covers the domain layer, task board, storage normalization, coordinator, plugin registration, tool handlers and permissions, the OpenCode runtime adapter, concurrency, restart reconciliation, message retention, the RPC projection, and the TUI module (typecheck + import).
 
 Project layout:
 
@@ -267,11 +286,15 @@ src/
   messages.ts     Bounded message retention
   store.ts        Plugin storage adapter + memory store
   runtime.ts      OpenCode session/worktree adapter + runtime seam
+  agent-policy.ts Team-tool permission evaluation
   sync.ts         Per-team mutex + event waiter
   prompts.ts      Teammate policy and assignment prompt
   types.ts        Domain types
+  state.ts        Bounded read-only state projection
+  rpc.ts          Typed team.state RPC contract
+  tui.tsx         TUI session panel and command
 docs/             Product, architecture, API, validation, roadmap
-tests/            Unit, coordinator, tool-layer, runtime-adapter, and plugin-wiring tests
+tests/            Unit, coordinator, tool-layer, runtime-adapter, RPC, and plugin-wiring tests
 examples/         Example OpenCode config
 ```
 
@@ -289,7 +312,11 @@ examples/         Example OpenCode config
 - [Configuration and operations](docs/08-configuration-and-operations.md)
 - [Compatibility](docs/09-compatibility.md)
 - [Development log](docs/10-development-log.md)
+- [Usage, budgets, and structured results](docs/11-usage-budget-and-results.md)
+- [RPC and TUI panel](docs/12-rpc-and-tui.md)
 - [ADR 0007: no true fork; context handoff](docs/adr/0007-fork-via-context-handoff.md)
+- [ADR 0008: adopt RPC and TUI](docs/adr/0008-adopt-rpc-and-tui.md)
+- [ADR 0009: opt-in worktree isolation](docs/adr/0009-opt-in-worktree-isolation.md)
 - [ADRs](docs/adr/)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)

@@ -13,7 +13,7 @@
 
 `package.json` pins the tested OpenCode version in `engines.opencode` and uses `@opencode/plugin@2.4.5`. A wider range is not claimed until it is tested.
 
-Live validation in this release covers plugin loading, `team_list`, `team_spawn`, assignment delivery, `team_wait` invocation, and the automatic child report. Peer messaging, live task-board flows, interrupt/remove/disband, permission deny/ask, restart hydration, and worktree isolation are covered by automated tests but not yet live-validated. See [Testing and validation](06-testing-and-validation.md).
+Live validation in 0.3.0 covers plugin loading, `team_list`, `team_spawn`, assignment delivery, `team_wait`, peer messaging, task create/claim/complete, interrupt, remove/disband, permission deny, restart hydration after graceful stop and SIGKILL, worktree creation/cleanup, and a packed-install smoke. Structured-result validation and the cost guard have automated coverage; their live QA is tracked in [Testing and validation](06-testing-and-validation.md).
 
 ## 2. APIs used
 
@@ -21,10 +21,15 @@ Server part:
 
 - `Plugin.define`, `setup`, `ctx.options`, `ctx.storage`, `ctx.tool.transform`;
 - `ctx.permission.assert`;
-- `ctx.session.create`, `get`, `prompt`, `interrupt`, `remove`;
+- `ctx.session.create`, `get`, `context`, `prompt`, `interrupt`, `remove`;
 - `ctx.worktree.create`, `remove`;
 - `ctx.event.subscribe` with `types` and `signal`;
 - `ctx.agent.get`.
+
+TUI/RPC parts:
+
+- `@opencode/plugin/rpc` (`Rpc.define`) and `@opencode/plugin/tui` (`Plugin.define`, `context.data.session.root`, `context.data.listen`, `context.client.rpc`, `context.ui.slot`, `context.keymap.layer`);
+- `@opentui/core`, `@opentui/solid`, and `solid-js` as host-provided peers.
 
 The runtime seam is deliberately narrow (`src/runtime.ts`). Event handling depends on the 2.4.5 event names and payloads:
 
@@ -63,8 +68,9 @@ Optional worktree isolation depends on `ctx.location.project.id` and the host's 
 - Server plugins cannot cancel an already-admitted inbox item. Use `delete_session`/`delete_sessions` when a removed teammate must be stopped completely.
 - Worktree creation requires the host's Git/worktree support and a project location. Cleanup is non-forced, so dirty worktrees remain and are reported; the plugin never merges or pushes a teammate branch.
 - A worktree teammate may be served by a plugin instance in the worktree location. Cross-location access is restricted to the recorded worktree member, but each instance has its own per-team mutex; task revisions still reject stale task writes.
-- TUI and RPC parts are not included in 0.2.0. See [ADR 0006](adr/0006-defer-tui.md).
+- The TUI part depends on the 2.4.5 TUI plugin API and OpenTUI/Solid peers. OpenCode 2.4.5 has no `session.updated` event; the panel uses `session.status`/`session.idle` plus polling and tolerates a future `session.updated`. The panel has not been visually validated in an interactive terminal here.
+- The RPC method `team.state` is read-only and bounded; it is not an authorization boundary for tools, and it excludes message bodies.
 
 ## 6. Packaging
 
-The package is `private: true` and exports TypeScript source from `src/index.ts`. It is loaded from a local checkout, not from npm. Publishing requires a packaging decision, a build step if needed, and a packed-install smoke test.
+The package is `private: true`, version 0.3.0, and exports TypeScript source from `src/index.ts`, `src/rpc.ts`, and `src/tui.tsx`. `bun pm pack` includes the source, docs, examples, and metadata; CI extracts the tarball entrypoint check. It is loaded from a local checkout, not from npm. Publishing requires a packaging decision, a build step if needed, and a packed-install smoke test; the existing `/tmp` packed-install smoke passed for the server part.

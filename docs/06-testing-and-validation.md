@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 118 pass
+ 167 pass
  0 fail
- 410 expect() calls
-Ran 118 tests across 10 files.
+ 644 expect() calls
+Ran 167 tests across 13 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -49,15 +49,18 @@ plugin smoke ok: opencode-agent-teams
 | Area | Test file | What is covered |
 |---|---|---|
 | Names | `tests/names.test.ts` | normalization, invalid names, reserved `lead`, default naming that skips removed names |
-| Config | `tests/config.test.ts` | defaults, clamping, invalid-type fallback, disabled plugin |
+| Config | `tests/config.test.ts` | defaults, clamping, invalid-type fallback, disabled plugin, cost and seed-context clamps |
 | Task board | `tests/task-board.test.ts` | create, IDs, generations, revisions, deps, cycles, claims, completion, reopen/delete dependents, reassign, stale revision/generation, canonical write scopes, limits, tombstones |
 | Messages | `tests/messages.test.ts` | retention cap, newest-first pruning, queued-message preservation, ordering |
-| Store | `tests/store.test.ts` | plugin storage adapter, memory clone, normalization, config clamps |
+| Store | `tests/store.test.ts` | plugin storage adapter, memory clone, normalization, config clamps, optional worktree/seed fields |
 | Sync | `tests/sync.test.ts` | per-key serialization, independent keys, rejection isolation, waiter notify/timeout/abort |
-| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing, generation checks, send/remove race, input validation |
-| Tools | `tests/tools.test.ts` | registration order, permission resources/metadata, permission rejection, member removal denial, CAS errors, message inspection, payload truncation, destructive flags, input validation, disband |
-| Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt |
-| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution |
+| Agent policy | `tests/agent-policy.test.ts` | allow/deny rule ordering, missing team tools, spawn rejection for `explore` |
+| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, missing-team-tool rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing, generation checks, send/remove race, input validation, worktree spawn/recovery/cleanup, context seeding and truncation, usage/budget, structured results |
+| Tools | `tests/tools.test.ts` | registration order, permission resources/metadata, permission rejection, member removal denial, CAS errors, message inspection, payload truncation, destructive flags, input validation, disband, worktree/seed passthrough, team_result |
+| Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt, conversation formatting/truncation, worktree create/remove, location mapping |
+| State projection | `tests/state.test.ts` | bounded DTO, caps, counts, warnings, no message bodies |
+| RPC | `tests/rpc.test.ts` | handler via the memory store, `found: false`, read-only behavior, Standard Schema validation |
+| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution, RPC registration/disposal, adapter worktree wiring |
 
 ### 2.4 Test design notes
 
@@ -228,17 +231,13 @@ Worktree isolation and cleanup were live-tested in a scratch Git repository:
 
 ### 3.7 Remaining live tests
 
-Unit and tool-layer coverage now exercise these paths, but a real server has not:
-
 | Test | Why |
 |---|---|
-| Two teammates + `team_send` peer message | Validates live inbox/steer/queue behavior. |
-| Task create/claim/complete across two live sessions | Validates shared storage and CAS under real event timing. |
-| Lead `team_interrupt` on a running child | Validates real cancellation. |
-| Restart with a live team | Validates hydration and status reconciliation with real sessions. |
-| Message failure path | Simulate a deleted target and confirm `failed` status. |
-| Abort/timeout | Confirm `team_wait` resolves on abort and timeout. |
-| Remove/disband with live children | Confirm interrupts and cleanup against real sessions. |
+| Structured result + schema rejection | Automated coverage exists; the dedicated QA pass is validating a live `team_result`. |
+| Cost guard trip and send refusal | Automated coverage exists; the dedicated QA pass is validating a live cap. |
+| Interactive TUI rendering | The module typechecks, imports, and its DTO/handler are tested, but the panel has not been opened in an interactive terminal here. |
+| Message failure path | Automated coverage; simulate a deleted target and confirm `failed` status live. |
+| Abort/timeout | Automated coverage; confirm `team_wait` resolves on abort and timeout live. |
 
 ---
 
@@ -250,12 +249,12 @@ Unit and tool-layer coverage now exercise these paths, but a real server has not
 | FR-2 Child sessions with parentID | Service + live | Pass |
 | FR-3 Unique valid names | Names + service | Pass |
 | FR-4 Agent mode check | Service | Pass |
-| FR-5 Durable roster/tasks/messages | Store + live roster | Pass (unit); live tasks/messages pending |
+| FR-5 Durable roster/tasks/messages | Store + live roster/tasks | Pass |
 | FR-6 Revision CAS | Task board + service | Pass |
 | FR-7 Acyclic dependencies | Task board | Pass |
-| FR-8 Store-before-deliver messaging | Service | Pass (unit); live peer pending |
+| FR-8 Store-before-deliver messaging | Service + live peer | Pass |
 | FR-9 Event-driven wait | Service + live invocation | Pass (unit); completion event live pending |
-| FR-10 Lead-only interrupt | Service | Pass (unit); live pending |
+| FR-10 Lead-only interrupt | Service + live | Pass |
 | FR-11 Caps | Config + task board + service | Pass |
 | FR-12 Active-membership gating | Service + tools | Pass |
 | FR-13 Write-scope warnings | Task board | Pass |
@@ -303,9 +302,8 @@ Use a scratch project and a cheap model.
 
 ## 6. Known gaps
 
-- No live multi-agent task-board test yet.
-- No live restart test yet; hydration is unit-tested.
-- No TUI/GUI test because no UI part exists yet.
+- Structured-result and cost-guard live checks are still running; automated coverage exists.
+- The TUI panel has not been visually inspected in an interactive terminal; typecheck, module import, DTO projection, and RPC handler are covered.
 - No multi-process test (out of scope).
 - `team_wait` wakes on any team event, not only the caller's inbox.
 - Status is event-driven: `team_list` can show `running` until the next event is delivered. Durable sequences prevent regressions, not lag.
@@ -321,4 +319,4 @@ The repository runs this on every push and pull request (`.github/workflows/ci.y
 - run: bun run check
 ```
 
-Do not run live model tests in normal CI. Run them as a nightly/manual job with a scratch project and a budget cap.
+A second job packs the plugin and asserts that `package/src/index.ts` is present in the tarball. Do not run live model tests in normal CI. Run them as a nightly/manual job with a scratch project and a budget cap.

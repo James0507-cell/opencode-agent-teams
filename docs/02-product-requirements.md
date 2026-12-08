@@ -1,7 +1,7 @@
 # Product requirements
 
 **Product:** OpenCode Agent Teams
-**Status:** 0.2.0 server-side core hardened and unit-tested against OpenCode 2.4.5; live multi-agent validation and UI remain.
+**Status:** 0.3.0. The server core is hardened and live-validated on OpenCode 2.4.5, with usage/cost controls, structured results, a read-only RPC/TUI panel, optional worktree isolation, and context handoff. True fork remains unavailable in the 2.4.5 server plugin API.
 
 ---
 
@@ -284,21 +284,28 @@ Later:
 - Caps, permissions, config, event ordering.
 - Unit, tool-layer, adapter, and live `spawn/list/wait` validation.
 
+### 0.3.0
+
+- 13 tools, including `team_result`.
+- Per-member cost/token visibility, optional `maxMemberCostUsd` guard, structured JSON results.
+- Read-only `team.state` RPC and **Agent Teams** TUI panel.
+- Optional per-teammate Git worktree isolation and cleanup.
+- Opt-in, capped, text-only parent-context handoff (not a fork).
+- Spawn-time agent policy validation.
+
 ### Beta
 
-- Live multi-agent messaging and task-board tests.
-- Live restart reconciliation.
-- TUI task panel.
+- Live structured-result and cost-guard validation.
+- Interactive TUI visual QA.
 - Better error diagnostics and event logging.
-- Fork-context teammate support.
-- Cost/token visibility.
+- Fork-context teammate support when the API allows it.
 
 ### Later
 
 - External backends.
 - Multi-process coordination.
-- Worktree isolation.
-- Token/cost budgets per teammate.
+- Team-level budgets.
+- Worktree diff review/merge.
 - Team templates/presets.
 
 ---
@@ -309,4 +316,4 @@ Later:
 2. Should tools be hidden when the plugin is disabled, or is returning no tool registration sufficient? (Current: disabled means no team tools are registered.)
 3. Should messages be delivered as `synthetic` messages instead of user prompts? (Current: user prompt with sender framing.)
 4. Should task changes notify waiters, or only messages/status changes? (Current: notifier fires on task changes too, unlike DSH.)
-5. How should the plugin expose a team-level cost/token budget? (OpenCode session stats are available but not yet wired.)
+5. How should the plugin expose a team-level cost/token budget? Per-member caps are implemented; a team-wide cap and pre-turn admission check remain open.

@@ -4,7 +4,7 @@ All tools return a compact JSON string. Success uses `{ "ok": true, ... }`; doma
 
 Top-level tool input fields are `snake_case` because they are model-facing. The nested `model` object follows OpenCode's `Model.Ref` shape (`providerID`, `id`, `variant`). Internal TypeScript uses `camelCase`.
 
-The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wait`, `team_message_list`, `team_interrupt`, `team_remove`, `team_disband`, `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`.
+The plugin registers 13 tools: `team_spawn`, `team_list`, `team_send`, `team_wait`, `team_message_list`, `team_result`, `team_interrupt`, `team_remove`, `team_disband`, `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`.
 
 ---
 
@@ -56,7 +56,7 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 
 ### Errors
 
-`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `WORKTREE_CREATE_FAILED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
+`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `AGENT_MISSING_TEAM_TOOLS`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `INVALID_RESULT_SCHEMA`, `WORKTREE_CREATE_FAILED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ### Semantics
 
@@ -101,7 +101,19 @@ Empty object.
         "agent": "general",
         "status": "running",
         "description": "Review the diff",
-        "worktree": "/path/to/worktree"
+        "worktree": "/path/to/worktree",
+        "cost": 0.0123,
+        "tokens": {
+          "input": 1200,
+          "output": 340,
+          "reasoning": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        },
+        "budgetExceeded": false,
+        "hasResultSchema": true,
+        "seededContext": true,
+        "contextSeedChars": 4096
       }
     ],
     "capacity": { "running": 1, "limit": 8 },
@@ -119,6 +131,8 @@ Empty object.
 - `messages` counts retained messages only. History is capped by `maxMessages`; queued messages are never pruned.
 - Member descriptions are capped at 500 characters in summaries.
 - `worktree` appears only for members spawned with isolation and is their recorded directory. The plugin does not merge that branch.
+- `cost`, `tokens`, `usageUpdatedAt`, `budgetExceeded`, and `hasResultSchema` reflect cached usage/result state. Usage is refreshed from session metadata events; it is not an accounting ledger.
+- `seededContext` and `contextSeedChars` indicate that the assignment included a parent-context excerpt; the excerpt itself is never stored.
 - `warnings` lists advisory write-scope overlaps between in-progress tasks.
 - Calling `team_list` from an unknown root session returns an empty summary without writing storage. `team_spawn` and `team_task_create` create the team record on demand.
 - A removed member receives `NOT_A_TEAM_MEMBER`; a child session with no team does too. A root session with no team receives the empty summary.
@@ -163,7 +177,7 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 
 ### Errors
 
-`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `NOT_A_TEAM_MEMBER`, `INVALID_ARGUMENT`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
+`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `MEMBER_BUDGET_EXCEEDED`, `NOT_A_TEAM_MEMBER`, `INVALID_ARGUMENT`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ---
 
@@ -514,7 +528,42 @@ Every mutation increments `revision` by one. A stale revision or generation fail
 
 ---
 
-## 13. Permission actions
+## 13. `team_result`
+
+Read a teammate's last assistant reply. Read-only.
+
+### Input
+
+```jsonc
+{ "name": "reviewer" }
+```
+
+`name` is required. Only active members can be read.
+
+### Result
+
+```jsonc
+{
+  "ok": true,
+  "name": "reviewer",
+  "sessionID": "ses_...",
+  "text": "{\"summary\":\"...\"}",
+  "json": { "summary": "..." },
+  "valid": true
+}
+```
+
+- Without a `result_schema`, `json` is included only when the text parses as JSON.
+- With a schema, the reply is parsed (including fenced ```json blocks) and validated with Ajv; invalid replies return `valid: false` and `errors: [{ path, message }]`.
+- The result is not persisted in team storage; it is read from session context on demand.
+
+### Errors
+
+`MEMBER_NOT_FOUND`, `RESULT_UNAVAILABLE`, `INVALID_RESULT_SCHEMA`, `NOT_A_TEAM_MEMBER`, `TEAM_NOT_FOUND`, `ABORTED`.
+
+---
+
+## 14. Permission actions
 
 ```jsonc
 {
@@ -531,11 +580,11 @@ Every mutation increments `revision` by one. A stale revision or generation fail
 }
 ```
 
-`team_spawn` reuses `subagent`, so an existing policy that denies a subagent also blocks team spawn. Other actions use the custom `team` action. OpenCode's base agent policy allows every action, so add explicit `ask`/`deny` rules to gate `remove`, `disband`, and `task:delete`. `team_list`, `team_wait`, `team_message_list`, `team_task_list`, and `team_task_get` are read-only and assert no permission.
+`team_spawn` reuses `subagent`, so an existing policy that denies a subagent also blocks team spawn. Other actions use the custom `team` action. OpenCode's base agent policy allows every action, so add explicit `ask`/`deny` rules to gate `remove`, `disband`, and `task:delete`. `team_list`, `team_wait`, `team_message_list`, `team_result`, `team_task_list`, and `team_task_get` are read-only and assert no permission.
 
 ---
 
-## 14. Model-facing policy
+## 15. Model-facing policy
 
 The teammate assignment prompt includes:
 

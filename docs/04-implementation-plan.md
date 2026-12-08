@@ -1,6 +1,6 @@
 # Implementation plan
 
-**Status:** Phase 0 and Phase 1 complete; Phase 2 hardening largely complete in 0.2.0; live multi-agent validation and Phases 3–4 planned.
+**Status:** Phases 0–2 complete in 0.3.0, including usage/cost, structured results, RPC/TUI, worktree isolation, and live multi-agent validation. Phase 3–4 ideas remain future work (ADR 0007/0008/0009).
 
 ---
 
@@ -64,6 +64,7 @@
 - [x] `team_task_list`
 - [x] `team_task_get`
 - [x] `team_task_update`
+- [x] `team_result`
 
 ### 3.3 Safety
 
@@ -77,24 +78,26 @@
 
 ### 3.4 Tests
 
-- [x] 118 automated tests across 10 files.
+- [x] 167 automated tests across 13 files.
 - [x] Fake runtime for coordinator tests.
 - [x] Plugin registration, disabled config, and hydration-failure test.
 - [x] Live OpenCode spawn/list/wait check.
 
 ### 3.5 Remaining live validation
 
-Unit and tool-layer coverage now includes these paths; a live server run is still pending:
-
-- [ ] Live two-teammate `team_send` test.
-- [ ] Live `team_task_*` test.
-- [ ] Live restart hydration with real sessions.
+- [x] Live two-teammate `team_send` test.
+- [x] Live `team_task_*` test.
+- [x] Live restart hydration with real sessions.
 - [x] Event status transitions (unit).
 - [x] Message failure path (unit).
 - [x] Assignment failure path (unit).
 - [x] `team_wait` timeout and abort (unit).
 - [x] Lead-only interrupt (unit).
 - [x] Member removal and disband (unit).
+- [x] Live worktree isolation and cleanup.
+- [x] Live permission denial and restart after SIGKILL.
+- [ ] Structured-result and cost-guard live checks (pending the dedicated QA pass).
+- [ ] Interactive TUI visual QA.
 
 ### Phase 1 acceptance criteria
 
@@ -210,7 +213,7 @@ H. Docs
 
 ## 8. Definition of done (MVP)
 
-- [x] All twelve tools registered.
+- [x] All thirteen tools registered.
 - [x] Happy-path spawn/list/wait works in a live OpenCode session.
 - [x] Task board CAS and dependency logic are unit-tested.
 - [x] Message store/deliver path is unit-tested.
