@@ -198,6 +198,8 @@ A third run spawned `tester2`, waited, waited again if the member was still runn
 
 **Pass:** the assignment was delivered, the event stream transitioned the member from running to idle, and the roster stayed consistent. This revalidates the spawn, assignment, wait, and status paths after the stable-prompt-ID and abort-signal changes.
 
+After the second review wave (generation guards, validation, resync changes), a rerun spawned `tester3`, waited twice, and returned `status: "inactive"` with `capacity.running: 0` and a non-empty `generation` on the team summary. This confirms the plugin still loads, spawns, assigns, waits, and reconciles status after those changes.
+
 ### 3.5 Remaining live tests
 
 Unit and tool-layer coverage now exercise these paths, but a real server has not:

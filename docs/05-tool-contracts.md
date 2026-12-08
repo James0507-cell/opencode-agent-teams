@@ -98,6 +98,7 @@ Empty object.
 - `capacity.running` counts `starting` and `running` members.
 - Removed members remain in `members` with `status: "removed"` for auditability; they do not count against active capacity.
 - `messages` counts retained messages only. History is capped by `maxMessages`; queued messages are never pruned.
+- Member descriptions are capped at 500 characters in summaries.
 - `warnings` lists advisory write-scope overlaps between in-progress tasks.
 - Calling `team_list` from an unknown root session returns an empty summary without writing storage. `team_spawn` and `team_task_create` create the team record on demand.
 - A removed member receives `NOT_A_TEAM_MEMBER`; a child session with no team does too. A root session with no team receives the empty summary.

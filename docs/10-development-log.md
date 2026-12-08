@@ -72,7 +72,7 @@ Live checks on OpenCode 2.4.5:
 - Plugin loads from the local checkout.
 - `team_list` returns the empty summary without creating storage.
 - `team_spawn` creates a child session, delivers the assignment, and `team_list` shows the member.
-- `team_wait` wakes on the execution-start event; a second wait observed `tester2` transition to `inactive` with `capacity.running: 0`.
+- `team_wait` wakes on the execution-start event; a second wait observed `tester2` and later `tester3` transition to `inactive` with `capacity.running: 0`.
 - Prior 0.1.0 run observed the automatic `<background-result>`.
 
 Remaining live checks: peer messaging, live task-board flow, interrupt/remove/disband, permission deny/ask, restart with real sessions.
