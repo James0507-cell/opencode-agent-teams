@@ -73,7 +73,7 @@ Ran 167 tests across 13 files.
 plugin smoke ok: opencode-agent-teams
 ```
 
-Coverage (0.3.0 domain suite): ~95% functions, ~93% lines across `src/`; the TUI module is typechecked and import-smoked rather than rendered.
+Coverage (0.3.0 suite): 94.4% functions, 93.2% lines across `src/`; the TUI module is typechecked, import-smoked, and its command/no-team state was opened in a real terminal.
 
 Live checks on OpenCode 2.4.5 (0.2.0 and 0.3.0):
 

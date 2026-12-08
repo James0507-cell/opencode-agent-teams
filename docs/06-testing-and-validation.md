@@ -205,7 +205,7 @@ After the second review wave (generation guards, validation, resync changes), a 
 
 ### 3.6 0.3.0 live QA
 
-A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface:
+A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface. Agent policy, structured results, and usage were tested on the pre-merge `9546559` snapshot; those code paths are unchanged by the later merges.
 
 | Scenario | Result |
 |---|---|
@@ -220,22 +220,32 @@ A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface:
 | Restart after graceful stop and SIGKILL | PASS (members inactive, same generation) |
 | Worktree isolation `worktree: true` | PASS — child ran in the worktree, `worktreeRemoved` cleared it, Git worktree list returned to the original checkout |
 | Worktree cleanup `remove_worktree: true` | PASS |
+| Agent-policy rejection (`explore`) | PASS — `AGENT_MISSING_TEAM_TOOLS` with the missing tool list; no child or member created, then `general` spawned successfully |
+| Structured result, valid | PASS — `team_result` returned `valid:true`, `json.answer:42` |
+| Structured result, invalid | PASS — `valid:false`, `errors:[{path:"/answer",message:"must be number"}]` |
+| Usage regression | PASS — `cost`, `tokens`, and `hasResultSchema` visible; usage can lag one refresh |
+| Cost guard | **BLOCKED** — the test provider reports `cost: 0` for every session, so a `$0.000001` cap cannot trip; automated tests cover the guard |
+| TUI command + panel | PASS (partial) — palette command opened the panel; no-team state rendered in a real terminal; full roster rendering not exercised |
 
 The `explore` failure is an agent-policy limitation, not a transport bug: its ruleset denies `*/*` after the allowlist, so plugin team tools are not visible to the child. The plugin now validates the target agent's tool policy at spawn and rejects agents that cannot use the required team tools (`team_list`, `team_send`, `team_task_list`, `team_task_update`). Use `general` or another agent whose policy allows those tools.
 
-Not yet live-tested: cost guard, structured result validation, RPC/TUI rendering.
+Not yet live-tested: the cost guard (the test provider reports `$0` cost for every session, so the cap cannot trip; covered by automated tests), full roster rendering in the TUI, and interactive panel actions (there are none by design).
 
 Worktree isolation and cleanup were live-tested in a scratch Git repository:
 `team_spawn({worktree:true})` placed the child in the worktree, and
 `team_remove({remove_worktree:true})` removed it and reported the directory.
 
+Agent policy, structured results, and usage were live-tested on the pre-merge
+`9546559` snapshot; the merged code paths are unchanged. The TUI command was
+opened in a real terminal session and rendered the no-team state correctly.
+
 ### 3.7 Remaining live tests
 
 | Test | Why |
 |---|---|
-| Structured result + schema rejection | Automated coverage exists; the dedicated QA pass is validating a live `team_result`. |
-| Cost guard trip and send refusal | Automated coverage exists; the dedicated QA pass is validating a live cap. |
-| Interactive TUI rendering | The module typechecks, imports, and its DTO/handler are tested, but the panel has not been opened in an interactive terminal here. |
+| Structured result + schema rejection | PASS live (valid and invalid cases). |
+| Cost guard trip and send refusal | BLOCKED live: the test provider reports `$0` cost for every session; automated tests cover the guard. |
+| TUI command + panel | PASS partial: command palette and no-team state verified in a real terminal; full roster rendering still manual. |
 | Message failure path | Automated coverage; simulate a deleted target and confirm `failed` status live. |
 | Abort/timeout | Automated coverage; confirm `team_wait` resolves on abort and timeout live. |
 

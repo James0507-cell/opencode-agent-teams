@@ -68,7 +68,7 @@ TUI peer dependencies (`@opentui/core`, `@opentui/solid`, `solid-js`, `effect`) 
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
 - RPC handler and DTO projection are unit-tested.
-- The panel has not been rendered in a live interactive TUI in this environment; visual/manual QA is the remaining check.
+- The panel command and no-team state were opened in a real terminal; full roster rendering and long-team layout remain manual QA.
 
 ## 5. Limitations
 

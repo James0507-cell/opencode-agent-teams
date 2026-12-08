@@ -96,8 +96,9 @@
 - [x] Member removal and disband (unit).
 - [x] Live worktree isolation and cleanup.
 - [x] Live permission denial and restart after SIGKILL.
-- [ ] Structured-result and cost-guard live checks (pending the dedicated QA pass).
-- [ ] Interactive TUI visual QA.
+- [x] Structured-result live check (valid and invalid replies).
+- [ ] Cost-guard live check: blocked because the test provider reports `$0` cost for every session; automated tests cover the guard.
+- [x] TUI command and no-team panel state in a real terminal; full roster rendering remains manual.
 
 ### Phase 1 acceptance criteria
 

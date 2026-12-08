@@ -68,7 +68,7 @@ Optional worktree isolation depends on `ctx.location.project.id` and the host's 
 - Server plugins cannot cancel an already-admitted inbox item. Use `delete_session`/`delete_sessions` when a removed teammate must be stopped completely.
 - Worktree creation requires the host's Git/worktree support and a project location. Cleanup is non-forced, so dirty worktrees remain and are reported; the plugin never merges or pushes a teammate branch.
 - A worktree teammate may be served by a plugin instance in the worktree location. Cross-location access is restricted to the recorded worktree member, but each instance has its own per-team mutex; task revisions still reject stale task writes.
-- The TUI part depends on the 2.4.5 TUI plugin API and OpenTUI/Solid peers. OpenCode 2.4.5 has no `session.updated` event; the panel uses `session.status`/`session.idle` plus polling and tolerates a future `session.updated`. The panel has not been visually validated in an interactive terminal here.
+- The TUI part depends on the 2.4.5 TUI plugin API and OpenTUI/Solid peers. OpenCode 2.4.5 has no `session.updated` event; the panel uses `session.status`/`session.idle` plus polling and tolerates a future `session.updated`. The command and no-team state were visually verified in a real terminal; full roster rendering remains manual QA.
 - The RPC method `team.state` is read-only and bounded; it is not an authorization boundary for tools, and it excludes message bodies.
 
 ## 6. Packaging
