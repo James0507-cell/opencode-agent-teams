@@ -10,7 +10,7 @@
 |---|---|---|
 | **M0 — Scaffold** | Package, types, store, task board, coordinator, tools, tests, docs. | `bun run check` green; live `team_list` and spawn/wait pass. |
 | **M1 — MVP hardening** | Lifecycle controls, bounded retention, restart reconciliation, event ordering, reconnect, failure paths. | 118 automated tests pass; no known P1 data-loss bug. |
-| **M2 — Observability** | Compact state RPC, read-only TUI panel, diagnostics, per-member usage/cost. | A human can inspect a live team; 0.3.0 ships `team.state` and the Agent Teams panel. |
+| **M2 — Observability** | Compact state/control RPC, interactive TUI panel, diagnostics, per-member usage/cost. | A human can inspect and control a live team from the TUI; 0.3.0 ships the Agent Teams panel. |
 | **M3 — Advanced semantics** | Structured output, budget guard, worktree isolation, context handoff. | Structured results and budget tests pass; worktrees created/removed live. True fork remains blocked by the 2.4.5 plugin API (ADR 0007). |
 | **M4 — Ecosystem** | External backends, multi-process CAS, team templates. | At least one external backend is supported and documented. |
 
@@ -80,7 +80,7 @@
 ### MVP gate
 
 - [x] Typecheck.
-- [x] 118 automated tests across 10 files at the 0.2.0 gate; 179 across 14 files at 0.3.0.
+- [x] 118 automated tests across 10 files at the 0.2.0 gate; 184 across 14 files at 0.3.0.
 - [x] Tool-layer and runtime-adapter tests.
 - [x] Live `team_list`.
 - [x] Live spawn/wait/auto-report.
@@ -95,7 +95,7 @@
 ### Beta gate
 
 - [x] All MVP gate items.
-- [x] TUI panel (read-only; command, no-team state, and a one-member roster live-verified; long-roster scrolling manual) or equivalent live observability.
+- [x] TUI panel (interactive controls; command, roster, message, interrupt, remove, and disband live-verified; long-roster scrolling manual) or equivalent live observability.
 - [x] Budget/cost visibility and optional per-member cap (cost guard live check blocked by a zero-cost provider; automated coverage).
 - [ ] At least one external user trial.
 

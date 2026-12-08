@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { DEFAULT_CONFIG } from "../src/config";
 import {
+  TeamActionOutputStandard,
   TeamStateOutputStandard,
+  createTeamRpcHandlers,
   createTeamStateHandler,
 } from "../src/rpc";
+import { TeamService } from "../src/service";
 import { MemoryTeamStore, createTeamRecord } from "../src/store";
-import type { TeamMember } from "../src/types";
+import { TeamError, type TeamMember } from "../src/types";
+import { FakeRuntime } from "./helpers/fake-runtime";
 
 function member(name: string): TeamMember {
   return {
@@ -142,5 +147,108 @@ describe("team state RPC handler", () => {
       throw new Error(JSON.stringify(validation.issues));
     }
     expect(result.state!.capacity.limit).toBeNull();
+  });
+});
+
+describe("team control RPC handlers", () => {
+  const setup = () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 4 },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+    const handlers = createTeamRpcHandlers(store, service, { maxMembers: 4 });
+    return { runtime, store, service, handlers };
+  };
+
+  test("interrupts a member and returns the refreshed state", async () => {
+    const { runtime, service, handlers } = setup();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+
+    const result = await handlers.interrupt({
+      teamID: "ses_lead",
+      name: "worker",
+      generation: "gen-1",
+    });
+
+    expect(result.interrupted).toBe(true);
+    expect(result.found).toBe(true);
+    expect(result.state?.members[0]?.status).toBe("inactive");
+    expect(runtime.interrupts).toContain("ses_child_1");
+  });
+
+  test("sends a message from the panel", async () => {
+    const { runtime, service, handlers } = setup();
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+
+    const result = await handlers.send({
+      teamID: "ses_lead",
+      to: "worker",
+      message: "Please continue",
+    });
+
+    expect(result.messageID).toBe("msg-1");
+    expect(result.state?.messageCounts.delivered).toBe(1);
+    expect(runtime.prompts.at(-1)?.text).toContain("Please continue");
+    expect(runtime.prompts.at(-1)?.sessionID).toBe(worker.member.sessionID);
+  });
+
+  test("removes a member with its session and returns the tombstone", async () => {
+    const { runtime, service, handlers } = setup();
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+
+    const result = await handlers.remove({
+      teamID: "ses_lead",
+      name: "worker",
+      generation: "gen-1",
+      deleteSession: true,
+    });
+
+    expect(result.found).toBe(true);
+    expect(result.state?.members[0]?.status).toBe("removed");
+    expect(runtime.removedSessions).toContain(worker.member.sessionID);
+  });
+
+  test("disbands the team and reports deleted sessions", async () => {
+    const { store, service, handlers } = setup();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+
+    const result = await handlers.disband({
+      teamID: "ses_lead",
+      generation: "gen-1",
+      deleteSessions: true,
+    });
+
+    expect(result.found).toBe(false);
+    expect(result.deletedSessions).toEqual(["worker"]);
+    expect(result.errors).toEqual([]);
+    expect(await store.get("ses_lead")).toBeUndefined();
+    const validation =
+      await TeamActionOutputStandard["~standard"].validate(result);
+    if (validation.issues) throw new Error(JSON.stringify(validation.issues));
+    expect(validation.value).toEqual(result);
+  });
+
+  test("rejects stale generations", async () => {
+    const { service, handlers } = setup();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+
+    await expect(
+      handlers.interrupt({
+        teamID: "ses_lead",
+        name: "worker",
+        generation: "stale",
+      }),
+    ).rejects.toBeInstanceOf(TeamError);
   });
 });

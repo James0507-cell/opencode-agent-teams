@@ -5,28 +5,37 @@ The plugin now ships three parts from one package:
 | Export | Runtime | Purpose |
 |---|---|---|
 | `.` | OpenCode server | Tools, storage, coordination, event handling. |
-| `./rpc` | Server + clients | Typed, read-only `team.state` contract. |
-| `./tui` | Terminal UI | Agent Teams session panel and command. |
+| `./rpc` | Server + clients | Typed state and control contract. |
+| `./tui` | Terminal UI | Interactive Agent Teams session panel and commands. |
 
 ## 1. RPC contract
 
-`src/rpc.ts` defines `TeamRpc` with id `opencode.agent-teams` and one method:
+`src/rpc.ts` defines `TeamRpc` with id `opencode.agent-teams`:
 
 ```ts
-state({ teamID: string }): { found: boolean; state?: TeamState }
+state({ teamID }): { found: boolean; state?: TeamState }
+interrupt({ teamID, name, generation }): { found, state?, interrupted? }
+remove({ teamID, name, generation, deleteSession?, removeWorktree? }): { found, state? }
+disband({ teamID, generation, deleteSessions?, removeWorktrees? }): { found, state?, deletedSessions?, errors? }
+send({ teamID, to, message }): { found, state?, messageID? }
 ```
 
 - `teamID` is the lead session ID.
-- `found: false` is a normal read result; the RPC never creates a team.
-- The DTO has `schemaVersion: 1`, bounded members (50), tasks (100, active first), warnings (20), truncated descriptions/subjects (160 chars), and no message bodies or task descriptions.
+- `found: false` is a normal result for reads and after disband; the RPC never creates a team.
+- The DTO has `schemaVersion: 1`, bounded members (50, active first), tasks (100, active first), warnings (20), truncated descriptions/subjects (160 chars), and no message bodies or task descriptions.
 - Input/output use Standard Schemas derived from Effect Schema; the server validates both.
-- The method is read-only and does not assert a tool permission. It is reachable by any client with server access; the DTO deliberately excludes secrets and full text.
+- `state` is read-only. The action methods wrap the same `TeamService` operations as the model tools and do not assert tool permissions; the TUI shows confirmation dialogs. Anyone with server access can call them, so treat server access as the authorization boundary.
 
-Clients can call it through the generated client:
+Clients can call them through the generated client:
 
 ```ts
-const result = await context.client.rpc(TeamRpc).state(
+const rpc = context.client.rpc(TeamRpc);
+const state = await rpc.state(
   { teamID: rootSessionID },
+  { location: session.location },
+);
+await rpc.interrupt(
+  { teamID: rootSessionID, name: "reviewer", generation },
   { location: session.location },
 );
 ```
@@ -44,9 +53,24 @@ The panel:
 - computes the root session with `context.data.session.root(sessionID)`;
 - requests the compact state over RPC;
 - polls every 2 seconds and refreshes on `session.status`/`session.idle` events;
-- shows title/generation, running capacity, task/message counts, member status/cost/budget flags, tasks with owners and blockers, and write-scope warnings;
-- handles no-team, no-RPC, and error states;
-- cleans up polling, event listeners, and panel registration.
+- shows title/generation, running capacity, task/message counts, member status/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings;
+- focuses itself when opened so the control layer is active;
+- provides keyboard controls when focused:
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` | Move the selected teammate |
+| `i` | Interrupt the selected teammate |
+| `x` | Remove the selected teammate; choose keep/delete session and worktree cleanup |
+| `s` | Message the selected teammate |
+| `d` | Disband; choose session/worktree cleanup |
+| `r` | Refresh |
+| `f` | Toggle fullscreen |
+| `q` | Close the panel |
+
+Removal, disband, and message prompts use host dialogs. The panel never renders message bodies or full task descriptions. Spawning and task-board edits remain model tools.
+
+The controls use a focused, global keymap layer, so they do not intercept keys when focus is in the prompt or another panel.
 
 ## 3. Installation
 
@@ -73,16 +97,17 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 
 ## 4. Verification
 
-- Server suite: 179 tests / 690 expectations across 14 files.
+- Server suite: 184 tests / 707 expectations across 14 files.
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
-- RPC handler and DTO projection are unit-tested.
-- The panel was opened in a real terminal for the no-team state and a live one-member roster; long-team scrolling and layout remain manual QA.
+- RPC state and control handlers are unit-tested.
+- The panel was opened in a real terminal; message, interrupt, remove, and disband controls were exercised live, alongside the no-team and one-member states. Long-team scrolling remains manual QA.
 
 ## 5. Limitations
 
-- The DTO is read-only; actions remain model tools, not panel buttons.
+- Spawning and task-board edits remain model tools; the panel controls members and team lifecycle only.
+- The DTO carries no message bodies or full task descriptions.
 - No live event stream for the panel: it polls plus event-triggered refresh.
-- Message bodies are intentionally excluded.
 - The TUI shows retained message counts only.
-- A remote server may host multiple locations; the panel passes the session location with the RPC call.
+- A remote server may host multiple locations; the panel passes the root session's location with every RPC call.
+- The control RPC methods are not permission-gated; confirmations are a UI safeguard, and server access is the authorization boundary.

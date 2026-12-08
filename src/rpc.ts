@@ -9,6 +9,7 @@ import { Rpc } from "@opencode/plugin/rpc";
 import { Schema } from "effect";
 import { projectTeamState, type TeamState } from "./state";
 import type { TeamStore } from "./store";
+import type { TeamService } from "./service";
 
 const MemberStatus = Schema.Literals([
   "starting",
@@ -33,6 +34,7 @@ const TeamStateMemberSchema = Schema.Struct({
   description: Schema.String,
   descriptionTruncated: Schema.optionalKey(Schema.Boolean),
   cost: Schema.optionalKey(Schema.Number),
+  worktree: Schema.optionalKey(Schema.String),
   budgetExceeded: Schema.optionalKey(Schema.Boolean),
 });
 
@@ -99,6 +101,59 @@ export const TeamStateOutputSchema = Schema.Struct({
 export type TeamStateInput = typeof TeamStateInputSchema.Type;
 export type TeamStateOutput = typeof TeamStateOutputSchema.Type;
 
+const TeamMemberActionInputSchema = Schema.Struct({
+  teamID: Schema.String,
+  name: Schema.String,
+  generation: Schema.String,
+});
+
+const TeamRemoveInputSchema = Schema.Struct({
+  teamID: Schema.String,
+  name: Schema.String,
+  generation: Schema.String,
+  deleteSession: Schema.optionalKey(Schema.Boolean),
+  removeWorktree: Schema.optionalKey(Schema.Boolean),
+});
+
+const TeamDisbandInputSchema = Schema.Struct({
+  teamID: Schema.String,
+  generation: Schema.String,
+  deleteSessions: Schema.optionalKey(Schema.Boolean),
+  removeWorktrees: Schema.optionalKey(Schema.Boolean),
+});
+
+const TeamSendInputSchema = Schema.Struct({
+  teamID: Schema.String,
+  to: Schema.String,
+  message: Schema.String,
+});
+
+const TeamActionOutputSchema = Schema.Struct({
+  found: Schema.Boolean,
+  state: Schema.optionalKey(TeamStateSchema),
+  interrupted: Schema.optionalKey(Schema.Boolean),
+  messageID: Schema.optionalKey(Schema.String),
+  deletedSessions: Schema.optionalKey(Schema.Array(Schema.String)),
+  errors: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+export type TeamMemberActionInput = typeof TeamMemberActionInputSchema.Type;
+export type TeamRemoveInput = typeof TeamRemoveInputSchema.Type;
+export type TeamDisbandInput = typeof TeamDisbandInputSchema.Type;
+export type TeamSendInput = typeof TeamSendInputSchema.Type;
+export type TeamActionOutput = typeof TeamActionOutputSchema.Type;
+
+/** Standard Schema form shared by the server, clients, and tests. */
+export const TeamMemberActionStandard =
+  Schema.toStandardSchemaV1(TeamMemberActionInputSchema);
+export const TeamRemoveStandard =
+  Schema.toStandardSchemaV1(TeamRemoveInputSchema);
+export const TeamDisbandStandard =
+  Schema.toStandardSchemaV1(TeamDisbandInputSchema);
+export const TeamSendStandard = Schema.toStandardSchemaV1(TeamSendInputSchema);
+export const TeamActionOutputStandard =
+  Schema.toStandardSchemaV1(TeamActionOutputSchema);
+
 /** Standard Schema form shared by the server, clients, and tests. */
 export const TeamStateInputStandard =
   Schema.toStandardSchemaV1(TeamStateInputSchema);
@@ -116,6 +171,22 @@ export const TeamRpc = Rpc.define({
     state: {
       input: TeamStateInputStandard,
       output: TeamStateOutputStandard,
+    },
+    interrupt: {
+      input: TeamMemberActionStandard,
+      output: TeamActionOutputStandard,
+    },
+    remove: {
+      input: TeamRemoveStandard,
+      output: TeamActionOutputStandard,
+    },
+    disband: {
+      input: TeamDisbandStandard,
+      output: TeamActionOutputStandard,
+    },
+    send: {
+      input: TeamSendStandard,
+      output: TeamActionOutputStandard,
     },
   },
   events: {},
@@ -144,5 +215,84 @@ export function createTeamStateHandler(
       found: true,
       state: projectTeamState(team, { maxMembers: options.maxMembers }),
     };
+  };
+}
+
+export type TeamRpcService = Pick<
+  TeamService,
+  "interrupt" | "removeMember" | "disband" | "send"
+>;
+
+/**
+ * Server-side handlers for the TUI controls. The TUI confirms destructive
+ * actions, but these methods are still reachable by any client with server
+ * access; they intentionally do not assert model-tool permissions.
+ */
+export function createTeamRpcHandlers(
+  store: TeamStateStore,
+  service: TeamRpcService,
+  options: TeamStateHandlerOptions = {},
+): {
+  state: (input: TeamStateInput) => Promise<TeamStateOutput>;
+  interrupt: (input: TeamMemberActionInput) => Promise<TeamActionOutput>;
+  remove: (input: TeamRemoveInput) => Promise<TeamActionOutput>;
+  disband: (input: TeamDisbandInput) => Promise<TeamActionOutput>;
+  send: (input: TeamSendInput) => Promise<TeamActionOutput>;
+} {
+  const state = createTeamStateHandler(store, options);
+  const current = (teamID: string) => state({ teamID });
+
+  return {
+    state,
+    async interrupt(input) {
+      const result = await service.interrupt(
+        input.teamID,
+        input.name,
+        undefined,
+        input.generation,
+      );
+      return {
+        ...(await current(input.teamID)),
+        interrupted: result.interrupted,
+      };
+    },
+    async remove(input) {
+      await service.removeMember(input.teamID, input.name, {
+        generation: input.generation,
+        ...(input.deleteSession !== undefined
+          ? { deleteSession: input.deleteSession }
+          : {}),
+        ...(input.removeWorktree !== undefined
+          ? { removeWorktree: input.removeWorktree }
+          : {}),
+      });
+      return current(input.teamID);
+    },
+    async disband(input) {
+      const result = await service.disband(input.teamID, {
+        generation: input.generation,
+        ...(input.deleteSessions !== undefined
+          ? { deleteSessions: input.deleteSessions }
+          : {}),
+        ...(input.removeWorktrees !== undefined
+          ? { removeWorktrees: input.removeWorktrees }
+          : {}),
+      });
+      return {
+        ...(await current(input.teamID)),
+        deletedSessions: result.deletedSessions,
+        errors: result.errors,
+      };
+    },
+    async send(input) {
+      const result = await service.send(input.teamID, {
+        to: input.to,
+        message: input.message,
+      });
+      return {
+        ...(await current(input.teamID)),
+        messageID: result.messageID,
+      };
+    },
   };
 }

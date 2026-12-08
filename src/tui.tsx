@@ -17,6 +17,7 @@ import {
 } from "solid-js";
 import {
   TeamRpc,
+  type TeamActionOutput,
   type TeamStateOutput,
 } from "./rpc";
 import type { TeamState, TeamStateMember, TeamStateTask } from "./state";
@@ -30,6 +31,72 @@ type LoadResult =
   | { status: "loading" }
   | { status: "ready"; output: TeamStateOutput }
   | { status: "error"; message: string; unavailable: boolean };
+
+interface TeamPanelActions {
+  interrupt(
+    sessionID: string,
+    name: string,
+    generation: string,
+  ): Promise<TeamActionOutput>;
+  remove(
+    sessionID: string,
+    name: string,
+    generation: string,
+    options: { deleteSession?: boolean; removeWorktree?: boolean },
+  ): Promise<TeamActionOutput>;
+  disband(
+    sessionID: string,
+    generation: string,
+    options: { deleteSessions?: boolean; removeWorktrees?: boolean },
+  ): Promise<TeamActionOutput>;
+  send(
+    sessionID: string,
+    to: string,
+    message: string,
+  ): Promise<TeamActionOutput>;
+}
+
+interface PanelCommand {
+  id: string;
+  title: string;
+  description?: string;
+  group?: string;
+  bind?: string;
+  run: () => void | Promise<void>;
+}
+
+interface PanelKeymap {
+  layer(factory: () => {
+    mode?: string;
+    enabled?: boolean | (() => boolean);
+    commands: PanelCommand[];
+  }): void;
+}
+
+interface PanelDialog {
+  select<Value>(options: {
+    title: string;
+    placeholder?: string;
+    options: ReadonlyArray<{
+      title: string;
+      value: Value;
+      description?: string;
+    }>;
+  }): Promise<Value | undefined>;
+  prompt(options: {
+    title: string;
+    description?: string;
+    placeholder?: string;
+  }): Promise<string | undefined>;
+}
+
+interface PanelToast {
+  show(options: {
+    title?: string;
+    message: string;
+    variant?: "info" | "success" | "warning" | "error";
+  }): void;
+}
 
 function messageCount(state: TeamState): number {
   return (
@@ -89,6 +156,7 @@ function costLabel(cost: number | undefined): string | undefined {
 function MemberRow(props: {
   member: TeamStateMember;
   theme: ResolvedTheme;
+  selected: boolean;
 }) {
   const member = () => props.member;
   const cost = () => costLabel(member().cost);
@@ -97,7 +165,16 @@ function MemberRow(props: {
       <text fg={memberColor(props.theme, member())}>
         {statusLabel(member()).padEnd(8)}
       </text>
-      <text fg={props.theme.text.base}>{member().name}</text>
+      <text
+        fg={
+          props.selected
+            ? props.theme.text.feedback.info.base
+            : props.theme.text.base
+        }
+      >
+        {props.selected ? "▸ " : "  "}
+        {member().name}
+      </text>
       <text fg={props.theme.text.muted}>
         {"  "}
         {member().agent}
@@ -105,6 +182,9 @@ function MemberRow(props: {
       </text>
       <Show when={member().budgetExceeded}>
         <text fg={props.theme.text.feedback.error.base}>{"  BUDGET"}</text>
+      </Show>
+      <Show when={member().worktree}>
+        <text fg={props.theme.text.muted}>{"  worktree"}</text>
       </Show>
     </box>
   );
@@ -137,6 +217,8 @@ function TeamBody(props: {
   theme: ResolvedTheme;
   refreshedAt: number | undefined;
   refreshing: boolean;
+  selected: number;
+  focused: boolean;
 }) {
   const state = () => props.state;
   const hiddenMembers = () =>
@@ -168,6 +250,11 @@ function TeamBody(props: {
         {state().taskCounts.in_progress} doing / {state().taskCounts.completed}{" "}
         done · messages {messageCount(state())}
       </text>
+      <text fg={props.theme.text.muted} width="100%" wrapMode="none" truncate>
+        {props.focused
+          ? "↑↓ select · i interrupt · x remove · s message · d disband · r refresh · f full · q close"
+          : "Focus the panel to use controls"}
+      </text>
       <scrollbox
         flexGrow={1}
         width="100%"
@@ -184,7 +271,13 @@ function TeamBody(props: {
         fallback={<text fg={props.theme.text.muted}>No teammates yet.</text>}
       >
         <For each={state().members}>
-          {(member) => <MemberRow member={member} theme={props.theme} />}
+          {(member, index) => (
+            <MemberRow
+              member={member}
+              theme={props.theme}
+              selected={index() === props.selected}
+            />
+          )}
         </For>
       </Show>
       <Show when={hiddenMembers() > 0}>
@@ -320,10 +413,20 @@ function TeamPanel(props: {
   theme: ResolvedTheme;
   load: (sessionID: string) => Promise<LoadResult>;
   subscribe: (handler: () => void) => () => void;
+  focused: boolean;
+  focus: () => void;
+  close: () => void;
+  toggleFullscreen: () => void;
+  keymap: PanelKeymap;
+  dialog: PanelDialog;
+  toast: PanelToast;
+  actions: TeamPanelActions;
 }) {
   const [result, setResult] = createSignal<LoadResult>({ status: "loading" });
   const [refreshedAt, setRefreshedAt] = createSignal<number>();
   const [refreshing, setRefreshing] = createSignal(false);
+  const [selected, setSelected] = createSignal(0);
+  const [busy, setBusy] = createSignal(false);
 
   let disposed = false;
   let requestSeq = 0;
@@ -331,11 +434,25 @@ function TeamPanel(props: {
   let scheduled: ReturnType<typeof setTimeout> | undefined;
   let active = false;
 
+  const toast = (
+    message: string,
+    variant: "info" | "success" | "warning" | "error",
+  ) => props.toast.show({ title: "Agent Teams", message, variant });
+
   const teamState = (): TeamState | undefined => {
     const current = result();
     if (current?.status !== "ready" || !current.output.found) return undefined;
     return current.output.state;
   };
+  const members = () => teamState()?.members ?? [];
+  const selectedIndex = () =>
+    Math.min(selected(), Math.max(0, members().length - 1));
+  const selectedMember = () => members()[selectedIndex()];
+  const activeMember = () => {
+    const member = selectedMember();
+    return member && member.status !== "removed" ? member : undefined;
+  };
+  const generation = () => teamState()?.generation;
 
   const refresh = async () => {
     const sessionID = props.sessionID;
@@ -366,8 +483,259 @@ function TeamPanel(props: {
     }, EVENT_REFRESH_DEBOUNCE_MS);
   };
 
+  const move = (delta: number) => {
+    const count = members().length;
+    if (count === 0) return;
+    setSelected((current) => {
+      const index = Math.min(current, count - 1);
+      return (index + delta + count) % count;
+    });
+  };
+
+  const run = async (label: string, work: () => Promise<void>) => {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      await work();
+    } catch (error) {
+      toast(`${label} failed: ${errorText(error)}`, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requireTeam = (): { generation: string } | undefined => {
+    const generationValue = generation();
+    if (!generationValue) {
+      toast("No team to control.", "warning");
+      return undefined;
+    }
+    return { generation: generationValue };
+  };
+
+  const interruptSelected = () =>
+    run("Interrupt", async () => {
+      const member = activeMember();
+      const team = requireTeam();
+      if (!member || !team) {
+        if (!member) toast("Select an active teammate.", "warning");
+        return;
+      }
+      const output = await props.actions.interrupt(
+        props.sessionID,
+        member.name,
+        team.generation,
+      );
+      await refresh();
+      toast(
+        output.interrupted
+          ? `Interrupted ${member.name}.`
+          : `${member.name} had no active turn.`,
+        output.interrupted ? "success" : "info",
+      );
+    });
+
+  const removeSelected = () =>
+    run("Remove", async () => {
+      const member = selectedMember();
+      const team = requireTeam();
+      if (!member || member.status === "removed" || !team) {
+        toast("Select an active teammate.", "warning");
+        return;
+      }
+      type Choice = "keep" | "delete" | "deleteWorktree" | "removeWorktree";
+      const options: Array<{
+        title: string;
+        value: Choice;
+        description: string;
+      }> = [
+        {
+          title: "Remove, keep child session",
+          value: "keep",
+          description: "Tombstone the member; leave its session and files.",
+        },
+        {
+          title: "Remove and delete child session",
+          value: "delete",
+          description: "Stops parked inbox items as well.",
+        },
+      ];
+      if (member.worktree) {
+        options.push(
+          {
+            title: "Remove, keep session, remove worktree",
+            value: "removeWorktree",
+            description: "Non-forced; dirty worktrees are kept.",
+          },
+          {
+            title: "Remove, delete session and worktree",
+            value: "deleteWorktree",
+            description: "Non-forced; dirty worktrees are kept.",
+          },
+        );
+      }
+      const choice = await props.dialog.select<Choice>({
+        title: `Remove ${member.name}`,
+        placeholder: "Choose cleanup",
+        options,
+      });
+      if (!choice) return;
+      await props.actions.remove(props.sessionID, member.name, team.generation, {
+        deleteSession: choice === "delete" || choice === "deleteWorktree",
+        removeWorktree:
+          choice === "removeWorktree" || choice === "deleteWorktree",
+      });
+      await refresh();
+      toast(`Removed ${member.name}.`, "success");
+    });
+
+  const sendTo = (target: string) =>
+    run("Send", async () => {
+      const text = await props.dialog.prompt({
+        title: `Message ${target}`,
+        description: "Stored durably before delivery.",
+        placeholder: "Message",
+      });
+      if (!text?.trim()) return;
+      const output = await props.actions.send(
+        props.sessionID,
+        target,
+        text.trim(),
+      );
+      await refresh();
+      toast(
+        `Message to ${target} delivered${output.messageID ? ` (${output.messageID})` : ""}.`,
+        "success",
+      );
+    });
+
+  const sendSelected = () => {
+    const member = activeMember();
+    if (!member) {
+      toast("Select an active teammate.", "warning");
+      return;
+    }
+    return sendTo(member.name);
+  };
+
+  const disbandTeam = () =>
+    run("Disband", async () => {
+      const team = requireTeam();
+      if (!team) return;
+      type Choice = "keep" | "sessions" | "all";
+      const choice = await props.dialog.select<Choice>({
+        title: "Disband team",
+        placeholder: "Choose cleanup",
+        options: [
+          {
+            title: "Disband, keep sessions and worktrees",
+            value: "keep",
+            description: "Deletes shared team state only.",
+          },
+          {
+            title: "Disband and delete child sessions",
+            value: "sessions",
+            description: "Keeps recorded worktrees.",
+          },
+          {
+            title: "Disband, delete sessions and worktrees",
+            value: "all",
+            description: "Non-forced; dirty worktrees are kept and reported.",
+          },
+        ],
+      });
+      if (!choice) return;
+      const output = await props.actions.disband(
+        props.sessionID,
+        team.generation,
+        {
+          deleteSessions: choice !== "keep",
+          removeWorktrees: choice === "all",
+        },
+      );
+      await refresh();
+      const errors = output.errors ?? [];
+      toast(
+        errors.length > 0
+          ? `Team disbanded with ${errors.length} cleanup error(s).`
+          : "Team disbanded.",
+        errors.length > 0 ? "warning" : "success",
+      );
+    });
+
+  props.keymap.layer(() => ({
+    mode: "global",
+    enabled: () => props.focused && !busy(),
+    commands: [
+      {
+        id: "agent-teams.select-up",
+        title: "Select previous teammate",
+        group: "Agent Teams",
+        bind: "up",
+        run: () => move(-1),
+      },
+      {
+        id: "agent-teams.select-down",
+        title: "Select next teammate",
+        group: "Agent Teams",
+        bind: "down",
+        run: () => move(1),
+      },
+      {
+        id: "agent-teams.interrupt",
+        title: "Interrupt selected teammate",
+        group: "Agent Teams",
+        bind: "i",
+        run: interruptSelected,
+      },
+      {
+        id: "agent-teams.remove",
+        title: "Remove selected teammate",
+        group: "Agent Teams",
+        bind: "x",
+        run: removeSelected,
+      },
+      {
+        id: "agent-teams.message",
+        title: "Message selected teammate",
+        group: "Agent Teams",
+        bind: "s",
+        run: sendSelected,
+      },
+      {
+        id: "agent-teams.disband",
+        title: "Disband team",
+        group: "Agent Teams",
+        bind: "d",
+        run: disbandTeam,
+      },
+      {
+        id: "agent-teams.refresh",
+        title: "Refresh team state",
+        group: "Agent Teams",
+        bind: "r",
+        run: refresh,
+      },
+      {
+        id: "agent-teams.fullscreen",
+        title: "Toggle fullscreen",
+        group: "Agent Teams",
+        bind: "f",
+        run: () => props.toggleFullscreen(),
+      },
+      {
+        id: "agent-teams.close",
+        title: "Close panel",
+        group: "Agent Teams",
+        bind: "q",
+        run: () => props.close(),
+      },
+    ],
+  }));
+
   onMount(() => {
     active = true;
+    props.focus();
     void refresh();
     timer = setInterval(() => void refresh(), REFRESH_MS);
     const unsubscribe = props.subscribe(scheduleRefresh);
@@ -379,11 +747,18 @@ function TeamPanel(props: {
     });
   });
 
+  // Keep the selection inside the current roster after removals/refreshes.
+  createEffect(() => {
+    const count = members().length;
+    if (selected() >= count) setSelected(Math.max(0, count - 1));
+  });
+
   // The host may reuse one panel component when the selected session changes.
   createEffect(
     on(
       () => props.sessionID,
       () => {
+        setSelected(0);
         if (active) void refresh();
       },
       { defer: true },
@@ -411,6 +786,8 @@ function TeamPanel(props: {
             theme={props.theme}
             refreshedAt={refreshedAt()}
             refreshing={refreshing()}
+            selected={selectedIndex()}
+            focused={props.focused}
           />
         )}
       </Show>
@@ -425,24 +802,44 @@ function TeamPanel(props: {
 export default Plugin.define({
   id: "opencode-agent-teams.tui",
   async setup(context) {
-    const load = async (sessionID: string): Promise<LoadResult> => {
+    const resolve = (sessionID: string) => {
       const teamID = context.data.session.root(sessionID);
-      if (!teamID) {
-        return {
-          status: "error",
-          message: "Could not resolve this panel's root session.",
-          unavailable: false,
-        };
-      }
+      if (!teamID) throw new Error("Could not resolve this panel's root session.");
+      return {
+        teamID,
+        rpc: context.client.rpc(TeamRpc),
+        location:
+          context.data.session.get(teamID)?.location ?? context.location,
+      };
+    };
+
+    const actions: TeamPanelActions = {
+      async interrupt(sessionID, name, generation) {
+        const { teamID, rpc, location } = resolve(sessionID);
+        return rpc.interrupt({ teamID, name, generation }, { location });
+      },
+      async remove(sessionID, name, generation, options) {
+        const { teamID, rpc, location } = resolve(sessionID);
+        return rpc.remove(
+          { teamID, name, generation, ...options },
+          { location },
+        );
+      },
+      async disband(sessionID, generation, options) {
+        const { teamID, rpc, location } = resolve(sessionID);
+        return rpc.disband({ teamID, generation, ...options }, { location });
+      },
+      async send(sessionID, to, message) {
+        const { teamID, rpc, location } = resolve(sessionID);
+        return rpc.send({ teamID, to, message }, { location });
+      },
+    };
+
+    const load = async (sessionID: string): Promise<LoadResult> => {
       try {
         // Read the client per call: the host replaces it after a server restart.
-        const output = await context.client.rpc(TeamRpc).state(
-          { teamID },
-          {
-            location:
-              context.data.session.get(teamID)?.location ?? context.location,
-          },
-        );
+        const { teamID, rpc, location } = resolve(sessionID);
+        const output = await rpc.state({ teamID }, { location });
         return { status: "ready", output };
       } catch (error) {
         const message = errorText(error);
@@ -463,6 +860,14 @@ export default Plugin.define({
             sessionID={input.sessionID}
             theme={context.theme}
             load={load}
+            focused={input.focused}
+            focus={input.focus}
+            close={input.close}
+            toggleFullscreen={input.toggleFullscreen}
+            keymap={context.keymap}
+            dialog={context.ui.dialog}
+            toast={context.ui.toast}
+            actions={actions}
             subscribe={(handler) =>
               context.data.listen((event) => {
                 // OpenCode 2.4.5 emits session.status/session.idle. Tolerate a

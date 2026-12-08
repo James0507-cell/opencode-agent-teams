@@ -1,7 +1,7 @@
 # Product requirements
 
 **Product:** OpenCode Agent Teams
-**Status:** 0.3.0. The server core is hardened and live-validated on OpenCode 2.4.5, with usage/cost controls, structured results, a read-only RPC/TUI panel, optional worktree isolation, and context handoff. True fork remains unavailable in the 2.4.5 server plugin API.
+**Status:** 0.3.0. The server core is hardened and live-validated on OpenCode 2.4.5, with usage/cost controls, structured results, an interactive RPC/TUI panel, optional worktree isolation, and context handoff. True fork remains unavailable in the 2.4.5 server plugin API.
 
 ---
 
@@ -233,7 +233,7 @@ Acceptance:
 | FR-28 | A teammate can be spawned in an optional isolated Git worktree with explicit cleanup. | Should |
 | FR-29 | A spawn can optionally prepend a capped, text-only parent-context excerpt (not a fork). | Could |
 | FR-30 | Spawn rejects agents whose permission policy denies the team tools. | Must |
-| FR-15 | A read-only TUI team panel. | Done (0.3.0) |
+| FR-15 | An interactive TUI team panel with member/lifecycle controls and confirmations. | Done (0.3.0) |
 | FR-16 | Fork-context teammates. | Later (blocked by API; see ADR 0007) |
 | FR-17 | External subagent backends. | Later |
 | FR-18 | Multi-process task-board coordination. | Later |

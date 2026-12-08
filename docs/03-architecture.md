@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** 0.3.0 — hardened coordination core plus usage/cost tracking, structured results, a read-only RPC/TUI panel, optional worktree isolation, and opt-in parent-context handoff. True fork remains unavailable in the 2.4.5 server plugin API (ADR 0007).
+**Status:** 0.3.0 — hardened coordination core plus usage/cost tracking, structured results, an interactive RPC/TUI panel, optional worktree isolation, and opt-in parent-context handoff. True fork remains unavailable in the 2.4.5 server plugin API (ADR 0007).
 
 ---
 
@@ -44,9 +44,9 @@ src/
   sync.ts         KeyedMutex (per-team serialization) + TeamNotifier (event wait).
   prompts.ts      Team policy and teammate assignment prompt.
   types.ts        Domain types, config, errors, summary shapes.
-  state.ts        Bounded read-only state projection for RPC/TUI.
-  rpc.ts          Typed `team.state` RPC contract.
-  tui.tsx         Read-only TUI session panel and command.
+  state.ts        Bounded state projection for RPC/TUI.
+  rpc.ts          Typed `team.state` and control RPC contract.
+  tui.tsx         Interactive TUI session panel and commands.
 ```
 
 ### 2.1 Plugin entry
@@ -128,7 +128,7 @@ Session metadata events cause the coordinator to copy `cost` and token counters 
 
 ### 2.7 RPC and TUI
 
-The server registers `TeamRpc` (id `opencode.agent-teams`, method `state`) after hydration. The method takes the lead session ID and returns a bounded, versioned projection from `state.ts`; it never creates a team and contains no message bodies. The TUI part (`src/tui.tsx`) is a separate plugin id, registers a `session.panel` contribution and palette command, and calls the RPC through the host client. It polls every two seconds and also refreshes on session events. The panel is read-only.
+The server registers `TeamRpc` (id `opencode.agent-teams`) after hydration. `state` takes the lead session ID and returns a bounded, versioned projection from `state.ts`; it never creates a team and contains no message bodies. `interrupt`, `remove`, `disband`, and `send` wrap the same service mutations as the model tools. The TUI part (`src/tui.tsx`) is a separate plugin id, registers a `session.panel` contribution plus palette and slash commands, and calls the RPC through the host client. It polls every two seconds, refreshes on session events, and provides focused keyboard controls for selecting, interrupting, removing, messaging, and disbanding; destructive actions use host confirmation dialogs. Spawning and task-board edits remain model tools.
 
 ---
 

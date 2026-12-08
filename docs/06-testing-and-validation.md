@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 179 pass
+ 184 pass
  0 fail
- 690 expect() calls
-Ran 179 tests across 14 files.
+ 707 expect() calls
+Ran 184 tests across 14 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -59,7 +59,7 @@ plugin smoke ok: opencode-agent-teams
 | Tools | `tests/tools.test.ts` | registration order, permission resources/metadata, permission rejection, member removal denial, CAS errors, message inspection, payload truncation, destructive flags, input validation, disband, worktree/seed passthrough, team_result |
 | Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt, conversation formatting/truncation, worktree create/remove, location mapping |
 | State projection | `tests/state.test.ts` | bounded DTO, caps, counts, warnings, no message bodies |
-| RPC | `tests/rpc.test.ts` | handler via the memory store, `found: false`, read-only behavior, Standard Schema validation |
+| RPC | `tests/rpc.test.ts` | state via the memory store, `found: false`, Standard Schema validation, interrupt/remove/disband/send handlers, stale generations |
 | TUI | `tests/tui.test.ts` | plugin id/setup, plain-object RPC error formatting, unavailable detection; the panel itself is rendered manually |
 | Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution, RPC registration/disposal, adapter worktree wiring |
 
@@ -227,7 +227,7 @@ A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface. A
 | Structured result, invalid | PASS — `valid:false`, `errors:[{path:"/answer",message:"must be number"}]` |
 | Usage regression | PASS — `cost`, `tokens`, and `hasResultSchema` visible; usage can lag one refresh |
 | Cost guard | **BLOCKED** — the test provider reports `cost: 0` for every session, so a `$0.000001` cap cannot trip; automated tests cover the guard |
-| TUI command + panel | PASS — palette command opened the panel; no-team state and a real one-member roster (generation, counts, status, cost) rendered in a terminal; long-roster scrolling remains manual |
+| TUI command + panel | PASS — palette and slash commands opened the panel; no-team state and a real roster rendered; message, interrupt, remove, and disband controls exercised live |
 
 The `explore` failure is an agent-policy limitation, not a transport bug: its ruleset denies `*/*` after the allowlist, so plugin team tools are not visible to the child. The plugin now validates the target agent's tool policy at spawn and rejects agents that cannot use the required team tools (`team_list`, `team_send`, `team_task_list`, `team_task_get`, `team_task_update`). Use `general` or another agent whose policy allows those tools.
 
@@ -240,8 +240,8 @@ Worktree isolation and cleanup were live-tested in a scratch Git repository:
 Agent policy and usage were live-tested on the pre-merge `9546559` snapshot;
 the merged code paths are unchanged. Structured results, including a schema
 with `$id`, were revalidated on final main. The TUI command was opened in a real
-terminal and rendered both the no-team state and a live one-member roster with
-generation, counts, status, and cost.
+terminal and rendered both the no-team state and a live roster; its message,
+interrupt, remove, and disband controls were exercised from the panel.
 
 ### 3.7 Real configured OpenCode session (2026-12-08)
 
@@ -261,6 +261,7 @@ scratch server:
 | Disband with `delete_sessions` | PASS after fix — removed members' sessions are skipped instead of re-deleted |
 | Worktree spawn (`worktree: true`) | PASS — child reported the worktree for both `pwd` and `git rev-parse --show-toplevel` |
 | Worktree cleanup (`remove_worktree: true`) | PASS — path removed, `git worktree list` returned to main only |
+| TUI controls (message, interrupt, remove, disband) | PASS — all four actions completed from the focused panel with dialogs/toasts |
 | Disband after cleanup | PASS — no errors, no retained sessions or worktrees |
 
 This round found one real bug: `team_disband({delete_sessions:true})` attempted
@@ -277,7 +278,7 @@ cannot be tripped live; automated tests cover the guard.
 |---|---|
 | Structured result + schema rejection | PASS live (valid and invalid cases). |
 | Cost guard trip and send refusal | BLOCKED live: the test provider reports `$0` cost for every session; automated tests cover the guard. |
-| TUI command + panel | PASS: command palette, no-team state, and a one-member roster rendered in a real terminal; long-roster scrolling is manual. |
+| TUI command + panel | PASS: command palette, slash command, roster, and message/interrupt/remove/disband controls verified in a real terminal; long-roster scrolling is manual. |
 | Message failure path | Automated coverage; simulate a deleted target and confirm `failed` status live. |
 | Abort/timeout | Automated coverage; confirm `team_wait` resolves on abort and timeout live. |
 
@@ -313,7 +314,7 @@ cannot be tripped live; automated tests cover the guard.
 | FR-28 Worktree isolation | Service + runtime + live create/remove | Pass |
 | FR-29 Parent-context handoff | Service + runtime + prompt tests | Pass |
 | FR-30 Agent tool-policy check | Agent policy + service + live rejection | Pass |
-| FR-15 Read-only TUI panel | State/RPC tests + live terminal render | Pass |
+| FR-15 Interactive TUI panel | State/control RPC tests + live terminal controls | Pass |
 | FR-16 Fork-context teammates | ADR 0007; no server-plugin API | Blocked |
 | FR-17 External backends | — | Later |
 | FR-18 Multi-process coordination | — | Later |
@@ -353,8 +354,8 @@ Use a scratch project and a cheap model.
 
 ## 6. Known gaps
 
-- Structured-result and cost-guard live checks are still running; automated coverage exists.
-- The TUI panel rendered the no-team and one-member states; long-roster scrolling remains manual.
+- The cost guard cannot trip live because the test provider reports `$0`; automated coverage exists.
+- Long-roster TUI scrolling remains manual QA.
 - No multi-process test (out of scope).
 - `team_wait` wakes on any team event, not only the caller's inbox.
 - Status is event-driven: `team_list` can show `running` until the next event is delivered. Durable sequences prevent regressions, not lag.

@@ -69,7 +69,7 @@ Optional worktree isolation depends on `ctx.location.project.id` and the host's 
 - Worktree creation requires the host's Git/worktree support and a project location. Cleanup is non-forced, so dirty worktrees remain and are reported; the plugin never merges or pushes a teammate branch.
 - A worktree teammate may be served by a plugin instance in the worktree location. Cross-location access is restricted to the recorded worktree member; same-process instances share the team lock table, but separate server processes are not serialized. Task revisions still reject stale task writes.
 - The TUI part depends on the 2.4.5 TUI plugin API and OpenTUI/Solid peers. OpenCode 2.4.5 has no `session.updated` event; the panel uses `session.status`/`session.idle` plus polling and tolerates a future `session.updated`. The command, no-team state, and a one-member roster were visually verified in a real terminal; long-roster scrolling remains manual QA.
-- The RPC method `team.state` is read-only and bounded; it is not an authorization boundary for tools, and it excludes message bodies.
+- The RPC `team.state` read is bounded and read-only; `interrupt`/`remove`/`disband`/`send` are control methods that mirror the model tools. This is not an authorization boundary for tools; confirmations are UI-level, and server access controls who can call the mutations.
 
 ## 6. Packaging
 

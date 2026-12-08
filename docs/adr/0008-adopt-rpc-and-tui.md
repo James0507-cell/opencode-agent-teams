@@ -1,6 +1,6 @@
 # ADR 0008: Adopt a read-only RPC state contract and TUI panel
 
-**Status:** Accepted; supersedes [ADR 0006](0006-defer-tui.md)
+**Status:** Accepted; partially superseded by [ADR 0010](0010-interactive-tui-controls.md) (controls are now interactive)
 **Date:** 2026-12-08
 
 ## Context

@@ -1,6 +1,6 @@
 # OpenCode Agent Teams
 
-**Status:** 0.3.0 — coordination surface plus observability and cost controls. The suite covers the domain layer, coordinator, tools, runtime adapter, RPC projection, and TUI module. Live-tested against **OpenCode 2.4.5** for plugin load, spawn, peer messaging, the task board, interrupt, remove/disband, permission denial, restart (including SIGKILL), worktree isolation and cleanup, and the packaged install; see [Testing & validation](docs/06-testing-and-validation.md) for exact scope.
+**Status:** 0.3.0 — coordination surface plus observability and cost controls. The suite covers the domain layer, coordinator, tools, runtime adapter, RPC projection and controls, and TUI module. Live-tested against **OpenCode 2.4.5** for plugin load, spawn, peer messaging, the task board, interrupt, remove/disband, permission denial, restart (including SIGKILL), worktree isolation and cleanup, and the packaged install; see [Testing & validation](docs/06-testing-and-validation.md) for exact scope.
 
 **Repository:** <https://github.com/James0507-cell/opencode-agent-teams>
 
@@ -12,7 +12,7 @@ OpenCode Agent Teams adds a coordination layer on top of OpenCode's native subag
 - A shared task board with dependencies and compare-and-set revisions.
 - Durable peer messaging, message inspection, wait, interrupt, removal, and disband controls.
 - Per-member cost/token tracking, an optional cost cap, and structured JSON results.
-- Optional isolated Git worktrees and a read-only TUI panel.
+- Optional isolated Git worktrees and an interactive TUI panel.
 - A lead session that owns the team, mirroring DeepSeek Harness's current Team design.
 
 It is a **plugin**, not a fork of OpenCode and not a separate agent runtime. Teammates are ordinary OpenCode child sessions with their own context and model, running under the target agent's permission rules.
@@ -45,7 +45,7 @@ It does **not** provide a named roster, sibling messaging, a shared task board, 
 - `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` — shared task board with `blockedBy`, revisions, ownership, and advisory `writeScopes`.
 - `team_result` — read a teammate's last reply and validate it against an optional JSON Schema.
 - `team_list` member entries include `cost`, `tokens`, `budgetExceeded`, and `hasResultSchema`.
-- A read-only TUI session panel named **Agent Teams**, backed by a typed `team.state` RPC.
+- An interactive TUI session panel named **Agent Teams**, backed by typed `team.state` and control RPC methods.
 - Durable plugin storage, bounded message retention, restart reconciliation, member/task caps, and permission checks.
 
 **Live integration:** the 0.3.0 QA pass exercised plugin load, `team_list`, spawn, peer messaging with `general` agents, task create/claim/complete, interrupt, remove, disband, permission denial, restart after both graceful stop and SIGKILL, and worktree creation/cleanup in a scratch Git repository. The `explore` agent denies team tools; spawn now rejects it with `AGENT_MISSING_TEAM_TOOLS`. See [Testing & validation](docs/06-testing-and-validation.md).
@@ -173,9 +173,24 @@ See [Tool contracts](docs/05-tool-contracts.md) for full semantics and schemas.
 
 ## TUI panel
 
-The package also exports a read-only TUI part (`./tui`). It registers a session panel named **Agent Teams**, a palette command **Agent Teams**, and slash commands `/agent-teams` (alias `/teams`). There is no default keybinding. The panel shows the roster, capacity, task/message counts, member cost and budget flags, tasks with owners/blockers, and write-scope warnings.
+The package also exports a TUI part (`./tui`). It registers a session panel named **Agent Teams**, a palette command **Agent Teams**, and slash commands `/agent-teams` (alias `/teams`). There is no default keybinding. The panel shows the roster, capacity, task/message counts, member cost and budget flags, tasks with owners/blockers, and write-scope warnings.
 
-The panel asks the server part for a compact, bounded DTO over RPC (`team.state`). It polls every two seconds and refreshes on session events; it never reads plugin storage directly and never mutates a team. Actions stay in the model tools.
+When the panel is focused, the controls are:
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` | Select a teammate |
+| `i` | Interrupt the selected teammate |
+| `x` | Remove it, choosing whether to delete the child session/worktree |
+| `s` | Send a message to the selected teammate |
+| `d` | Disband the team, choosing session/worktree cleanup |
+| `r` | Refresh |
+| `f` | Toggle fullscreen |
+| `q` | Close the panel |
+
+Destructive actions use confirmation dialogs. Spawning and task-board edits remain model tools.
+
+The panel asks the server part for a compact, bounded DTO over RPC, and sends control actions through the same typed RPC. It polls every two seconds and refreshes on session events; it never reads plugin storage directly. Destructive actions go through server-side service operations with confirmation dialogs.
 
 Open it with `/agent-teams` (alias `/teams`) or `Ctrl+P` → **Agent Teams**.
 
@@ -255,7 +270,7 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 - **Usage is a cache.** `cost` and `tokens` come from session metadata events; use OpenCode's session data for authoritative billing. The cost cap is checked on usage events, so one in-flight turn can slightly exceed it before the interrupt lands.
 - **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.
-- **Read-only TUI panel.** The panel observes; it has no buttons for interrupt/remove/disband and does not render message bodies. The command, no-team state, and a one-member roster were verified in a real terminal; long-roster scrolling remains manual QA.
+- **Interactive TUI panel.** The panel can interrupt, remove, message, and disband with confirmations; spawning and detailed task edits remain model tools, and message bodies are not rendered. The command, no-team state, one-member roster, and controls were verified in a real terminal; long-roster scrolling remains manual QA.
 - **Agent tool policy.** Spawn rejects agents whose permission ruleset denies the required team tools. `explore` is rejected; use `general` or another agent that allows `team_list`, `team_send`, `team_task_list`, `team_task_get`, and `team_task_update`.
 - **No true fork.** Teammates start as fresh child sessions. `seed_context: true` copies a truncated, text-only excerpt of the lead's recent conversation; it does not copy tool calls, files, snapshots, reasoning, or revert state. See [ADR 0007](docs/adr/0007-fork-via-context-handoff.md).
 - **Experimental API.** OpenCode V2 plugin APIs can change; pin the OpenCode version you test.
@@ -274,7 +289,7 @@ bun run smoke
 bun run check
 ```
 
-The suite covers the domain layer, task board, storage normalization, coordinator, plugin registration, tool handlers and permissions, the OpenCode runtime adapter, concurrency, restart reconciliation, message retention, the RPC projection, and the TUI module (typecheck + import).
+The suite covers the domain layer, task board, storage normalization, coordinator, plugin registration, tool handlers and permissions, the OpenCode runtime adapter, concurrency, restart reconciliation, message retention, the RPC state/control handlers, and the TUI module (typecheck + import).
 
 Project layout:
 
@@ -294,9 +309,9 @@ src/
   sync.ts         Per-team mutex + event waiter
   prompts.ts      Teammate policy and assignment prompt
   types.ts        Domain types
-  state.ts        Bounded read-only state projection
-  rpc.ts          Typed team.state RPC contract
-  tui.tsx         TUI session panel and command
+  state.ts        Bounded state projection for RPC/TUI
+  rpc.ts          Typed state and control RPC contract
+  tui.tsx         Interactive TUI session panel and commands
   tui-error.ts    Plain-object RPC error formatting
 docs/             Product, architecture, API, validation, roadmap
 tests/            Unit, coordinator, tool-layer, runtime-adapter, RPC, and plugin-wiring tests
@@ -322,6 +337,7 @@ examples/         Example OpenCode config
 - [ADR 0007: no true fork; context handoff](docs/adr/0007-fork-via-context-handoff.md)
 - [ADR 0008: adopt RPC and TUI](docs/adr/0008-adopt-rpc-and-tui.md)
 - [ADR 0009: opt-in worktree isolation](docs/adr/0009-opt-in-worktree-isolation.md)
+- [ADR 0010: interactive TUI controls](docs/adr/0010-interactive-tui-controls.md)
 - [ADRs](docs/adr/)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)

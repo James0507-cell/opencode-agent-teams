@@ -174,7 +174,7 @@ describe("plugin registration", () => {
     if (typeof cleanup === "function") await cleanup();
   });
 
-  test("registers the read-only state RPC and disposes it on cleanup", async () => {
+  test("registers the team state and control RPC and disposes it on cleanup", async () => {
     const { ctx, rpcRegistrations } = createFakeContext();
     const cleanup = await plugin.setup(ctx as any);
 
@@ -182,6 +182,10 @@ describe("plugin registration", () => {
     expect(rpcRegistrations[0]!.definition.id).toBe("opencode.agent-teams");
     expect(Object.keys(rpcRegistrations[0]!.definition.methods)).toEqual([
       "state",
+      "interrupt",
+      "remove",
+      "disband",
+      "send",
     ]);
 
     const missing = await rpcRegistrations[0]!.handlers.state({
