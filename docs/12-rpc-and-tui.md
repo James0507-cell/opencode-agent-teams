@@ -62,6 +62,15 @@ Reload OpenCode (`/reload`), open a session, and run **Agent Teams** from the co
 
 TUI peer dependencies (`@opentui/core`, `@opentui/solid`, `solid-js`, `effect`) are provided by the host. They are declared as peers and installed as dev dependencies for typechecking.
 
+### If the command is missing on 2.4.5
+
+A long-running background server can keep stale plugin metadata from before the `./tui` part existed (`GET /api/plugin` shows only `features.server`). The CLI then has nothing to load. Two fixes:
+
+1. Restart the TUI after the plugin is configured; the CLI may not reload its local plugin list in place.
+2. If the server still reports no TUI feature, add the same local path to `~/.config/opencode/cli.json` under `plugins` as a CLI-only fallback, then restart the TUI. This loads the `./tui` export locally without relying on stale server metadata. Restarting the background service (`opencode service restart`) re-detects plugin features and makes the fallback unnecessary.
+
+The plugin path in `cli.json` is the same absolute directory used in `opencode.json`; do not point at `src/tui.tsx` directly.
+
 ## 4. Verification
 
 - Server suite: 179 tests / 690 expectations across 14 files.

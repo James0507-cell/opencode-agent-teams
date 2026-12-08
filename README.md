@@ -179,6 +179,8 @@ The panel asks the server part for a compact, bounded DTO over RPC (`team.state`
 
 Peer dependencies (`@opentui/core`, `@opentui/solid`, `solid-js`, `effect`) are provided by the host. See [RPC and TUI](docs/12-rpc-and-tui.md).
 
+If the **Agent Teams** command is missing in a TUI connected to a long-running 2.4.5 background server, restart the TUI. If the server still reports only its server part, add the same plugin directory to `~/.config/opencode/cli.json` under `plugins` as a local TUI fallback and restart the TUI; restarting the background service re-detects plugin features.
+
 ---
 
 ## Example flow
