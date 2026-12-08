@@ -63,7 +63,7 @@
 | 2026-12-08 | Team ID = lead session ID. | Mirrors DSH’s current Team model and avoids a separate team service. |
 | 2026-12-08 | Current DSH Team shape (task board + subagents), not historical roster/mailbox. | Matches the current official design and is simpler. |
 | 2026-12-08 | Store-before-deliver messaging. | Durable audit and recoverable failures; acceptance-based delivery is acceptable. |
-| 2026-12-08 | In-process mutex + revision CAS. | Sufficient for one OpenCode server; simple and testable. |
+| 2026-12-08 | In-process mutex + generation/revision CAS. | Sufficient for one OpenCode server; simple and testable. |
 | 2026-12-08 | Keep `TeamRuntime` narrow. | Unit tests without a model; isolates OpenCode API churn. |
 | 2026-12-08 | Fresh children only for MVP. | Fork wiring is additional complexity; fresh covers the main use case. |
 | 2026-12-08 | Removal writes a tombstone; disband deletes the team record. | Keeps historical owners referable while giving the lead a clean teardown. |

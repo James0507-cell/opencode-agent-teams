@@ -25,7 +25,7 @@
 - Named teammates: validation, reserved `lead`, removed-name reservation, default `agent-N` search.
 - Durable plugin storage with nested-record normalization and counter recovery.
 - Per-team `KeyedMutex`; first-team creation serialized.
-- Task board: create, claim, complete, release, reopen, edit, reassign, delete; revision CAS; dependency validation and cycle detection; write-scope normalization/warnings; caps.
+- Task board: create, claim, complete, release, reopen, edit, reassign, delete; generation/revision CAS; dependency validation and cycle detection; write-scope normalization/warnings; caps.
 - Messaging: store-before-deliver, `queued` → `delivered`/`failed`, stable prompt IDs, bounded retention, queued messages never pruned.
 - Lifecycle: lead-only interrupt, remove, disband; optional child-session deletion; task release and queued-mail failure on removal; lead-session deletion clears team storage.
 - Restart: verify member sessions, remove confirmed-missing sessions, release tasks, fail queued mail addressed to them, demote surviving running members; transient lookup failures do not delete roster state.
