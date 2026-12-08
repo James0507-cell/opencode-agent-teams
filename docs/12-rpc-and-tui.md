@@ -97,7 +97,7 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 
 ## 4. Verification
 
-- Server suite: 184 tests / 707 expectations across 14 files.
+- Server suite: 185 tests / 715 expectations across 14 files.
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
 - RPC state and control handlers are unit-tested.

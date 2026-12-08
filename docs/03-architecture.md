@@ -47,6 +47,7 @@ src/
   state.ts        Bounded state projection for RPC/TUI.
   rpc.ts          Typed `team.state` and control RPC contract.
   tui.tsx         Interactive TUI session panel and commands.
+  skill.ts        Lead-facing Agent Teams usage skill.
 ```
 
 ### 2.1 Plugin entry
@@ -57,10 +58,11 @@ src/
 2. Returns early if disabled.
 3. Creates `PluginStorageTeamStore`, `createOpenCodeRuntime`, and `TeamService`.
 4. Calls `service.hydrate()` to rebuild the session index, verify member sessions, prune retained messages, and demote non-terminal members. A storage failure is logged and does not prevent tool registration.
-5. Registers the thirteen tools in one `ctx.tool.transform`.
-6. Registers the read-only `TeamRpc` after hydration and tools, with a disposal hook.
-7. Starts `service.watch(ctx, signal)` in the background.
-8. Returns a cleanup function that aborts the event loop and disposes the RPC registration.
+5. Registers `TeamRpc` state/control methods, with a disposal hook.
+6. Registers the lead-facing `agent-teams` skill through `ctx.skill.transform`, with a disposal hook.
+7. Registers the thirteen tools in one `ctx.tool.transform`.
+8. Starts `service.watch(ctx, signal)` in the background.
+9. Returns a cleanup function that aborts the event loop and disposes the RPC and skill registrations.
 
 ### 2.2 Coordinator
 

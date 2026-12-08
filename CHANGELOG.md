@@ -12,6 +12,7 @@ All notable changes to this project are documented here.
 - `team.state` RPC (`opencode.agent-teams`) returning a bounded, versioned DTO with no message bodies, plus `interrupt`/`remove`/`disband`/`send` control methods. `found: false` is a normal result.
 - An interactive TUI `session.panel` named **Agent Teams**, plus palette and slash commands: `/agent-teams` (alias `/teams`), polling every two seconds and refreshing on session events.
 - Focused panel controls for teammate selection, interrupt, remove (with session/worktree options), messaging the teammate or lead, disband (with cleanup options), refresh, fullscreen, and close; destructive actions use confirmation dialogs.
+- A lead-facing `agent-teams` skill registered through `ctx.skill.transform` so the model can load the workflow on demand.
 - Spawn-time agent policy validation: agents whose ruleset denies the required team tools are rejected with `AGENT_MISSING_TEAM_TOOLS` (for example, `explore`).
 - Optional per-teammate Git worktree isolation via `team_spawn({ worktree: true })`: the plugin creates a uniquely named worktree, starts the child session at that directory, records the path on the member, and tells the teammate that the lead uses a different checkout.
 - `team_remove({ remove_worktree: true })` and `team_disband({ remove_worktrees: true })` for explicit, non-forced worktree cleanup. Cleanup failures are reported; worktrees are kept by default.
@@ -47,7 +48,7 @@ All notable changes to this project are documented here.
 
 ### Tests
 
-- Expanded to 184 tests / 707 expectations across 14 files, including worktree isolation and recovery, context seeding and truncation, agent policy, usage/budget reconciliation, structured results with `$id`, RPC projection, and TUI module/error loading.
+- Expanded to 185 tests / 715 expectations across 14 files, including worktree isolation and recovery, context seeding and truncation, agent policy, usage/budget reconciliation, structured results with `$id`, RPC state/control handlers, skill registration, and TUI module/error loading.
 
 ## [0.2.0] — 2026-12-08
 

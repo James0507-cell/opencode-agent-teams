@@ -32,6 +32,10 @@ function createFakeContext() {
     handlers: any;
     disposed: boolean;
   }> = [];
+  const skillRegistrations: Array<{
+    skills: Map<string, any>;
+    disposed: boolean;
+  }> = [];
   const ctx = {
     options: {},
     app: { version: "2.4.5" },
@@ -77,6 +81,22 @@ function createFakeContext() {
         };
       },
     },
+    skill: {
+      transform: async (callback: (editor: any) => void) => {
+        const skills = new Map<string, any>();
+        callback({
+          get: (id: string) => skills.get(id),
+          add: (skill: any) => skills.set(skill.id, skill),
+        });
+        const entry = { skills, disposed: false };
+        skillRegistrations.push(entry);
+        return {
+          dispose: async () => {
+            entry.disposed = true;
+          },
+        };
+      },
+    },
     agent: {
       get: async () => ({
         data: { id: "general", mode: "subagent" },
@@ -90,7 +110,7 @@ function createFakeContext() {
       interrupt: async () => {},
     },
   };
-  return { ctx, storage, tools, rpcRegistrations };
+  return { ctx, storage, tools, rpcRegistrations, skillRegistrations };
 }
 
 describe("plugin registration", () => {
@@ -164,6 +184,23 @@ describe("plugin registration", () => {
     expect(parsed.team.members[0].worktree).toBe(parsed.member.worktree);
 
     if (typeof cleanup === "function") await cleanup();
+  });
+
+  test("registers the lead usage skill and disposes it on cleanup", async () => {
+    const { ctx, skillRegistrations } = createFakeContext();
+    const cleanup = await plugin.setup(ctx as any);
+
+    expect(skillRegistrations).toHaveLength(1);
+    const skill = skillRegistrations[0]!.skills.get("agent-teams");
+    expect(skill).toBeDefined();
+    expect(skill.name).toBe("Agent Teams");
+    expect(skill.description).toContain("named teammates");
+    expect(skill.path).toBe("/builtin/agent-teams/SKILL.md");
+    expect(skill.content).toContain("team_wait");
+    expect(skill.content).toContain("AGENT_MISSING_TEAM_TOOLS");
+
+    if (typeof cleanup === "function") await cleanup();
+    expect(skillRegistrations[0]!.disposed).toBe(true);
   });
 
   test("registers no tools when the plugin is disabled", async () => {

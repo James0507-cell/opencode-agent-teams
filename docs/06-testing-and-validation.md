@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 184 pass
+ 185 pass
  0 fail
- 707 expect() calls
-Ran 184 tests across 14 files.
+ 715 expect() calls
+Ran 185 tests across 14 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -61,7 +61,7 @@ plugin smoke ok: opencode-agent-teams
 | State projection | `tests/state.test.ts` | bounded DTO, caps, counts, warnings, no message bodies |
 | RPC | `tests/rpc.test.ts` | state via the memory store, `found: false`, Standard Schema validation, interrupt/remove/disband/send handlers, stale generations |
 | TUI | `tests/tui.test.ts` | plugin id/setup, plain-object RPC error formatting, unavailable detection; the panel itself is rendered manually |
-| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution, RPC registration/disposal, adapter worktree wiring |
+| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution, RPC state/control registration/disposal, skill registration/disposal, adapter worktree wiring |
 
 ### 2.4 Test design notes
 
@@ -262,6 +262,7 @@ scratch server:
 | Worktree spawn (`worktree: true`) | PASS — child reported the worktree for both `pwd` and `git rev-parse --show-toplevel` |
 | Worktree cleanup (`remove_worktree: true`) | PASS — path removed, `git worktree list` returned to main only |
 | TUI controls (message, interrupt, remove, disband) | PASS — all four actions completed from the focused panel with dialogs/toasts |
+| `agent-teams` skill | PASS — advertised by the live host and loaded through the real `skill` tool |
 | Disband after cleanup | PASS — no errors, no retained sessions or worktrees |
 
 This round found one real bug: `team_disband({delete_sessions:true})` attempted
@@ -314,6 +315,7 @@ cannot be tripped live; automated tests cover the guard.
 | FR-28 Worktree isolation | Service + runtime + live create/remove | Pass |
 | FR-29 Parent-context handoff | Service + runtime + prompt tests | Pass |
 | FR-30 Agent tool-policy check | Agent policy + service + live rejection | Pass |
+| FR-31 Lead usage skill | Skill registration test + live host load | Pass |
 | FR-15 Interactive TUI panel | State/control RPC tests + live terminal controls | Pass |
 | FR-16 Fork-context teammates | ADR 0007; no server-plugin API | Blocked |
 | FR-17 External backends | — | Later |

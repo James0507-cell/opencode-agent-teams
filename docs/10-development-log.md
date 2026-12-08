@@ -11,7 +11,7 @@
 |---|---|---|
 | M0 — Scaffold | Complete | Package, types, store, task board, coordinator, tools, initial docs. |
 | M1 — MVP hardening | Complete | Lifecycle controls, retention, restart reconciliation, event ordering/reconnect, permission resources, runtime failure wrapping. |
-| M2 — Observability | Complete | `team_list`, `team_message_list`, `lastError`, usage/cost, state/control RPC, interactive TUI panel. |
+| M2 — Observability | Complete | `team_list`, `team_message_list`, `lastError`, usage/cost, state/control RPC, interactive TUI panel, lead skill. |
 | M3 — Advanced semantics | Complete (fork blocked) | Structured results, per-member budget, worktree isolation, text-only context handoff. True fork needs a server-plugin API (ADR 0007). |
 | M4 — Ecosystem | Pending | External backends, multi-process coordination, templates. |
 
@@ -66,14 +66,14 @@
 ```text
 bun run check
 $ tsc --noEmit
-184 pass
+185 pass
 0 fail
-707 expect() calls
-Ran 184 tests across 14 files.
+715 expect() calls
+Ran 185 tests across 14 files.
 plugin smoke ok: opencode-agent-teams
 ```
 
-Coverage (0.3.0 suite): 91.5% functions, 88.0% lines across `src/` (the TUI module is loaded and its controls are exercised live); the TUI command, no-team state, roster, message, interrupt, remove, and disband were exercised in a real terminal.
+Coverage (0.3.0 suite): 91.9% functions, 88.4% lines across `src/` (the TUI module is loaded and its controls are exercised live); the TUI command, no-team state, roster, message, interrupt, remove, and disband were exercised in a real terminal.
 
 Live checks on OpenCode 2.4.5 (0.2.0 and 0.3.0):
 

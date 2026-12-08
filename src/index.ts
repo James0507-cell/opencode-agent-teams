@@ -1,8 +1,14 @@
-import { Plugin } from "@opencode/plugin";
+import { Plugin, Skill } from "@opencode/plugin";
 import { readConfig } from "./config";
 import { TeamRpc, createTeamRpcHandlers } from "./rpc";
 import { createOpenCodeRuntime } from "./runtime";
 import { TeamService } from "./service";
+import {
+  AGENT_TEAMS_SKILL_CONTENT,
+  AGENT_TEAMS_SKILL_DESCRIPTION,
+  AGENT_TEAMS_SKILL_ID,
+  AGENT_TEAMS_SKILL_PATH,
+} from "./skill";
 import { PluginStorageTeamStore } from "./store";
 import {
   registerTeamTools,
@@ -55,6 +61,27 @@ export default Plugin.define({
       disposeRpc = () => registration.dispose();
     }
 
+    // Give the lead agent a discoverable usage guide. Tool descriptions cover
+    // the mechanics; the skill covers workflow and coordination judgment.
+    let disposeSkill: (() => Promise<void>) | undefined;
+    try {
+      const registration = await ctx.skill.transform((editor) => {
+        if (editor.get(AGENT_TEAMS_SKILL_ID)) return;
+        editor.add(
+          Skill.Info.make({
+            id: Skill.ID.make(AGENT_TEAMS_SKILL_ID),
+            name: Skill.Name.make("Agent Teams"),
+            description: AGENT_TEAMS_SKILL_DESCRIPTION,
+            path: Skill.Info.fields.path.make(AGENT_TEAMS_SKILL_PATH),
+            content: AGENT_TEAMS_SKILL_CONTENT,
+          }),
+        );
+      });
+      disposeSkill = () => registration.dispose();
+    } catch (error) {
+      console.error("[agent-teams] skill registration failed", error);
+    }
+
     await ctx.tool.transform((editor) => {
       registerTeamTools(
         editor as unknown as ToolEditorLike,
@@ -70,6 +97,7 @@ export default Plugin.define({
     return async () => {
       abort.abort();
       await disposeRpc?.();
+      await disposeSkill?.();
     };
   },
 });

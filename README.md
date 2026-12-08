@@ -46,6 +46,7 @@ It does **not** provide a named roster, sibling messaging, a shared task board, 
 - `team_result` — read a teammate's last reply and validate it against an optional JSON Schema.
 - `team_list` member entries include `cost`, `tokens`, `budgetExceeded`, and `hasResultSchema`.
 - An interactive TUI session panel named **Agent Teams**, backed by typed `team.state` and control RPC methods.
+- A lead-facing `agent-teams` skill that explains when to use a team, the task/message/wait workflow, cleanup, and TUI controls.
 - Durable plugin storage, bounded message retention, restart reconciliation, member/task caps, and permission checks.
 
 **Live integration:** the 0.3.0 QA pass exercised plugin load, `team_list`, spawn, peer messaging with `general` agents, task create/claim/complete, interrupt, remove, disband, permission denial, restart after both graceful stop and SIGKILL, and worktree creation/cleanup in a scratch Git repository. The `explore` agent denies team tools; spawn now rejects it with `AGENT_MISSING_TEAM_TOOLS`. See [Testing & validation](docs/06-testing-and-validation.md).
@@ -306,6 +307,7 @@ src/
   store.ts        Plugin storage adapter + memory store
   runtime.ts      OpenCode session/worktree adapter + runtime seam
   agent-policy.ts Team-tool permission evaluation
+  skill.ts        Lead-facing Agent Teams skill content
   sync.ts         Per-team mutex + event waiter
   prompts.ts      Teammate policy and assignment prompt
   types.ts        Domain types
