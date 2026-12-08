@@ -160,6 +160,8 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `278e4c8` | Align CAS, lead verification, and dependent rules with code. |
 | `c335748` | Close remaining P1 review findings. |
 | `a7c3cc8` | Document dependency, description, schema, and location rules. |
+| `795f273` | Log the final P1 fixes. |
+| `3013ac1` | Deny unlocated legacy teams to non-owning locations. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
