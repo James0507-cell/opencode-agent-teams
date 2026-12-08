@@ -124,7 +124,7 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Lead / architecture | Repository, architecture, implementation, integration, Git, final verification | 0.2.0 implemented, tested, documented, pushed. |
 | Architecture Research Agent | Verify OpenCode 2.4.5 APIs, event payloads, TUI/RPC feasibility | Identified permission granularity, reconnect gaps, removal semantics, event ordering, abort/prompt-ID gaps; all P0/P1 addressed. |
 | Documentation Agent | Audit docs against code | Identified stale counts, missing lifecycle/operations/security docs, permission wording; addressed and re-audited. |
-| Independent Code Review Agent | Audit core modules for data loss, authorization, concurrency | Found task-dependent deletion, generation reuse, permission normalization, wait race, send/remove race, validation, and payload-bound gaps; all P1 and high-value P2 items addressed. |
+| Independent Code Review Agent | Audit core modules for data loss, authorization, concurrency | Found task-dependent deletion, generation reuse, permission normalization, wait race, send/remove race, validation, payload-bound gaps, and location isolation; all P1 and high-value P2 items addressed. Final confirmation at `9c305b9`: no remaining P0/P1. |
 | Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 118 tests across 10 files; ~93% line coverage. |
 
 ---
@@ -162,6 +162,7 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `a7c3cc8` | Document dependency, description, schema, and location rules. |
 | `795f273` | Log the final P1 fixes. |
 | `3013ac1` | Deny unlocated legacy teams to non-owning locations. |
+| `9c305b9` | Log the final location isolation fix. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
