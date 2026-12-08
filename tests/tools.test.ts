@@ -61,6 +61,7 @@ describe("team tools", () => {
       "team_send",
       "team_wait",
       "team_message_list",
+      "team_result",
       "team_interrupt",
       "team_remove",
       "team_disband",
@@ -438,6 +439,36 @@ describe("team tools", () => {
       action: "subagent",
       resources: ["general"],
     });
+  });
+
+  test("reads a structured result through the tool surface", async () => {
+    const { runtime, call } = setup();
+    const spawned = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Return JSON",
+        result_schema: {
+          type: "object",
+          required: ["answer"],
+          properties: { answer: { type: "number" } },
+        },
+      }),
+    );
+    runtime.lastReplies.set(
+      spawned.member.sessionID,
+      JSON.stringify({ answer: 42 }),
+    );
+
+    const result = parse(
+      await call("team_result", { name: "reviewer" }),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.valid).toBe(true);
+    expect(result.json).toEqual({ answer: 42 });
+
+    const missing = parse(await call("team_result", { name: "nobody" }));
+    expect(missing.ok).toBe(false);
+    expect(missing.error.code).toBe("MEMBER_NOT_FOUND");
   });
 
   test("returns model-visible errors for unknown teams and tasks", async () => {

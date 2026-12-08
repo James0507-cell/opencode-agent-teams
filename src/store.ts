@@ -120,6 +120,24 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
   const model = asRecord(member.model);
   const providerID = asString(model?.providerID);
   const modelID = asString(model?.id);
+  const tokens = asRecord(member.tokens);
+  const cost = asNumber(member.cost);
+  const resultSchema = asRecord(member.resultSchema);
+  const tokenUsage =
+    tokens &&
+    typeof tokens.input === "number" &&
+    typeof tokens.output === "number" &&
+    typeof tokens.reasoning === "number" &&
+    typeof tokens.cacheRead === "number" &&
+    typeof tokens.cacheWrite === "number"
+      ? {
+          input: tokens.input,
+          output: tokens.output,
+          reasoning: tokens.reasoning,
+          cacheRead: tokens.cacheRead,
+          cacheWrite: tokens.cacheWrite,
+        }
+      : undefined;
 
   return {
     name,
@@ -155,6 +173,13 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
     ...(asString(member.lastError)
       ? { lastError: asString(member.lastError) }
       : {}),
+    ...(cost !== undefined ? { cost } : {}),
+    ...(tokenUsage ? { tokens: tokenUsage } : {}),
+    ...(asNumber(member.usageUpdatedAt) !== undefined
+      ? { usageUpdatedAt: asNumber(member.usageUpdatedAt) }
+      : {}),
+    ...(member.budgetExceeded === true ? { budgetExceeded: true } : {}),
+    ...(resultSchema ? { resultSchema } : {}),
   };
 }
 

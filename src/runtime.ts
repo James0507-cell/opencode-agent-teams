@@ -15,6 +15,14 @@ export interface RuntimeSession {
   title?: string;
   agent?: string;
   outcome?: "succeeded" | "failed" | "interrupted";
+  cost?: number;
+  tokens?: {
+    input: number;
+    output: number;
+    reasoning: number;
+    cacheRead: number;
+    cacheWrite: number;
+  };
   time?: {
     busy?: number;
     idle?: number;
@@ -49,6 +57,7 @@ export interface TeamRuntime {
   getSession(sessionID: string): Promise<RuntimeSession | undefined>;
   createChild(input: CreateChildInput): Promise<{ sessionID: string }>;
   prompt(input: PromptInput): Promise<{ messageID?: string }>;
+  getLastAssistantText(sessionID: string, signal?: AbortSignal): Promise<string | undefined>;
   interrupt(sessionID: string, signal?: AbortSignal): Promise<{ interrupted: boolean }>;
   removeSession(sessionID: string, signal?: AbortSignal): Promise<void>;
 }
@@ -79,6 +88,16 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           title: session.title,
           agent: session.agent,
           outcome: session.outcome,
+          cost: session.cost,
+          tokens: session.tokens
+            ? {
+                input: session.tokens.input,
+                output: session.tokens.output,
+                reasoning: session.tokens.reasoning,
+                cacheRead: session.tokens.cache.read,
+                cacheWrite: session.tokens.cache.write,
+              }
+            : undefined,
           time: session.time
             ? { busy: session.time.busy, idle: session.time.idle }
             : undefined,
@@ -115,6 +134,24 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         input.signal ? { signal: input.signal } : undefined,
       );
       return { messageID: accepted.id };
+    },
+
+    async getLastAssistantText(sessionID, signal) {
+      const messages = await ctx.session.context(
+        { sessionID: sessionID as Session.ID },
+        signal ? { signal } : undefined,
+      );
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index]!;
+        if (message.type !== "assistant") continue;
+        const text = message.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n")
+          .trim();
+        if (text) return text;
+      }
+      return undefined;
     },
 
     async interrupt(sessionID, signal) {

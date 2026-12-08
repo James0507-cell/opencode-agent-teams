@@ -967,6 +967,135 @@ describe("team service", () => {
     expect((await store.get("ses_lead"))?.location).toBeUndefined();
   });
 
+  test("tracks usage and enforces the per-member cost cap", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+
+    await service.handleEvent({
+      type: "session.usage.updated",
+      created: 200,
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0.02,
+        tokens: {
+          input: 100,
+          output: 50,
+          reasoning: 10,
+          cacheRead: 5,
+          cacheWrite: 2,
+        },
+      },
+    });
+
+    const team = await store.get("ses_lead");
+    const member = team?.members[0];
+    expect(member?.cost).toBe(0.02);
+    expect(member?.tokens).toEqual({
+      input: 100,
+      output: 50,
+      reasoning: 10,
+      cacheRead: 5,
+      cacheWrite: 2,
+    });
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.status).toBe("failed");
+    expect(runtime.interrupts).toContain(reviewer.member.sessionID);
+
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "more work" }),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+  });
+
+  test("hydrate refreshes usage from session info", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.sessions.set(reviewer.member.sessionID, {
+      ...runtime.sessions.get(reviewer.member.sessionID)!,
+      cost: 0.42,
+      tokens: {
+        input: 10,
+        output: 20,
+        reasoning: 5,
+        cacheRead: 3,
+        cacheWrite: 1,
+      },
+    });
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.cost).toBe(0.42);
+    expect(member?.tokens?.output).toBe(20);
+  });
+
+  test("captures and validates a structured teammate result", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+        additionalProperties: false,
+      },
+    });
+
+    expect(runtime.prompts[0]?.text).toContain("Final result schema");
+    expect(
+      (await service.list("ses_lead")).members[0]?.hasResultSchema,
+    ).toBe(true);
+
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "ok" }),
+    );
+    const valid = await service.getResult("ses_lead", "reviewer");
+    expect(valid.valid).toBe(true);
+    expect(valid.json).toEqual({ summary: "ok" });
+
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      "```json\n{\"summary\":42}\n```",
+    );
+    const invalid = await service.getResult("ses_lead", "reviewer");
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors?.[0]?.path).toBe("/summary");
+
+    runtime.lastReplies.set(reviewer.member.sessionID, "not json");
+    const unparseable = await service.getResult("ses_lead", "reviewer");
+    expect(unparseable.valid).toBe(false);
+    expect(unparseable.errors?.[0]?.message).toContain("not valid JSON");
+  });
+
+  test("reads an unstructured result and exposes parsed JSON when present", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a result",
+    });
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      'Final: {"answer":42}',
+    );
+    const result = await service.getResult("ses_lead", "reviewer");
+    expect(result.valid).toBe(true);
+    expect(result.text).toContain('"answer":42');
+    expect(result.json).toBeUndefined();
+  });
+
   test("creates one team record when two first calls race", async () => {
     const { store, service } = setup(3, {}, new SlowMemoryTeamStore());
     const [first, second] = await Promise.all([

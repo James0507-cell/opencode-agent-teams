@@ -21,12 +21,14 @@ describe("configuration", () => {
       maxMessages: 0,
       maxMessageBytes: 0,
       waitTimeoutMs: 0,
+      maxMemberCostUsd: -5,
     });
     expect(low.maxMembers).toBe(1);
     expect(low.maxTasks).toBe(1);
     expect(low.maxMessages).toBe(10);
     expect(low.maxMessageBytes).toBe(1024);
     expect(low.waitTimeoutMs).toBe(1000);
+    expect(low.maxMemberCostUsd).toBe(0);
 
     const high = readConfig({
       maxMembers: 1000,
@@ -34,12 +36,14 @@ describe("configuration", () => {
       maxMessages: 100_000,
       maxMessageBytes: 10_000_000,
       waitTimeoutMs: 10_000_000,
+      maxMemberCostUsd: 10_000_000,
     });
     expect(high.maxMembers).toBe(32);
     expect(high.maxTasks).toBe(1024);
     expect(high.maxMessages).toBe(5000);
     expect(high.maxMessageBytes).toBe(1024 * 1024);
     expect(high.waitTimeoutMs).toBe(300_000);
+    expect(high.maxMemberCostUsd).toBe(1_000_000);
   });
 
   test("falls back on non-numeric and empty values", () => {
@@ -57,6 +61,7 @@ describe("configuration", () => {
     expect(config.maxMessages).toBe(DEFAULT_CONFIG.maxMessages);
     expect(config.maxMessageBytes).toBe(DEFAULT_CONFIG.maxMessageBytes);
     expect(config.waitTimeoutMs).toBe(DEFAULT_CONFIG.waitTimeoutMs);
+    expect(config.maxMemberCostUsd).toBe(DEFAULT_CONFIG.maxMemberCostUsd);
     expect(config.defaultAgent).toBe(DEFAULT_CONFIG.defaultAgent);
     expect(config.defaultDelivery).toBe("steer");
   });

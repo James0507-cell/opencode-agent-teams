@@ -73,6 +73,12 @@ const SPAWN_INPUT: Record<string, unknown> = {
       ...MODEL_SCHEMA,
       description: "Optional model override for this teammate.",
     },
+    result_schema: {
+      type: "object",
+      description:
+        "Optional JSON Schema for the teammate's final result. team_result validates the last reply against it.",
+      additionalProperties: true,
+    },
   },
   required: ["task"],
   additionalProperties: false,
@@ -190,8 +196,19 @@ const DISBAND_INPUT: Record<string, unknown> = {
   additionalProperties: false,
 };
 
-const TASK_CREATE_INPUT: Record<string, unknown> = {
+const RESULT_INPUT: Record<string, unknown> = {
   type: "object",
+  properties: {
+    name: {
+      type: "string",
+      description: "Teammate name whose last assistant reply should be read.",
+    },
+  },
+  required: ["name"],
+  additionalProperties: false,
+};
+
+const TASK_CREATE_INPUT: Record<string, unknown> = {  type: "object",
   properties: {
     subject: { type: "string", description: "Short task title." },
     description: {
@@ -230,8 +247,7 @@ const TASK_LIST_INPUT: Record<string, unknown> = {
   additionalProperties: false,
 };
 
-const TASK_GET_INPUT: Record<string, unknown> = {
-  type: "object",
+const TASK_GET_INPUT: Record<string, unknown> = {  type: "object",
   properties: {
     id: { type: "string", description: "Task ID such as task-1." },
   },
@@ -393,6 +409,7 @@ export function registerTeamTools(
           task: input.task,
           description: input.description,
           model: input.model,
+          resultSchema: input.result_schema,
         }, context.signal);
         return {
           ok: true,
@@ -470,6 +487,22 @@ export function registerTeamTools(
           status: input.status,
           limit: input.limit,
         });
+        return { ok: true, ...result };
+      }),
+  });
+
+  editor.add({
+    name: "team_result",
+    description:
+      "Read a teammate's last assistant reply. If the teammate was spawned with a result_schema, the reply is parsed as JSON and validated; valid is false with errors when it does not match. Read-only.",
+    input: RESULT_INPUT,
+    execute: async (input, context) =>
+      guarded(async () => {
+        const result = await service.getResult(
+          context.sessionID,
+          input.name,
+          context.signal,
+        );
         return { ok: true, ...result };
       }),
   });

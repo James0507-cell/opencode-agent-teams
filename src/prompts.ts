@@ -24,6 +24,13 @@ ${TEAM_POLICY}
 
 Your assignment:
 ${task.trim()}
+${
+  member.resultSchema
+    ? `\nFinal result schema:
+Return your final answer in your last reply as JSON matching this schema:
+${JSON.stringify(member.resultSchema, null, 2)}`
+    : ""
+}
 
 Operating rules:
 - Work only on this assignment and any follow-up messages you receive.

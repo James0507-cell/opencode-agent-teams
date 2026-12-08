@@ -1,3 +1,4 @@
+import Ajv from "ajv";
 import type { Plugin } from "@opencode/plugin";
 import { assertEnabled } from "./config";
 import {
@@ -21,6 +22,7 @@ import type { TeamRuntime } from "./runtime";
 import {
   optionalEnum,
   optionalInteger,
+  optionalJsonObject,
   optionalModel,
   optionalString,
   optionalStringArray,
@@ -40,6 +42,7 @@ import {
   type TeamMember,
   type TeamMessage,
   type TeamRecord,
+  type TeamResult,
   type TeamSummary,
   type TeamTask,
   type UpdateTaskInput,
@@ -47,6 +50,7 @@ import {
 } from "./types";
 
 const MAX_ASSIGNMENT_LENGTH = 100_000;
+const ajv = new Ajv({ allErrors: true, strict: false });
 
 export interface TeamServiceOptions {
   store: TeamStore;
@@ -143,6 +147,9 @@ export class TeamService {
           dirty = true;
           continue;
         }
+        if (check.session && this.applyUsage(member, check.session)) {
+          dirty = true;
+        }
         if (member.status === "starting" || member.status === "running") {
           member.status = "inactive";
           member.updatedAt = this.now();
@@ -190,6 +197,21 @@ export class TeamService {
       allowEmpty: true,
     });
     const requestedModel = optionalModel(input.model);
+    const requestedResultSchema = optionalJsonObject(
+      input.resultSchema,
+      "resultSchema",
+    );
+    if (requestedResultSchema) {
+      try {
+        ajv.compile(requestedResultSchema);
+      } catch (error) {
+        throw new TeamError(
+          "INVALID_RESULT_SCHEMA",
+          "The provided result schema is not a valid JSON Schema.",
+          { cause: String(error) },
+        );
+      }
+    }
 
     const team = await this.resolveTeam(actorSessionID, true);
     const expectedGeneration = team.generation;
@@ -268,6 +290,18 @@ export class TeamService {
         status: "starting",
         createdAt: this.now(),
         updatedAt: this.now(),
+        cost: 0,
+        tokens: {
+          input: 0,
+          output: 0,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
+        usageUpdatedAt: this.now(),
+        ...(requestedResultSchema
+          ? { resultSchema: requestedResultSchema }
+          : {}),
       };
       try {
         current.members.push(member);
@@ -346,6 +380,7 @@ export class TeamService {
     if (initialTarget.sessionID === initialActor.sessionID) {
       throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
     }
+    this.assertTargetBudget(team, initialTarget.name);
     const text = rawText.trim();
     if (!text) {
       throw new TeamError("MESSAGE_REQUIRED", "Message text cannot be empty.");
@@ -366,6 +401,7 @@ export class TeamService {
       if (currentTarget.sessionID === actor.sessionID) {
         throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
       }
+      this.assertTargetBudget(current, currentTarget.name);
       const id = `msg-${current.nextMessageNumber}`;
       current.nextMessageNumber += 1;
       current.messages.push({
@@ -845,6 +881,77 @@ export class TeamService {
     return { task, warnings: writeScopeWarnings(team) };
   }
 
+  async getResult(
+    actorSessionID: string,
+    targetName: string,
+    signal?: AbortSignal,
+  ): Promise<TeamResult> {
+    const name = requireString(targetName, "name", { maxLength: 32 });
+    const team = await this.resolveTeam(actorSessionID, false);
+    const member = this.findActiveMember(team, name);
+    if (!member) {
+      throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${name}".`);
+    }
+    const text = await this.runtime.getLastAssistantText(
+      member.sessionID,
+      signal,
+    );
+    if (!text) {
+      throw new TeamError(
+        "RESULT_UNAVAILABLE",
+        `Teammate "${name}" has no assistant reply yet.`,
+      );
+    }
+
+    const parsed = parseJsonText(text);
+    if (!member.resultSchema) {
+      return {
+        name: member.name,
+        sessionID: member.sessionID,
+        text,
+        ...(parsed !== undefined ? { json: parsed } : {}),
+        valid: true,
+      };
+    }
+
+    if (parsed === undefined) {
+      return {
+        name: member.name,
+        sessionID: member.sessionID,
+        text,
+        valid: false,
+        errors: [{ path: "", message: "Result is not valid JSON." }],
+      };
+    }
+
+    let validate;
+    try {
+      validate = ajv.compile(member.resultSchema);
+    } catch (error) {
+      throw new TeamError(
+        "INVALID_RESULT_SCHEMA",
+        `Teammate "${name}" has an invalid result schema.`,
+        { cause: String(error) },
+      );
+    }
+    const valid = validate(parsed) === true;
+    return {
+      name: member.name,
+      sessionID: member.sessionID,
+      text,
+      json: parsed,
+      valid,
+      ...(valid
+        ? {}
+        : {
+            errors: (validate.errors ?? []).map((error) => ({
+              path: error.instancePath || "/",
+              message: error.message ?? "schema validation failed",
+            })),
+          }),
+    };
+  }
+
   async updateTask(
     actorSessionID: string,
     input: UpdateTaskInput,
@@ -918,6 +1025,14 @@ export class TeamService {
           sessionID?: string;
           status?: { type?: string } | undefined;
           error?: { message?: string } | undefined;
+          cost?: number;
+          tokens?: {
+            input: number;
+            output: number;
+            reasoning: number;
+            cacheRead: number;
+            cacheWrite: number;
+          };
         }
       | undefined;
     durable?: { seq?: number } | undefined;
@@ -926,6 +1041,21 @@ export class TeamService {
     if (!sessionID) return;
     const teamID = this.sessionIndex.get(sessionID);
     if (!teamID) return;
+
+    if (event.type === "session.usage.updated") {
+      if (
+        typeof event.data?.cost === "number" &&
+        event.data.tokens !== undefined
+      ) {
+        await this.handleUsage(
+          teamID,
+          sessionID,
+          event.data.cost,
+          event.data.tokens,
+        );
+      }
+      return;
+    }
 
     const nextStatus = statusFromEvent(event.type, event.data);
     if (!nextStatus) return;
@@ -1140,6 +1270,7 @@ export class TeamService {
 
         const session = check.session;
         if (!session) continue;
+        if (this.applyUsage(member, session)) dirty = true;
         const hasTime =
           session.time?.busy !== undefined || session.time?.idle !== undefined;
         const busy =
@@ -1203,6 +1334,14 @@ export class TeamService {
             sessionID?: string;
             status?: { type?: string } | undefined;
             error?: { message?: string } | undefined;
+            cost?: number;
+            tokens?: {
+              input: number;
+              output: number;
+              reasoning: number;
+              cacheRead: number;
+              cacheWrite: number;
+            };
           };
           durable?: { seq?: number };
         }> = [];
@@ -1249,6 +1388,7 @@ export class TeamService {
             "session.execution.failed",
             "session.execution.interrupted",
             "session.deleted",
+            "session.usage.updated",
           ],
           signal,
         })) {
@@ -1448,11 +1588,95 @@ export class TeamService {
    * a session that can no longer act: release its in-progress tasks and fail
    * queued messages addressed to it.
    */
+  private applyUsage(
+    member: TeamMember,
+    session: NonNullable<Awaited<ReturnType<TeamRuntime["getSession"]>>>,
+  ): boolean {
+    let dirty = false;
+    if (session.cost !== undefined && member.cost !== session.cost) {
+      member.cost = session.cost;
+      dirty = true;
+    }
+    if (session.tokens) {
+      const current = member.tokens;
+      const next = session.tokens;
+      if (
+        !current ||
+        current.input !== next.input ||
+        current.output !== next.output ||
+        current.reasoning !== next.reasoning ||
+        current.cacheRead !== next.cacheRead ||
+        current.cacheWrite !== next.cacheWrite
+      ) {
+        member.tokens = { ...next };
+        dirty = true;
+      }
+    }
+    if (dirty) member.usageUpdatedAt = this.now();
+    return dirty;
+  }
+
+  private async handleUsage(
+    teamID: string,
+    sessionID: string,
+    cost: number,
+    tokens: NonNullable<TeamMember["tokens"]>,
+  ): Promise<void> {
+    let shouldInterrupt = false;
+    await this.locks.run(teamID, async () => {
+      const team = await this.store.get(teamID);
+      if (!team) return;
+      const member = team.members.find((item) => item.sessionID === sessionID);
+      if (!member || member.status === "removed") return;
+
+      member.cost = cost;
+      member.tokens = { ...tokens };
+      member.usageUpdatedAt = this.now();
+
+      const cap = this.config.maxMemberCostUsd;
+      if (cap > 0 && cost >= cap) {
+        member.budgetExceeded = true;
+        member.lastError = `Cost cap exceeded: $${cost.toFixed(4)} >= $${cap.toFixed(4)}.`;
+        if (member.status === "starting" || member.status === "running") {
+          member.status = "failed";
+          member.updatedAt = this.now();
+          shouldInterrupt = true;
+        }
+      }
+
+      team.updatedAt = this.now();
+      await this.store.put(team);
+      this.notifier.notify(teamID);
+    });
+
+    if (shouldInterrupt) {
+      try {
+        await this.runtime.interrupt(sessionID);
+      } catch (error) {
+        console.error(
+          "[agent-teams] could not interrupt budget-exceeded teammate",
+          sessionID,
+          error,
+        );
+      }
+    }
+  }
+
+  private assertTargetBudget(team: TeamRecord, targetName: string): void {
+    if (targetName === "lead") return;
+    const member = this.findActiveMember(team, targetName);
+    if (member?.budgetExceeded) {
+      throw new TeamError(
+        "MEMBER_BUDGET_EXCEEDED",
+        `Teammate "${targetName}" exceeded the configured cost cap and cannot receive more work until the cap is raised or the team is reset.`,
+      );
+    }
+  }
+
   private markMemberRemoved(
     team: TeamRecord,
     member: TeamMember,
-  ): { releasedTasks: string[]; failedMessages: number } {
-    if (member.status !== "removed") {
+  ): { releasedTasks: string[]; failedMessages: number } {    if (member.status !== "removed") {
       member.status = "removed";
       member.removedAt = this.now();
       member.updatedAt = this.now();
@@ -1592,6 +1816,10 @@ export class TeamService {
         ...(member.lastError
           ? { lastError: member.lastError.slice(0, 500) }
           : {}),
+        ...(member.cost !== undefined ? { cost: member.cost } : {}),
+        ...(member.tokens ? { tokens: member.tokens } : {}),
+        ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
+        hasResultSchema: member.resultSchema !== undefined,
       })),
       capacity: { running, limit: this.config.maxMembers },
       tasks: taskSummary(team),
@@ -1620,6 +1848,20 @@ export class TeamService {
       warnings: [],
     };
   }
+}
+
+function parseJsonText(text: string): unknown | undefined {
+  const candidates = [text.trim()];
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return undefined;
 }
 
 function promptID(

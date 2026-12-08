@@ -6,6 +6,7 @@ export const DEFAULT_CONFIG: TeamConfig = {
   maxTasks: 256,
   maxMessageBytes: 64 * 1024,
   maxMessages: 200,
+  maxMemberCostUsd: 0,
   defaultAgent: "general",
   defaultDelivery: "queue",
   waitTimeoutMs: 30_000,
@@ -27,6 +28,24 @@ function clampInt(
   }
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+function clampNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  let n: number;
+  if (typeof value === "number") {
+    n = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    n = Number(value);
+  } else {
+    return fallback;
+  }
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
 }
 
 function stringOption(value: unknown, fallback: string): string {
@@ -62,6 +81,12 @@ export function readConfig(
       DEFAULT_CONFIG.maxMessages,
       10,
       5_000,
+    ),
+    maxMemberCostUsd: clampNumber(
+      o.maxMemberCostUsd,
+      DEFAULT_CONFIG.maxMemberCostUsd,
+      0,
+      1_000_000,
     ),
     defaultAgent: stringOption(o.defaultAgent, DEFAULT_CONFIG.defaultAgent),
     defaultDelivery: deliveryOption(

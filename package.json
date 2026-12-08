@@ -46,7 +46,8 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@opencode/plugin": "2.4.5"
+    "@opencode/plugin": "2.4.5",
+    "ajv": "^8.20.0"
   },
   "devDependencies": {
     "@opencode/schema": "2.4.5",

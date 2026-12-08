@@ -112,6 +112,27 @@ export function optionalBoolean(
   return value;
 }
 
+export function optionalJsonObject(
+  value: unknown,
+  field: string,
+  maxBytes = 20_000,
+): Record<string, unknown> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    invalid(field, "a JSON object");
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    invalid(field, "a JSON-serializable object");
+  }
+  if (serialized.length > maxBytes) {
+    invalid(field, `at most ${maxBytes} serialized bytes`);
+  }
+  return value as Record<string, unknown>;
+}
+
 export function optionalModel(value: unknown): ModelRef | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "object" || Array.isArray(value)) {

@@ -82,6 +82,7 @@ describe("plugin registration", () => {
       "team_send",
       "team_wait",
       "team_message_list",
+      "team_result",
       "team_interrupt",
       "team_remove",
       "team_disband",
@@ -132,7 +133,7 @@ describe("plugin registration", () => {
       errorSpy.mockRestore();
     }
 
-    expect(tools).toHaveLength(12);
+    expect(tools).toHaveLength(13);
     if (cleanup) await cleanup();
   });
 });

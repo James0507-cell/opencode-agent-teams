@@ -13,6 +13,7 @@ export class FakeRuntime implements TeamRuntime {
   readonly prompts: PromptInput[] = [];
   readonly interrupts: string[] = [];
   readonly removedSessions: string[] = [];
+  readonly lastReplies = new Map<string, string>();
   failNextPrompt = false;
   failNextCreate = false;
   failNextInterrupt = false;
@@ -82,6 +83,10 @@ export class FakeRuntime implements TeamRuntime {
     }
     this.interrupts.push(sessionID);
     return { interrupted: this.interruptResult };
+  }
+
+  async getLastAssistantText(sessionID: string): Promise<string | undefined> {
+    return this.lastReplies.get(sessionID);
   }
 
   async removeSession(sessionID: string): Promise<void> {

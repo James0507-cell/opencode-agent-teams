@@ -15,6 +15,14 @@ export interface ModelRef {
   variant?: string;
 }
 
+export interface TokenUsage {
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 export interface TeamConfig {
   /** Opt-in switch. The plugin can be installed while disabled. */
   enabled: boolean;
@@ -26,6 +34,8 @@ export interface TeamConfig {
   maxMessageBytes: number;
   /** Maximum retained messages per team. Queued messages are never dropped. */
   maxMessages: number;
+  /** Per-member cost cap in USD; 0 disables the guard. */
+  maxMemberCostUsd: number;
   /** Agent used when `team_spawn` omits `agent`. */
   defaultAgent: string;
   /** Default delivery when `team_send` omits `delivery`. */
@@ -60,6 +70,16 @@ export interface TeamMember {
   lastEventSeq?: number;
   /** Last execution failure message, cleared when a new turn starts. */
   lastError?: string;
+  /** Latest known cost in USD. */
+  cost?: number;
+  /** Latest known token usage. */
+  tokens?: TokenUsage;
+  /** When usage was last refreshed. */
+  usageUpdatedAt?: number;
+  /** Set once the member crosses the configured cost cap. */
+  budgetExceeded?: boolean;
+  /** Optional JSON Schema for the member's final result. */
+  resultSchema?: Record<string, unknown>;
 }
 
 export interface TaskOwner {
@@ -126,6 +146,7 @@ export interface SpawnInput {
   task: string;
   description?: string;
   model?: ModelRef;
+  resultSchema?: Record<string, unknown>;
 }
 
 export interface SendInput {
@@ -174,6 +195,10 @@ export interface TeamSummary {
     status: MemberStatus;
     description: string;
     lastError?: string;
+    cost?: number;
+    tokens?: TokenUsage;
+    budgetExceeded?: boolean;
+    hasResultSchema?: boolean;
   }>;
   capacity: {
     running: number;
@@ -201,6 +226,15 @@ export interface WaitResult {
   timedOut: boolean;
   aborted: boolean;
   team: TeamSummary;
+}
+
+export interface TeamResult {
+  name: string;
+  sessionID: string;
+  text: string;
+  json?: unknown;
+  valid: boolean;
+  errors?: Array<{ path: string; message: string }>;
 }
 
 export class TeamError extends Error {

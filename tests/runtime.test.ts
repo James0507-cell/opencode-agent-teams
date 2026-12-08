@@ -9,6 +9,7 @@ function makeContext() {
     createOptions: [] as unknown[],
     prompt: [] as unknown[],
     promptOptions: [] as unknown[],
+    context: [] as unknown[],
     interrupt: [] as unknown[],
     interruptOptions: [] as unknown[],
     remove: [] as unknown[],
@@ -55,6 +56,19 @@ function makeContext() {
         calls.prompt.push(input);
         calls.promptOptions.push(options);
         return { id: "inbox_1" };
+      },
+      context: async (input: unknown) => {
+        calls.context.push(input);
+        return [
+          { type: "assistant", content: [{ type: "text", text: "first" }] },
+          {
+            type: "assistant",
+            content: [
+              { type: "reasoning", text: "ignore" },
+              { type: "text", text: "final" },
+            ],
+          },
+        ];
       },
       interrupt: async (input: unknown, options: unknown) => {
         calls.interrupt.push(input);
@@ -154,6 +168,15 @@ describe("OpenCode runtime adapter", () => {
       metadata: { teamID: "ses_lead" },
     });
     expect(calls.promptOptions[0]).toBeUndefined();
+  });
+
+  test("reads the last assistant text from session context", async () => {
+    const { ctx, calls } = makeContext();
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    const text = await runtime.getLastAssistantText("ses_child");
+    expect(text).toBe("final");
+    expect(calls.context[0]).toMatchObject({ sessionID: "ses_child" });
   });
 
   test("interrupts and removes sessions with the signal", async () => {
