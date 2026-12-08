@@ -1,6 +1,6 @@
 # ADR 0006: Defer the TUI part; keep tool-based observability for 0.2.0
 
-**Status:** Accepted
+**Status:** Superseded by [ADR 0008](0008-adopt-rpc-and-tui.md) in 0.3.0
 **Date:** 2026-12-08
 
 ## Context
