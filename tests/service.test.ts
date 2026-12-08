@@ -1337,6 +1337,59 @@ describe("team service", () => {
     expect(runtime.sessions.has(reviewer.member.sessionID)).toBe(false);
   });
 
+  test("keeps a member's worktree unless removal is requested", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+      worktree: true,
+    });
+    const directory = reviewer.member.worktree!;
+
+    const removed = await service.removeMember("ses_lead", "reviewer");
+    expect(removed.worktreeRemoved).toBeUndefined();
+    expect(removed.worktreeRemoveError).toBeUndefined();
+    expect(runtime.removedWorktrees).toEqual([]);
+    expect((await store.get("ses_lead"))?.members[0]?.worktree).toBe(directory);
+  });
+
+  test("removes a member's worktree when requested", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+      worktree: true,
+    });
+    const directory = reviewer.member.worktree!;
+
+    const removed = await service.removeMember("ses_lead", "reviewer", {
+      removeWorktree: true,
+    });
+    expect(removed.worktreeRemoved).toBe(directory);
+    expect(removed.worktreeRemoveError).toBeUndefined();
+    expect(runtime.removedWorktrees).toEqual([directory]);
+  });
+
+  test("reports a worktree removal failure without failing member removal", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+      worktree: true,
+    });
+    runtime.failNextWorktreeRemove = true;
+
+    const removed = await service.removeMember("ses_lead", "reviewer", {
+      removeWorktree: true,
+    });
+    expect(removed.member.status).toBe("removed");
+    expect(removed.worktreeRemoved).toBeUndefined();
+    expect(removed.worktreeRemoveError).toContain(
+      "simulated worktree remove failure",
+    );
+    expect(runtime.removedWorktrees).toEqual([]);
+  });
+
   test("disbands a team and interrupts active members", async () => {
     const { runtime, store, service } = setup();
     const one = await service.spawn("ses_lead", { name: "one", task: "One" });
@@ -1345,13 +1398,76 @@ describe("team service", () => {
     const result = await service.disband("ses_lead");
     expect(result.interrupted.sort()).toEqual(["one", "two"]);
     expect(result.deletedSessions).toEqual([]);
+    expect(result.removedWorktrees).toEqual([]);
     expect(runtime.removedSessions).toEqual([]);
+    expect(runtime.removedWorktrees).toEqual([]);
     expect(runtime.interrupts.sort()).toEqual(
       [one.member.sessionID, two.member.sessionID].sort(),
     );
     expect(await store.get("ses_lead")).toBeUndefined();
     await expect(service.list(one.member.sessionID)).rejects.toThrow(TeamError);
     await expect(service.disband("ses_lead")).rejects.toThrow(TeamError);
+  });
+
+  test("removes recorded worktrees on disband only when requested", async () => {
+    const { runtime, service } = setup();
+    const one = await service.spawn("ses_lead", {
+      name: "one",
+      task: "One",
+      worktree: true,
+    });
+    const two = await service.spawn("ses_lead", {
+      name: "two",
+      task: "Two",
+      worktree: true,
+    });
+    const directories = [one.member.worktree!, two.member.worktree!];
+
+    const result = await service.disband("ses_lead", {
+      removeWorktrees: true,
+    });
+    expect(result.removedWorktrees.sort()).toEqual([...directories].sort());
+    expect(runtime.removedWorktrees.sort()).toEqual([...directories].sort());
+    expect(result.errors).toEqual([]);
+  });
+
+  test("keeps recorded worktrees by default on disband", async () => {
+    const { runtime, service } = setup();
+    const one = await service.spawn("ses_lead", {
+      name: "one",
+      task: "One",
+      worktree: true,
+    });
+
+    const result = await service.disband("ses_lead");
+    expect(one.member.worktree).toBeDefined();
+    expect(result.removedWorktrees).toEqual([]);
+    expect(runtime.removedWorktrees).toEqual([]);
+  });
+
+  test("reports worktree removal failures during disband", async () => {
+    const { runtime, service } = setup();
+    const one = await service.spawn("ses_lead", {
+      name: "one",
+      task: "One",
+      worktree: true,
+    });
+    const two = await service.spawn("ses_lead", {
+      name: "two",
+      task: "Two",
+      worktree: true,
+    });
+    runtime.failNextWorktreeRemove = true;
+
+    const result = await service.disband("ses_lead", {
+      removeWorktrees: true,
+    });
+    expect(result.removedWorktrees).toHaveLength(1);
+    expect(result.removedWorktrees[0]).toBe(two.member.worktree!);
+    expect(runtime.removedWorktrees).toEqual([two.member.worktree!]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain(one.member.name);
+    expect(result.errors[0]).toContain("simulated worktree remove failure");
   });
 
   test("deletes child sessions only when disband requests it", async () => {

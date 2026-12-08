@@ -167,6 +167,70 @@ describe("team tools", () => {
     expect(undeliverable.error.code).toBe("MEMBER_NOT_FOUND");
   });
 
+  test("cleans up worktrees only when the tool flags request it", async () => {
+    const { runtime, permissions, call } = setup();
+    const first = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Review",
+        worktree: true,
+      }),
+    );
+    const kept = parse(
+      await call("team_remove", {
+        name: "reviewer",
+        generation: first.team.generation,
+      }),
+    );
+    expect(kept.worktreeRemoved).toBeUndefined();
+    expect(runtime.removedWorktrees).toEqual([]);
+
+    const second = parse(
+      await call("team_spawn", {
+        name: "tester",
+        task: "Test",
+        worktree: true,
+      }),
+    );
+    const removed = parse(
+      await call("team_remove", {
+        name: "tester",
+        generation: second.team.generation,
+        remove_worktree: true,
+      }),
+    );
+    expect(removed.worktreeRemoved).toBe(second.member.worktree);
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["remove"],
+      metadata: { name: "tester", removeWorktree: true },
+    });
+
+    const third = parse(
+      await call("team_spawn", {
+        name: "builder",
+        task: "Build",
+        worktree: true,
+      }),
+    );
+    const disbanded = parse(
+      await call("team_disband", {
+        generation: third.team.generation,
+        remove_worktrees: true,
+      }),
+    );
+    // The removed tester's worktree was already cleaned; the worktree kept by
+    // the first remove and the builder's worktree are cleaned at disband.
+    expect(disbanded.removedWorktrees.sort()).toEqual(
+      [first.member.worktree, third.member.worktree].sort(),
+    );
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["disband"],
+      metadata: { removeWorktrees: true },
+    });
+  });
+
   test("applies a task compare-and-set and exposes stale revisions", async () => {
     const { permissions, call } = setup();
     const created = parse(

@@ -702,13 +702,20 @@ export class TeamService {
   async removeMember(
     actorSessionID: string,
     rawTarget: string,
-    options?: { signal?: AbortSignal; deleteSession?: boolean; generation?: string },
+    options?: {
+      signal?: AbortSignal;
+      deleteSession?: boolean;
+      removeWorktree?: boolean;
+      generation?: string;
+    },
   ): Promise<{
     member: TeamMember;
     releasedTasks: string[];
     failedMessages: number;
     interruptError?: string;
     sessionDeleteError?: string;
+    worktreeRemoved?: string;
+    worktreeRemoveError?: string;
     summary: TeamSummary;
   }> {
     throwIfAborted(options?.signal);
@@ -737,6 +744,8 @@ export class TeamService {
 
     throwIfAborted(options?.signal);
 
+    let worktreeRemoved: string | undefined;
+    let worktreeRemoveError: string | undefined;
     const removed = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
@@ -748,6 +757,22 @@ export class TeamService {
         throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
       }
       const cleanup = this.markMemberRemoved(current, member);
+      if (
+        options?.removeWorktree &&
+        member.worktree &&
+        !options.signal?.aborted
+      ) {
+        const directory = member.worktree;
+        try {
+          await this.runtime.removeWorktree(directory, options.signal);
+          worktreeRemoved = directory;
+          // The recorded path is no longer valid. Keep it on failure so a later
+          // disband can retry and report the same problem.
+          member.worktree = undefined;
+        } catch (error) {
+          worktreeRemoveError = String(error);
+        }
+      }
       current.updatedAt = this.now();
       await this.store.put(current);
       this.notifier.notify(current.id);
@@ -768,18 +793,26 @@ export class TeamService {
       ...removed.cleanup,
       ...(interruptError ? { interruptError } : {}),
       ...(sessionDeleteError ? { sessionDeleteError } : {}),
+      ...(worktreeRemoved ? { worktreeRemoved } : {}),
+      ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
       summary: removed.summary,
     };
   }
 
   async disband(
     actorSessionID: string,
-    options?: { signal?: AbortSignal; deleteSessions?: boolean; generation?: string },
+    options?: {
+      signal?: AbortSignal;
+      deleteSessions?: boolean;
+      removeWorktrees?: boolean;
+      generation?: string;
+    },
   ): Promise<{
     teamID: string;
     members: number;
     interrupted: string[];
     deletedSessions: string[];
+    removedWorktrees: string[];
     errors: string[];
   }> {
     throwIfAborted(options?.signal);
@@ -850,11 +883,31 @@ export class TeamService {
       }
     }
 
+    const removedWorktrees: string[] = [];
+    if (options?.removeWorktrees && !options.signal?.aborted) {
+      const seen = new Set<string>();
+      for (const member of removed.members) {
+        if (!member.worktree || seen.has(member.worktree)) continue;
+        if (options.signal?.aborted) break;
+        seen.add(member.worktree);
+        try {
+          await this.runtime.removeWorktree(
+            member.worktree,
+            options.signal,
+          );
+          removedWorktrees.push(member.worktree);
+        } catch (error) {
+          errors.push(`${member.name} worktree: ${String(error)}`);
+        }
+      }
+    }
+
     return {
       teamID: removed.teamID,
       members: removed.members.length,
       interrupted,
       deletedSessions,
+      removedWorktrees,
       errors,
     };
   }

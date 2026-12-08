@@ -179,6 +179,11 @@ const REMOVE_INPUT: Record<string, unknown> = {
       description:
         "Also delete the child session (destructive). Defaults to false, leaving the session and its transcript intact.",
     },
+    remove_worktree: {
+      type: "boolean",
+      description:
+        "Also remove the member's recorded Git worktree. Defaults to false, preserving uncommitted work.",
+    },
   },
   required: ["name", "generation"],
   additionalProperties: false,
@@ -195,6 +200,11 @@ const DISBAND_INPUT: Record<string, unknown> = {
       type: "boolean",
       description:
         "Also delete every teammate child session (destructive). Defaults to false, leaving sessions and transcripts intact.",
+    },
+    remove_worktrees: {
+      type: "boolean",
+      description:
+        "Also remove every recorded teammate Git worktree. Defaults to false, preserving uncommitted work; failures are reported.",
     },
   },
   required: ["generation"],
@@ -429,7 +439,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_list",
     description:
-      "Show the team roster, member status, task counts, message counts, and write-scope warnings. Safe to call from the lead or any teammate. Single server process; all members share one checkout; write scopes are advisory.",
+      "Show the team roster, member status, task counts, message counts, and write-scope warnings. Safe to call from the lead or any teammate. Single server process; members share one checkout unless they were spawned in an isolated worktree, whose path is shown per member. Write scopes are advisory.",
     input: { type: "object", properties: {}, additionalProperties: false },
     execute: async (_input, context) =>
       guarded(async () => ({ ok: true, team: await service.list(context.sessionID) })),
@@ -546,12 +556,13 @@ export function registerTeamTools(
   editor.add({
     name: "team_remove",
     description:
-      "Remove a teammate from the roster. Lead-only. Interrupts an active turn, releases its in-progress tasks, and fails queued messages addressed to it. The child session remains unless delete_session is true.",
+      "Remove a teammate from the roster. Lead-only. Interrupts an active turn, releases its in-progress tasks, and fails queued messages addressed to it. The child session and worktree remain unless delete_session or remove_worktree is true.",
     input: REMOVE_INPUT,
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["remove"], {
         name: input.name,
         deleteSession: input.delete_session === true,
+        removeWorktree: input.remove_worktree === true,
         generation: input.generation,
       });
       return guarded(async () => {
@@ -560,9 +571,12 @@ export function registerTeamTools(
         });
         const deleteSession =
           optionalBoolean(input.delete_session, "delete_session") ?? false;
+        const removeWorktree =
+          optionalBoolean(input.remove_worktree, "remove_worktree") ?? false;
         const result = await service.removeMember(context.sessionID, input.name, {
           signal: context.signal,
           deleteSession,
+          removeWorktree,
           generation,
         });
         return { ok: true, ...result };
@@ -573,11 +587,12 @@ export function registerTeamTools(
   editor.add({
     name: "team_disband",
     description:
-      "Disband the team. Lead-only. Attempts to interrupt every non-removed member and deletes the shared roster, tasks, and messages. Child sessions remain unless delete_sessions is true.",
+      "Disband the team. Lead-only. Attempts to interrupt every non-removed member and deletes the shared roster, tasks, and messages. Child sessions and worktrees remain unless delete_sessions or remove_worktrees is true.",
     input: DISBAND_INPUT,
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["disband"], {
         deleteSessions: input.delete_sessions === true,
+        removeWorktrees: input.remove_worktrees === true,
         generation: input.generation,
       });
       return guarded(async () => {
@@ -586,9 +601,12 @@ export function registerTeamTools(
         });
         const deleteSessions =
           optionalBoolean(input.delete_sessions, "delete_sessions") ?? false;
+        const removeWorktrees =
+          optionalBoolean(input.remove_worktrees, "remove_worktrees") ?? false;
         const result = await service.disband(context.sessionID, {
           signal: context.signal,
           deleteSessions,
+          removeWorktrees,
           generation,
         });
         return { ok: true, ...result };
