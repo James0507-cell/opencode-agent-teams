@@ -179,6 +179,12 @@ function TeamBody(props: {
         {state().taskCounts.in_progress} doing / {state().taskCounts.completed}{" "}
         done · messages {messageCount(state())}
       </text>
+      <scrollbox
+        flexGrow={1}
+        width="100%"
+        stickyScroll={true}
+        stickyStart="top"
+      >
       <text fg={props.theme.text.muted} width="100%">
         {" "}
       </text>
@@ -240,6 +246,7 @@ function TeamBody(props: {
           </text>
         </Show>
       </Show>
+      </scrollbox>
 
       <text fg={props.theme.text.muted} width="100%" wrapMode="none" truncate>
         updated {updated()}
