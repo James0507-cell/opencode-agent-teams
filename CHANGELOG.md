@@ -27,6 +27,10 @@ All notable changes to this project are documented here.
 - The TUI plugin uses the distinct id `opencode-agent-teams.tui` and passes the session location with RPC calls.
 - Docs cover usage/budgets/results, RPC/TUI, worktree isolation, and the no-fork decision.
 
+### Fixed
+
+- Live `session.usage.updated` events report cache counters as `tokens.cache.{read,write}`; the handler now normalizes them to `cacheRead`/`cacheWrite` instead of storing a malformed token shape. The usage test now uses the real event payload.
+
 ### Tests
 
 - Expanded to 167 tests / 644 expectations across 13 files, including worktree isolation and recovery, context seeding and truncation, agent policy, usage/budget, structured results, RPC projection, and TUI module loading.
