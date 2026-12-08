@@ -198,7 +198,8 @@ export class TeamService {
       allowEmpty: true,
     });
     const requestedModel = optionalModel(input.model);
-    const requestedWorktree = optionalBoolean(input.worktree, "worktree") ?? false;
+    const requestedWorktree =
+      optionalBoolean(input.worktree, "worktree") ?? false;
     const requestedResultSchema = optionalJsonObject(
       input.resultSchema,
       "resultSchema",
