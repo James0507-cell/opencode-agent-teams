@@ -223,6 +223,7 @@ A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface. A
 | Worktree cleanup `remove_worktree: true` | PASS |
 | Agent-policy rejection (`explore`) | PASS — `AGENT_MISSING_TEAM_TOOLS` with the missing tool list; no child or member created, then `general` spawned successfully |
 | Structured result, valid | PASS — `team_result` returned `valid:true`, `json.answer:42` |
+| Structured result with `$id`, final main | PASS — `valid:true`, `json.answer:7` |
 | Structured result, invalid | PASS — `valid:false`, `errors:[{path:"/answer",message:"must be number"}]` |
 | Usage regression | PASS — `cost`, `tokens`, and `hasResultSchema` visible; usage can lag one refresh |
 | Cost guard | **BLOCKED** — the test provider reports `cost: 0` for every session, so a `$0.000001` cap cannot trip; automated tests cover the guard |
@@ -236,10 +237,11 @@ Worktree isolation and cleanup were live-tested in a scratch Git repository:
 `team_spawn({worktree:true})` placed the child in the worktree, and
 `team_remove({remove_worktree:true})` removed it and reported the directory.
 
-Agent policy, structured results, and usage were live-tested on the pre-merge
-`9546559` snapshot; the merged code paths are unchanged. The TUI command was
-opened in a real terminal and rendered both the no-team state and a live
-one-member roster with generation, counts, status, and cost.
+Agent policy and usage were live-tested on the pre-merge `9546559` snapshot;
+the merged code paths are unchanged. Structured results, including a schema
+with `$id`, were revalidated on final main. The TUI command was opened in a real
+terminal and rendered both the no-team state and a live one-member roster with
+generation, counts, status, and cost.
 
 ### 3.7 Remaining live tests
 

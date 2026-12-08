@@ -181,6 +181,11 @@ Remaining live checks: structured-result validation, cost-guard trip, and intera
 | `b499351` | Merge the read-only RPC and TUI branch. |
 | `7ee1b8a` | Merge optional teammate worktree isolation. |
 | `0df375a` | Merge optional parent-context handoff. |
+| `a825272` | Release 0.3.0 (version, README, docs). |
+| `904c038` | Record live QA for structured results, usage, policy, and TUI. |
+| `3f8e696` | Normalize live usage-event cache counters. |
+| `92eac47` | Address final review findings. |
+| `3b271b3` | Reflect the review fixes in docs and counts. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
