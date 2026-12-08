@@ -143,8 +143,12 @@ const INTERRUPT_INPUT: Record<string, unknown> = {
       type: "string",
       description: "Teammate name to interrupt. Lead-only.",
     },
+    generation: {
+      type: "string",
+      description: "The team generation from team_list. Stale generations are rejected.",
+    },
   },
-  required: ["to"],
+  required: ["to", "generation"],
   additionalProperties: false,
 };
 
@@ -155,25 +159,34 @@ const REMOVE_INPUT: Record<string, unknown> = {
       type: "string",
       description: "Teammate name to remove from the roster. Lead-only.",
     },
+    generation: {
+      type: "string",
+      description: "The team generation from team_list. Stale generations are rejected.",
+    },
     delete_session: {
       type: "boolean",
       description:
         "Also delete the child session (destructive). Defaults to false, leaving the session and its transcript intact.",
     },
   },
-  required: ["name"],
+  required: ["name", "generation"],
   additionalProperties: false,
 };
 
 const DISBAND_INPUT: Record<string, unknown> = {
   type: "object",
   properties: {
+    generation: {
+      type: "string",
+      description: "The team generation from team_list. Stale generations are rejected.",
+    },
     delete_sessions: {
       type: "boolean",
       description:
         "Also delete every teammate child session (destructive). Defaults to false, leaving sessions and transcripts intact.",
     },
   },
+  required: ["generation"],
   additionalProperties: false,
 };
 
@@ -469,12 +482,17 @@ export function registerTeamTools(
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["interrupt"], {
         target: input.to,
+        generation: input.generation,
       });
       return guarded(async () => {
+        const generation = requireString(input.generation, "generation", {
+          maxLength: 64,
+        });
         const result = await service.interrupt(
           context.sessionID,
           input.to,
           context.signal,
+          generation,
         );
         return {
           ok: true,
@@ -495,13 +513,18 @@ export function registerTeamTools(
       await assertPermission(permission, context, "team", ["remove"], {
         name: input.name,
         deleteSession: input.delete_session === true,
+        generation: input.generation,
       });
       return guarded(async () => {
+        const generation = requireString(input.generation, "generation", {
+          maxLength: 64,
+        });
         const deleteSession =
           optionalBoolean(input.delete_session, "delete_session") ?? false;
         const result = await service.removeMember(context.sessionID, input.name, {
           signal: context.signal,
           deleteSession,
+          generation,
         });
         return { ok: true, ...result };
       });
@@ -511,18 +534,23 @@ export function registerTeamTools(
   editor.add({
     name: "team_disband",
     description:
-      "Disband the team. Lead-only. Interrupts active teammates and deletes the shared roster, tasks, and messages. Child sessions remain unless delete_sessions is true.",
+      "Disband the team. Lead-only. Attempts to interrupt every non-removed member and deletes the shared roster, tasks, and messages. Child sessions remain unless delete_sessions is true.",
     input: DISBAND_INPUT,
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["disband"], {
         deleteSessions: input.delete_sessions === true,
+        generation: input.generation,
       });
       return guarded(async () => {
+        const generation = requireString(input.generation, "generation", {
+          maxLength: 64,
+        });
         const deleteSessions =
           optionalBoolean(input.delete_sessions, "delete_sessions") ?? false;
         const result = await service.disband(context.sessionID, {
           signal: context.signal,
           deleteSessions,
+          generation,
         });
         return { ok: true, ...result };
       });

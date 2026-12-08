@@ -555,10 +555,17 @@ export class TeamService {
     actorSessionID: string,
     rawTarget: string,
     signal?: AbortSignal,
+    generation?: string,
   ): Promise<{ member: TeamMember; interrupted: boolean; summary: TeamSummary }> {
     throwIfAborted(signal);
     const targetName = requireString(rawTarget, "to", { maxLength: 32 });
     const team = await this.resolveTeam(actorSessionID, false);
+    if (generation && generation !== team.generation) {
+      throw new TeamError(
+        "TEAM_GENERATION_CHANGED",
+        "The team was disbanded or re-created. Re-read the roster and retry.",
+      );
+    }
     const expectedGeneration = team.generation;
     const actor = this.actorFor(team, actorSessionID);
     this.requireLead(actor);
@@ -604,7 +611,7 @@ export class TeamService {
   async removeMember(
     actorSessionID: string,
     rawTarget: string,
-    options?: { signal?: AbortSignal; deleteSession?: boolean },
+    options?: { signal?: AbortSignal; deleteSession?: boolean; generation?: string },
   ): Promise<{
     member: TeamMember;
     releasedTasks: string[];
@@ -616,6 +623,12 @@ export class TeamService {
     throwIfAborted(options?.signal);
     const targetName = requireString(rawTarget, "name", { maxLength: 32 });
     const team = await this.resolveTeam(actorSessionID, false);
+    if (options?.generation && options.generation !== team.generation) {
+      throw new TeamError(
+        "TEAM_GENERATION_CHANGED",
+        "The team was disbanded or re-created. Re-read the roster and retry.",
+      );
+    }
     const expectedGeneration = team.generation;
     this.requireLead(this.actorFor(team, actorSessionID));
     const snapshot = this.findActiveMember(team, targetName);
@@ -670,7 +683,7 @@ export class TeamService {
 
   async disband(
     actorSessionID: string,
-    options?: { signal?: AbortSignal; deleteSessions?: boolean },
+    options?: { signal?: AbortSignal; deleteSessions?: boolean; generation?: string },
   ): Promise<{
     teamID: string;
     members: number;
@@ -680,6 +693,12 @@ export class TeamService {
   }> {
     throwIfAborted(options?.signal);
     const team = await this.resolveTeam(actorSessionID, false);
+    if (options?.generation && options.generation !== team.generation) {
+      throw new TeamError(
+        "TEAM_GENERATION_CHANGED",
+        "The team was disbanded or re-created. Re-read the roster and retry.",
+      );
+    }
     const expectedGeneration = team.generation;
     this.requireLead(this.actorFor(team, actorSessionID));
 

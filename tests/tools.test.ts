@@ -124,7 +124,10 @@ describe("team tools", () => {
     expect(runtime.prompts.at(-1)?.sessionID).toBe("ses_lead");
 
     const removed = parse(
-      await call("team_remove", { name: "reviewer" }),
+      await call("team_remove", {
+        name: "reviewer",
+        generation: spawned.team.generation,
+      }),
     );
     expect(removed.ok).toBe(true);
     expect(removed.member.status).toBe("removed");
@@ -256,7 +259,10 @@ describe("team tools", () => {
     );
 
     const interrupted = parse(
-      await call("team_interrupt", { to: "one" }),
+      await call("team_interrupt", {
+        to: "one",
+        generation: first.team.generation,
+      }),
     );
     expect(interrupted.ok).toBe(true);
     expect(permissions.at(-1)).toMatchObject({
@@ -268,6 +274,7 @@ describe("team tools", () => {
     const removed = parse(
       await call("team_remove", {
         name: "one",
+        generation: first.team.generation,
         delete_session: true,
       }),
     );
@@ -297,7 +304,21 @@ describe("team tools", () => {
       resources: ["task:delete"],
     });
 
-    const disbanded = parse(await call("team_disband", { delete_sessions: true }));
+    const stale = parse(
+      await call("team_remove", {
+        name: "two",
+        generation: "stale-generation",
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.error.code).toBe("TEAM_GENERATION_CHANGED");
+
+    const disbanded = parse(
+      await call("team_disband", {
+        generation: first.team.generation,
+        delete_sessions: true,
+      }),
+    );
     expect(disbanded.ok).toBe(true);
     expect(disbanded.deletedSessions.sort()).toEqual(["one", "two"]);
     expect(runtime.removedSessions).toContain(second.member.sessionID);
@@ -387,7 +408,9 @@ describe("team tools", () => {
       await call("team_spawn", { name: "reviewer", task: "Review" }),
     );
 
-    const disbanded = parse(await call("team_disband", {}));
+    const disbanded = parse(
+      await call("team_disband", { generation: spawned.team.generation }),
+    );
     expect(disbanded.ok).toBe(true);
     expect(disbanded.teamID).toBe("ses_lead");
     expect(disbanded.interrupted).toEqual(["reviewer"]);

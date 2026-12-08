@@ -242,6 +242,7 @@ When `id` is present, the other filters are ignored.
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `to` | string | yes | Active teammate name. |
+| `generation` | string | yes | The team generation from `team_list`. Stale generations are rejected. |
 
 ### Result
 
@@ -258,7 +259,7 @@ When `id` is present, the other filters are ignored.
 
 ### Errors
 
-`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `INTERRUPT_FAILED`, `ABORTED`.
+`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `INTERRUPT_FAILED`, `ABORTED`, `TEAM_GENERATION_CHANGED`, `INVALID_ARGUMENT`.
 
 ---
 
@@ -273,6 +274,7 @@ When `id` is present, the other filters are ignored.
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `name` | string | yes | Active teammate name to remove. |
+| `generation` | string | yes | The team generation from `team_list`. Stale generations are rejected. |
 | `delete_session` | boolean | no | Also delete the child session. Defaults to `false`, leaving the session and transcript intact. |
 
 ### Result
@@ -304,7 +306,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 ### Errors
 
-`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `ABORTED`.
+`TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`, `INVALID_ARGUMENT`.
 
 ---
 
@@ -318,6 +320,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
+| `generation` | string | yes | The team generation from `team_list`. Stale generations are rejected. |
 | `delete_sessions` | boolean | no | Also delete every teammate child session. Defaults to `false`, leaving sessions and transcripts intact. |
 
 ### Result
@@ -343,7 +346,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 ### Errors
 
-`TEAM_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `ABORTED`.
+`TEAM_NOT_FOUND`, `TEAM_LEAD_ONLY`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`, `INVALID_ARGUMENT`.
 
 ---
 
