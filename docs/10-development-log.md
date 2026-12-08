@@ -106,6 +106,12 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Resync could not recover missed busy/completion events. | Uses `time.busy`/`time.idle` and `outcome`, applied only if no newer event arrived. |
 | A deleted lead session left an orphaned team after restart. | Hydrate/resync verify the lead and remove the record. |
 | A transient 404 could wipe roster state. | Missing lookups are retried once before removal; transient errors are ignored. |
+| Completed tasks could gain incomplete dependencies. | Reject blocked_by edits that add incomplete deps to a completed task. |
+| Reopening a blocker with a completed dependent left invalid work. | Reopen rejects in-progress or completed dependents. |
+| Empty optional descriptions were rejected. | Optional descriptions allow empty and can be cleared. |
+| A future-schema record could be overwritten by team creation. | Unsupported/corrupt records are reported and never overwritten. |
+| A legacy team without location could be deleted by another location. | Legacy teams are adopted only when their lead is visible; otherwise skipped. |
+| Cross-location team tools could resolve another location's team. | Resolve now rejects mismatched locations. |
 | Spawn persistence failure orphaned a child session. | Best-effort session removal with `SPAWN_STORE_FAILED`. |
 | A second notifier waiter replaced the first waiter's set. | Waiter sets are shared per team. |
 
@@ -152,6 +158,8 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `60bb638` | Log the final reconciliation commit. |
 | `54755dc` | Refresh model-facing task and wait descriptions. |
 | `278e4c8` | Align CAS, lead verification, and dependent rules with code. |
+| `c335748` | Close remaining P1 review findings. |
+| `a7c3cc8` | Document dependency, description, schema, and location rules. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
