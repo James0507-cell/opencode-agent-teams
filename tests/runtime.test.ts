@@ -44,7 +44,6 @@ function makeContext() {
           parentID: "ses_parent",
           title: "Child session",
           agent: "general",
-          ...(sessionID === "ses_done" ? { outcome: "succeeded" as const } : {}),
         };
       },
       create: async (input: unknown, options: unknown) => {
@@ -93,10 +92,6 @@ describe("OpenCode runtime adapter", () => {
       parentID: "ses_parent",
       title: "Child session",
       agent: "general",
-    });
-    expect(await runtime.getSession("ses_done")).toMatchObject({
-      id: "ses_done",
-      outcome: "succeeded",
     });
     expect(await runtime.getSession("missing")).toBeUndefined();
     await expect(runtime.getSession("broken")).rejects.toThrow();

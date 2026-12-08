@@ -12,7 +12,7 @@ All notable changes to this project are documented here.
 - `maxMessages` retention setting (default 200); queued messages are never pruned.
 - Restart reconciliation that verifies member sessions and releases tasks from confirmed-missing sessions.
 - Event-stream reconnect with exponential backoff and post-reconnect status resync.
-- Event ordering by `created` timestamp plus durable sequence; `session.status` is the primary activity signal and a failed status survives a following idle.
+- Event ordering by `created` timestamp plus durable sequence; `session.status` is the primary activity signal, a failed status survives a following idle, and the failure message is exposed as `lastError` until the next turn.
 - Stable prompt IDs for assignments and messages, plus abort-signal propagation into session create/prompt/interrupt/remove.
 - Task-list description truncation and write-scope count/length limits.
 - Wrapped task permissions with coarse resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`) so "always allow" does not re-prompt per target or task ID.

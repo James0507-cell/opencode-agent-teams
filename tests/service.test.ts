@@ -381,6 +381,15 @@ describe("team service", () => {
       type: "session.execution.succeeded",
       created: 200,
       data: { sessionID: child },
+      durable: { seq: 9 },
+    });
+    team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("failed");
+
+    await service.handleEvent({
+      type: "session.execution.succeeded",
+      created: 200,
+      data: { sessionID: child },
       durable: { seq: 11 },
     });
     team = await store.get("ses_lead");
@@ -421,7 +430,7 @@ describe("team service", () => {
     expect(team?.members[0]?.lastError).toBeUndefined();
   });
 
-  test("resync reflects session outcomes and removes deleted sessions", async () => {
+  test("resync removes deleted sessions without guessing running status", async () => {
     const { runtime, store, service } = setup();
     const done = await service.spawn("ses_lead", {
       name: "done",
@@ -438,11 +447,6 @@ describe("team service", () => {
       action: "claim",
     });
 
-    const session = runtime.sessions.get(done.member.sessionID)!;
-    runtime.sessions.set(done.member.sessionID, {
-      ...session,
-      outcome: "succeeded",
-    });
     runtime.sessions.delete(gone.member.sessionID);
 
     await service.resync();
@@ -450,12 +454,13 @@ describe("team service", () => {
     const team = await store.get("ses_lead");
     expect(
       team?.members.find((member) => member.name === "done")?.status,
-    ).toBe("inactive");
+    ).toBe("running");
     expect(
       team?.members.find((member) => member.name === "gone")?.status,
     ).toBe("removed");
     expect(team?.tasks[0]?.status).toBe("pending");
     expect(team?.tasks[0]?.owner).toBeUndefined();
+    expect(done.member.status).toBe("running");
   });
 
   test("reconnects the event stream and resyncs after a failure", async () => {
@@ -472,8 +477,6 @@ describe("team service", () => {
       task: "Review",
     });
     const child = reviewer.member.sessionID;
-    const session = runtime.sessions.get(child)!;
-    runtime.sessions.set(child, { ...session, outcome: "succeeded" });
 
     let attempts = 0;
     const ctx = {
@@ -488,6 +491,11 @@ describe("team service", () => {
             };
             throw new Error("simulated stream failure");
           }
+          yield {
+            type: "session.status",
+            created: 2,
+            data: { sessionID: child, status: { type: "idle" } },
+          };
           await new Promise<void>((resolve) => {
             if (options.signal?.aborted) return resolve();
             options.signal?.addEventListener("abort", () => resolve(), {

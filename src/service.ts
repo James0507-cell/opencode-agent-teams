@@ -445,47 +445,52 @@ export class TeamService {
   }> {
     throwIfAborted(options?.signal);
     const team = await this.resolveTeam(actorSessionID, false);
-    return this.locks.run(team.id, async () => {
+    this.requireLead(this.actorFor(team, actorSessionID));
+    const snapshot = this.findActiveMember(team, targetName);
+    if (!snapshot) {
+      throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
+    }
+
+    let interruptError: string | undefined;
+    if (snapshot.status === "starting" || snapshot.status === "running") {
+      try {
+        await this.runtime.interrupt(snapshot.sessionID, options?.signal);
+      } catch (error) {
+        // Removal is still correct when the session is already gone.
+        interruptError = String(error);
+      }
+    }
+
+    const removed = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
-      const actor = this.actorFor(current, actorSessionID);
-      this.requireLead(actor);
+      this.requireLead(this.actorFor(current, actorSessionID));
       const member = this.findActiveMember(current, targetName);
       if (!member) {
         throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
       }
-
-      let interruptError: string | undefined;
-      if (member.status === "starting" || member.status === "running") {
-        try {
-          await this.runtime.interrupt(member.sessionID, options?.signal);
-        } catch (error) {
-          // Removal is still correct when the session is already gone.
-          interruptError = String(error);
-        }
-      }
-
       const cleanup = this.markMemberRemoved(current, member);
       current.updatedAt = this.now();
       await this.store.put(current);
       this.notifier.notify(current.id);
-
-      let sessionDeleteError: string | undefined;
-      if (options?.deleteSession) {
-        try {
-          await this.runtime.removeSession(member.sessionID, options.signal);
-        } catch (error) {
-          sessionDeleteError = String(error);
-        }
-      }
-
-      return {
-        member,
-        ...cleanup,
-        ...(interruptError ? { interruptError } : {}),
-        ...(sessionDeleteError ? { sessionDeleteError } : {}),
-        summary: this.summary(current),
-      };
+      return { member, cleanup, summary: this.summary(current) };
     });
+
+    let sessionDeleteError: string | undefined;
+    if (options?.deleteSession) {
+      try {
+        await this.runtime.removeSession(removed.member.sessionID, options.signal);
+      } catch (error) {
+        sessionDeleteError = String(error);
+      }
+    }
+
+    return {
+      member: removed.member,
+      ...removed.cleanup,
+      ...(interruptError ? { interruptError } : {}),
+      ...(sessionDeleteError ? { sessionDeleteError } : {}),
+      summary: removed.summary,
+    };
   }
 
   async disband(
@@ -500,48 +505,51 @@ export class TeamService {
   }> {
     throwIfAborted(options?.signal);
     const team = await this.resolveTeam(actorSessionID, false);
-    return this.locks.run(team.id, async () => {
-      const current = await this.reload(team.id);
-      const actor = this.actorFor(current, actorSessionID);
-      this.requireLead(actor);
+    this.requireLead(this.actorFor(team, actorSessionID));
 
-      const interrupted: string[] = [];
-      const errors: string[] = [];
-      for (const member of current.members) {
-        if (member.status === "removed") continue;
-        if (member.status !== "starting" && member.status !== "running") continue;
+    const removed = await this.locks.run(team.id, async () => {
+      const current = await this.reload(team.id);
+      this.requireLead(this.actorFor(current, actorSessionID));
+      const members = [...current.members];
+      await this.store.remove(current.id);
+      this.forgetTeam(current);
+      this.notifier.notify(current.id);
+      return { teamID: current.id, members };
+    });
+
+    const interrupted: string[] = [];
+    const deletedSessions: string[] = [];
+    const errors: string[] = [];
+
+    for (const member of removed.members) {
+      if (member.status === "removed") continue;
+      if (member.status !== "starting" && member.status !== "running") continue;
+      try {
+        await this.runtime.interrupt(member.sessionID, options?.signal);
+        interrupted.push(member.name);
+      } catch (error) {
+        errors.push(`${member.name}: ${String(error)}`);
+      }
+    }
+
+    if (options?.deleteSessions) {
+      for (const member of removed.members) {
         try {
-          await this.runtime.interrupt(member.sessionID, options?.signal);
-          interrupted.push(member.name);
+          await this.runtime.removeSession(member.sessionID, options.signal);
+          deletedSessions.push(member.name);
         } catch (error) {
           errors.push(`${member.name}: ${String(error)}`);
         }
       }
+    }
 
-      await this.store.remove(current.id);
-      this.forgetTeam(current);
-      this.notifier.notify(current.id);
-
-      const deletedSessions: string[] = [];
-      if (options?.deleteSessions) {
-        for (const member of current.members) {
-          try {
-            await this.runtime.removeSession(member.sessionID, options.signal);
-            deletedSessions.push(member.name);
-          } catch (error) {
-            errors.push(`${member.name}: ${String(error)}`);
-          }
-        }
-      }
-
-      return {
-        teamID: current.id,
-        members: current.members.length,
-        interrupted,
-        deletedSessions,
-        errors,
-      };
-    });
+    return {
+      teamID: removed.teamID,
+      members: removed.members.length,
+      interrupted,
+      deletedSessions,
+      errors,
+    };
   }
 
   async createTask(
@@ -655,28 +663,17 @@ export class TeamService {
       }
 
       if (
+        seq !== undefined &&
+        member.lastEventSeq !== undefined &&
+        seq <= member.lastEventSeq
+      ) {
+        this.notifier.notify(teamID);
+        return;
+      }
+      if (
         at !== undefined &&
         member.lastEventAt !== undefined &&
         at < member.lastEventAt
-      ) {
-        this.notifier.notify(teamID);
-        return;
-      }
-      if (
-        at !== undefined &&
-        member.lastEventAt === at &&
-        seq !== undefined &&
-        member.lastEventSeq !== undefined &&
-        seq <= member.lastEventSeq
-      ) {
-        this.notifier.notify(teamID);
-        return;
-      }
-      if (
-        at === undefined &&
-        seq !== undefined &&
-        member.lastEventSeq !== undefined &&
-        seq <= member.lastEventSeq
       ) {
         this.notifier.notify(teamID);
         return;
@@ -728,9 +725,9 @@ export class TeamService {
   }
 
   /**
-   * Reconcile statuses after an event-stream reconnect. Do not demote members
-   * with no outcome: they may still be running. A confirmed-missing session is
-   * removed; a completed outcome is reflected immediately.
+   * Reconcile after an event-stream reconnect. Only confirmed-missing sessions
+   * are removed; the plugin does not infer activity from a possibly stale
+   * session outcome. Future status events correct the roster.
    */
   async resync(): Promise<void> {
     const teams = await this.store.list();
@@ -753,15 +750,6 @@ export class TeamService {
         if (!session) {
           this.markMemberRemoved(team, member);
           dirty = true;
-          continue;
-        }
-        if (session.outcome) {
-          const status = session.outcome === "failed" ? "failed" : "inactive";
-          if (member.status !== status) {
-            member.status = status;
-            member.updatedAt = this.now();
-            dirty = true;
-          }
         }
       }
       if (dirty) {

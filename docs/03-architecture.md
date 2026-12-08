@@ -137,6 +137,7 @@ TeamMember {
   removedAt?: number          // set on removal or confirmed session deletion
   lastEventAt?: number        // event timestamp ordering guard
   lastEventSeq?: number       // durable event ordering guard
+  lastError?: string          // last execution failure, cleared on the next turn
 }
 
 TeamTask {

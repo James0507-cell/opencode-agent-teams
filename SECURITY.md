@@ -27,6 +27,7 @@ Include the affected version, a minimal reproduction, the impact, and any sugges
 ## Data stored
 
 - Plugin storage keeps the roster, task text, task descriptions, and message text as unencrypted JSON.
+- The last execution failure message (`lastError`) is stored (up to 500 characters) and shown in `team_list`; provider errors can contain request details, so review before sharing a roster dump.
 - Message retention is bounded by `maxMessages`; queued messages are never pruned.
 - `team_disband` deletes the team record; it does not delete child sessions or their transcripts.
 - The child's last reply is automatically delivered to the lead. Do not put secrets in a teammate's final reply.

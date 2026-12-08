@@ -14,7 +14,6 @@ export interface RuntimeSession {
   parentID?: string;
   title?: string;
   agent?: string;
-  outcome?: "succeeded" | "failed" | "interrupted";
 }
 
 export interface CreateChildInput {
@@ -74,7 +73,6 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           parentID: session.parentID,
           title: session.title,
           agent: session.agent,
-          outcome: session.outcome,
         };
       } catch (error) {
         if (isNotFoundError(error)) return undefined;
