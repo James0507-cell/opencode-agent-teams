@@ -42,6 +42,8 @@ export interface TeamConfig {
   defaultDelivery: Delivery;
   /** Default `team_wait` timeout. */
   waitTimeoutMs: number;
+  /** Character budget for `team_spawn({ seed_context: true })`. */
+  maxSeedContextChars: number;
 }
 
 export type MemberStatus =
@@ -82,6 +84,10 @@ export interface TeamMember {
   resultSchema?: Record<string, unknown>;
   /** Directory of the isolated Git worktree, when spawned with `worktree: true`. */
   worktree?: string;
+  /** True when the assignment included an excerpt of the lead's conversation. */
+  seededContext?: boolean;
+  /** Characters of parent conversation text included in the assignment. */
+  contextSeedChars?: number;
 }
 
 export interface TaskOwner {
@@ -151,6 +157,8 @@ export interface SpawnInput {
   resultSchema?: Record<string, unknown>;
   /** Create an isolated Git worktree and start the child session there. */
   worktree?: boolean;
+  /** Prepend a text-only excerpt of the lead's recent conversation. */
+  seedContext?: boolean;
 }
 
 export interface SendInput {
@@ -204,6 +212,8 @@ export interface TeamSummary {
     budgetExceeded?: boolean;
     hasResultSchema?: boolean;
     worktree?: string;
+    seededContext?: boolean;
+    contextSeedChars?: number;
   }>;
   capacity: {
     running: number;

@@ -63,10 +63,89 @@ export interface TeamRuntime {
   createChild(input: CreateChildInput): Promise<{ sessionID: string }>;
   prompt(input: PromptInput): Promise<{ messageID?: string }>;
   getLastAssistantText(sessionID: string, signal?: AbortSignal): Promise<string | undefined>;
+  /**
+   * Recent user/assistant text from a session, formatted as `user: ...` and
+   * `assistant: ...` blocks. Returns undefined when there is no text. The
+   * result is capped at `maxChars`; earlier messages are dropped and marked.
+   */
+  getConversationText(
+    sessionID: string,
+    maxChars: number,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
   interrupt(sessionID: string, signal?: AbortSignal): Promise<{ interrupted: boolean }>;
   removeSession(sessionID: string, signal?: AbortSignal): Promise<void>;
   createWorktree(name: string, signal?: AbortSignal): Promise<{ directory: string }>;
   removeWorktree(directory: string, signal?: AbortSignal): Promise<void>;
+}
+
+export const CONVERSATION_TRUNCATION_MARKER =
+  "[... earlier conversation truncated ...]";
+
+const CONVERSATION_SEPARATOR = "\n\n";
+
+interface AssistantContentPart {
+  type: string;
+  text?: string;
+}
+
+function assistantText(message: { content: AssistantContentPart[] }): string {
+  return message.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text ?? "")
+    .join("\n")
+    .trim();
+}
+
+function userText(message: {
+  text?: string;
+  content?: AssistantContentPart[];
+}): string {
+  if (typeof message.text === "string" && message.text.trim()) {
+    return message.text.trim();
+  }
+  return message.content ? assistantText({ content: message.content }) : "";
+}
+
+/**
+ * Keep the most recent whole messages that fit the budget. If the newest
+ * message alone is too large, keep its beginning and mark the excerpt.
+ */
+function composeConversation(
+  blocks: string[],
+  maxChars: number,
+): string | undefined {
+  if (blocks.length === 0) return undefined;
+  const budget = Math.max(0, Math.floor(maxChars));
+  const selected = recentBlocks(blocks, budget);
+  if (selected.length === blocks.length) {
+    return selected.join(CONVERSATION_SEPARATOR);
+  }
+
+  const contentBudget =
+    budget - CONVERSATION_TRUNCATION_MARKER.length - CONVERSATION_SEPARATOR.length;
+  if (contentBudget <= 0) {
+    return CONVERSATION_TRUNCATION_MARKER.slice(0, budget);
+  }
+  const recent = recentBlocks(blocks, contentBudget);
+  if (recent.length === 0) {
+    const newest = blocks[blocks.length - 1]!;
+    return `${CONVERSATION_TRUNCATION_MARKER}${CONVERSATION_SEPARATOR}${newest.slice(0, contentBudget)}`;
+  }
+  return `${CONVERSATION_TRUNCATION_MARKER}${CONVERSATION_SEPARATOR}${recent.join(CONVERSATION_SEPARATOR)}`;
+}
+
+function recentBlocks(blocks: string[], budget: number): string[] {
+  const kept: string[] = [];
+  let used = 0;
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index]!;
+    const separator = kept.length > 0 ? CONVERSATION_SEPARATOR.length : 0;
+    if (used + separator + block.length > budget) break;
+    kept.unshift(block);
+    used += separator + block.length;
+  }
+  return kept;
 }
 
 export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
@@ -158,14 +237,28 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
       for (let index = messages.length - 1; index >= 0; index -= 1) {
         const message = messages[index]!;
         if (message.type !== "assistant") continue;
-        const text = message.content
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n")
-          .trim();
+        const text = assistantText(message);
         if (text) return text;
       }
       return undefined;
+    },
+
+    async getConversationText(sessionID, maxChars, signal) {
+      const messages = await ctx.session.context(
+        { sessionID: sessionID as Session.ID },
+        signal ? { signal } : undefined,
+      );
+      const blocks: string[] = [];
+      for (const message of messages) {
+        if (message.type === "user") {
+          const text = userText(message);
+          if (text) blocks.push(`user: ${text}`);
+        } else if (message.type === "assistant") {
+          const text = assistantText(message);
+          if (text) blocks.push(`assistant: ${text}`);
+        }
+      }
+      return composeConversation(blocks, maxChars);
     },
 
     async interrupt(sessionID, signal) {

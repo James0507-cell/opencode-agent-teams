@@ -10,6 +10,7 @@ export const DEFAULT_CONFIG: TeamConfig = {
   defaultAgent: "general",
   defaultDelivery: "queue",
   waitTimeoutMs: 30_000,
+  maxSeedContextChars: 20_000,
 };
 
 function clampInt(
@@ -98,6 +99,12 @@ export function readConfig(
       DEFAULT_CONFIG.waitTimeoutMs,
       1_000,
       300_000,
+    ),
+    maxSeedContextChars: clampInt(
+      o.maxSeedContextChars,
+      DEFAULT_CONFIG.maxSeedContextChars,
+      1_000,
+      100_000,
     ),
   };
 }

@@ -9,6 +9,10 @@ All notable changes to this project are documented here.
 - Optional per-teammate Git worktree isolation via `team_spawn({ worktree: true })`: the plugin creates a uniquely named worktree, starts the child session at that directory, records the path on the member, and tells the teammate that the lead uses a different checkout.
 - `team_remove({ remove_worktree: true })` and `team_disband({ remove_worktrees: true })` for explicit, non-forced worktree cleanup. Cleanup failures are reported; worktrees are kept by default.
 - Runtime seam methods `createWorktree`/`removeWorktree`, child-session `location` passthrough, and `TeamMember.worktree`/summary visibility.
+- `team_spawn({ seed_context: true })` for an explicit, opt-in parent-context handoff. It prepends a clearly labeled, truncated excerpt of the lead's recent user/assistant text to the teammate assignment. This is text-only and not a fork: tool calls, files, and reasoning are not copied. See [ADR 0007](docs/adr/0007-fork-via-context-handoff.md).
+- `maxSeedContextChars` setting (default 20,000; clamped 1,000–100,000) capping the seeded excerpt.
+- Runtime `getConversationText()` seam that formats recent user/assistant text and marks truncation, with fake-runtime support for tests.
+- Members and team summaries expose only `seededContext` and `contextSeedChars`; the excerpt itself is never written to plugin storage.
 
 ### Changed
 

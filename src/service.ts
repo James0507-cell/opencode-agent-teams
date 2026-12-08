@@ -198,6 +198,8 @@ export class TeamService {
       maxLength: 500,
       allowEmpty: true,
     });
+    const seedContext =
+      optionalBoolean(input.seedContext, "seedContext") ?? false;
     const requestedModel = optionalModel(input.model);
     const requestedWorktree =
       optionalBoolean(input.worktree, "worktree") ?? false;
@@ -296,6 +298,27 @@ export class TeamService {
         }
       }
 
+      // The handoff is optional and text-only. Never fail the spawn because the
+      // parent transcript could not be read; fall back to a fresh assignment.
+      let parentContext: string | undefined;
+      if (seedContext) {
+        try {
+          const excerpt = (
+            await this.runtime.getConversationText(
+              actor.sessionID,
+              this.config.maxSeedContextChars,
+              signal,
+            )
+          )?.trim();
+          if (excerpt) {
+            parentContext = excerpt.slice(0, this.config.maxSeedContextChars);
+          }
+        } catch {
+          // Context seeding is best-effort; the assignment is still complete.
+        }
+        throwIfAborted(signal);
+      }
+
       let created: { sessionID: string };
       try {
         created = await this.runtime.createChild({
@@ -349,6 +372,12 @@ export class TeamService {
         ...(requestedResultSchema
           ? { resultSchema: requestedResultSchema }
           : {}),
+        ...(parentContext
+          ? {
+              seededContext: true,
+              contextSeedChars: parentContext.length,
+            }
+          : {}),
       };
       try {
         current.members.push(member);
@@ -383,7 +412,7 @@ export class TeamService {
         await this.runtime.prompt({
           sessionID: member.sessionID,
           id: promptID(current.id, current.generation, `assignment_${member.sessionID}`),
-          text: memberPrompt(current, member, task),
+          text: memberPrompt(current, member, task, parentContext),
           delivery: "queue",
           metadata: { teamID: current.id, teamMessage: "assignment" },
           signal,
@@ -1982,6 +2011,10 @@ export class TeamService {
         ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
         hasResultSchema: member.resultSchema !== undefined,
         ...(member.worktree ? { worktree: member.worktree } : {}),
+        ...(member.seededContext ? { seededContext: true } : {}),
+        ...(member.contextSeedChars !== undefined
+          ? { contextSeedChars: member.contextSeedChars }
+          : {}),
       })),
       capacity: { running, limit: this.config.maxMembers },
       tasks: taskSummary(team),

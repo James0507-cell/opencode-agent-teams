@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createOpenCodeRuntime, isNotFoundError } from "../src/runtime";
 
-function makeContext() {
+type FakeContextMessage = {
+  type: string;
+  text?: string;
+  content?: Array<{ type: string; text?: string }>;
+};
+
+function makeContext(conversation?: FakeContextMessage[]) {
   const calls = {
     agentGet: [] as unknown[],
     sessionGet: [] as unknown[],
@@ -10,6 +16,7 @@ function makeContext() {
     prompt: [] as unknown[],
     promptOptions: [] as unknown[],
     context: [] as unknown[],
+    contextOptions: [] as unknown[],
     interrupt: [] as unknown[],
     interruptOptions: [] as unknown[],
     remove: [] as unknown[],
@@ -79,18 +86,21 @@ function makeContext() {
         calls.promptOptions.push(options);
         return { id: "inbox_1" };
       },
-      context: async (input: unknown) => {
+      context: async (input: unknown, options: unknown) => {
         calls.context.push(input);
-        return [
-          { type: "assistant", content: [{ type: "text", text: "first" }] },
-          {
-            type: "assistant",
-            content: [
-              { type: "reasoning", text: "ignore" },
-              { type: "text", text: "final" },
-            ],
-          },
-        ];
+        calls.contextOptions.push(options);
+        return (
+          conversation ?? [
+            { type: "assistant", content: [{ type: "text", text: "first" }] },
+            {
+              type: "assistant",
+              content: [
+                { type: "reasoning", text: "ignore" },
+                { type: "text", text: "final" },
+              ],
+            },
+          ]
+        );
       },
       interrupt: async (input: unknown, options: unknown) => {
         calls.interrupt.push(input);
@@ -249,6 +259,63 @@ describe("OpenCode runtime adapter", () => {
     const text = await runtime.getLastAssistantText("ses_child");
     expect(text).toBe("final");
     expect(calls.context[0]).toMatchObject({ sessionID: "ses_child" });
+  });
+
+  test("formats recent user and assistant text and ignores non-text parts", async () => {
+    const { ctx, calls } = makeContext([
+      { type: "user", text: "Add OAuth login" },
+      {
+        type: "assistant",
+        content: [
+          { type: "reasoning", text: "hidden reasoning" },
+          { type: "text", text: "Use PKCE." },
+        ],
+      },
+      { type: "tool", text: "ignored tool output" },
+    ]);
+    const runtime = createOpenCodeRuntime(ctx as any);
+    const controller = new AbortController();
+
+    const text = await runtime.getConversationText(
+      "ses_child",
+      1_000,
+      controller.signal,
+    );
+
+    expect(text).toBe("user: Add OAuth login\n\nassistant: Use PKCE.");
+    expect(calls.context[0]).toMatchObject({ sessionID: "ses_child" });
+    expect(calls.contextOptions[0]).toMatchObject({
+      signal: controller.signal,
+    });
+  });
+
+  test("keeps the newest conversation text within the character budget", async () => {
+    const oldest = "oldest message body here";
+    const middle = "middle message body here";
+    const newest = "newest message body here";
+    const { ctx } = makeContext([
+      { type: "user", text: oldest },
+      { type: "assistant", content: [{ type: "text", text: middle }] },
+      { type: "user", text: newest },
+    ]);
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    const text = await runtime.getConversationText("ses_child", 80);
+
+    expect(text).toContain("truncated");
+    expect(text).toContain(newest);
+    expect(text).not.toContain(middle);
+    expect(text).not.toContain(oldest);
+    expect(text!.length).toBeLessThanOrEqual(80);
+  });
+
+  test("returns undefined when the conversation has no text", async () => {
+    const { ctx } = makeContext([
+      { type: "user", text: "   " },
+      { type: "assistant", content: [{ type: "reasoning", text: "only" }] },
+    ]);
+    const runtime = createOpenCodeRuntime(ctx as any);
+    expect(await runtime.getConversationText("ses_child", 1_000)).toBeUndefined();
   });
 
   test("interrupts and removes sessions with the signal", async () => {

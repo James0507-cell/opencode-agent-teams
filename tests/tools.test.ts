@@ -111,6 +111,37 @@ describe("team tools", () => {
     expect(runtime.createInputs[0]?.location).toEqual({ directory });
   });
 
+  test("exposes seed_context and returns seed metadata", async () => {
+    const { runtime, tools, call } = setup();
+    const spawnSchema = tools.get("team_spawn")?.input as {
+      properties: Record<string, { type?: string }>;
+    };
+    expect(spawnSchema.properties.seed_context?.type).toBe("boolean");
+    runtime.conversation = "user: Build the auth flow";
+
+    const body = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Review the diff",
+        seed_context: true,
+      }),
+    );
+
+    expect(body.ok).toBe(true);
+    expect(body.member.seededContext).toBe(true);
+    expect(body.member.contextSeedChars).toBe(
+      "user: Build the auth flow".length,
+    );
+    expect(body.team.members[0]).toMatchObject({
+      seededContext: true,
+      contextSeedChars: "user: Build the auth flow".length,
+    });
+    expect(runtime.prompts[0]?.text).toContain(
+      "Parent context excerpt (not a fork; text only)",
+    );
+    expect(runtime.prompts[0]?.text).toContain("Build the auth flow");
+  });
+
   test("propagates a permission rejection instead of returning an error envelope", async () => {
     const { runtime, store, call } = setup({}, async () => {
       throw new Error("denied by the user");

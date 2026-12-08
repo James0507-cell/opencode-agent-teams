@@ -124,6 +124,7 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
   const cost = asNumber(member.cost);
   const resultSchema = asRecord(member.resultSchema);
   const worktree = asString(member.worktree);
+  const contextSeedChars = asNumber(member.contextSeedChars);
   const tokenUsage =
     tokens &&
     typeof tokens.input === "number" &&
@@ -182,6 +183,12 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
     ...(member.budgetExceeded === true ? { budgetExceeded: true } : {}),
     ...(resultSchema ? { resultSchema } : {}),
     ...(worktree ? { worktree } : {}),
+    ...(member.seededContext === true ? { seededContext: true } : {}),
+    ...(member.seededContext === true &&
+    contextSeedChars !== undefined &&
+    contextSeedChars >= 0
+      ? { contextSeedChars }
+      : {}),
   };
 }
 
