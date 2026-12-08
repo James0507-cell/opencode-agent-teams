@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config";
 import { TeamService } from "../src/service";
-import { MemoryTeamStore } from "../src/store";
+import { MemoryTeamStore, PluginStorageTeamStore, createTeamRecord } from "../src/store";
 import { TeamError, type TeamConfig } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
 
@@ -670,6 +670,12 @@ describe("team service", () => {
     await second.resync();
     let team = await store.get("ses_lead");
     expect(team?.members[0]?.status).toBe("running");
+    await expect(
+      second.send(reviewer.member.sessionID, {
+        to: "lead",
+        message: "cross-location",
+      }),
+    ).rejects.toThrow(TeamError);
 
     await first.resync();
     team = await store.get("ses_lead");
@@ -740,6 +746,31 @@ describe("team service", () => {
     });
     const team = await store.get("ses_lead");
     expect(team?.messages[0]?.status).toBe("failed");
+  });
+
+  test("accepts empty optional descriptions and can clear them", async () => {
+    const { service } = setup();
+    const created = await service.createTask("ses_lead", {
+      subject: "A",
+      description: "",
+    });
+    expect(created.task.description).toBe("");
+
+    const edited = await service.updateTask("ses_lead", {
+      id: created.task.id,
+      generation: created.task.generation,
+      revision: created.task.revision,
+      action: "edit",
+      description: "",
+    });
+    expect(edited.task.description).toBe("");
+
+    const spawned = await service.spawn("ses_lead", {
+      name: "empty-description",
+      task: "Do work",
+      description: "",
+    });
+    expect(spawned.member.description).toBe("Do work");
   });
 
   test("rejects malformed inputs with a structured error", async () => {
@@ -821,6 +852,85 @@ describe("team service", () => {
     expect((error as TeamError).code).toBe("SPAWN_STORE_FAILED");
     expect(runtime.removedSessions).toEqual(["ses_child_2"]);
     expect((await store.get("ses_lead"))?.members).toHaveLength(1);
+  });
+
+  test("does not overwrite a future-schema team record", async () => {
+    const raw = {
+      schemaVersion: 2,
+      id: "ses_lead",
+      leadSessionID: "ses_lead",
+      futureField: "preserve me",
+    };
+    const values = new Map<string, unknown>([["team/ses_lead", raw]]);
+    const storage = {
+      get: async (key: string) => values.get(key),
+      set: async (key: string, value: unknown) => {
+        values.set(key, value);
+      },
+      remove: async (key: string) => {
+        values.delete(key);
+      },
+      scan: async () => ({
+        entries: [...values.entries()].map(([key, value]) => ({ key, value })),
+      }),
+    };
+    const runtime = new FakeRuntime();
+    const service = new TeamService({
+      store: new PluginStorageTeamStore(storage as any),
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        service.spawn("ses_lead", { name: "reviewer", task: "Review" }),
+      ).rejects.toMatchObject({ code: "TEAM_SCHEMA_UNSUPPORTED" });
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(values.get("team/ses_lead")).toEqual(raw);
+  });
+
+  test("adopts a legacy no-location team and backfills its location", async () => {
+    const { runtime, store } = setup();
+    await store.put(createTeamRecord("ses_lead", "Legacy", 1, "legacy-gen"));
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      location: "/project/a",
+    });
+
+    await service.hydrate();
+
+    expect((await store.get("ses_lead"))?.location).toBe("/project/a");
+  });
+
+  test("does not delete a legacy no-location team from a location that cannot see its lead", async () => {
+    const { runtime, store } = setup();
+    await store.put(createTeamRecord("ses_lead", "Legacy", 1, "legacy-gen"));
+    runtime.sessions.delete("ses_lead");
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      location: "/project/b",
+    });
+
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await service.hydrate();
+      await service.resync();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(await store.get("ses_lead")).toBeDefined();
   });
 
   test("creates one team record when two first calls race", async () => {

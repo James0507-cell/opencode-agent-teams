@@ -291,6 +291,40 @@ describe("task board", () => {
     ).toThrow(TeamError);
   });
 
+  test("rejects invalid completed-task dependencies and completed dependents", () => {
+    const team = setup();
+    const one = createTask(team, { subject: "A" }, 2, 10);
+    const two = createTask(
+      team,
+      { subject: "B", blockedBy: [one.id] },
+      3,
+      10,
+    );
+    updateTask(team, { id: one.id, revision: 1, action: "claim" }, reviewer, 4);
+    updateTask(team, { id: one.id, revision: 2, action: "complete" }, reviewer, 5);
+    updateTask(team, { id: two.id, revision: 1, action: "claim" }, reviewer, 6);
+    updateTask(team, { id: two.id, revision: 2, action: "complete" }, reviewer, 7);
+
+    const pending = createTask(team, { subject: "C" }, 8, 10);
+    expect(() =>
+      updateTask(
+        team,
+        {
+          id: one.id,
+          revision: 3,
+          action: "edit",
+          blockedBy: [pending.id],
+        },
+        lead,
+        9,
+      ),
+    ).toThrow(TeamError);
+
+    expect(() =>
+      updateTask(team, { id: one.id, revision: 3, action: "reopen" }, lead, 10),
+    ).toThrow(TeamError);
+  });
+
   test("rejects stale task generation", () => {
     const team = setup();
     const task = createTask(team, { subject: "A" }, 2, 10);

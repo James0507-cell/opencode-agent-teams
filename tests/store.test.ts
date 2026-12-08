@@ -170,6 +170,35 @@ describe("team store", () => {
     expect(normalized?.messages[0]?.text).toBe("one");
   });
 
+  test("reports unsupported or unreadable records instead of treating them as absent", async () => {
+    const storage = new FakeStorage();
+    const store = new PluginStorageTeamStore(storage);
+    storage.values.set("team/ses_lead", {
+      schemaVersion: 2,
+      id: "ses_lead",
+      leadSessionID: "ses_lead",
+    });
+
+    await expect(store.get("ses_lead")).rejects.toMatchObject({
+      code: "TEAM_SCHEMA_UNSUPPORTED",
+    });
+    expect(storage.values.get("team/ses_lead")).toBeDefined();
+
+    storage.values.set("team/ses_string", {
+      schemaVersion: "2",
+      id: "ses_string",
+      leadSessionID: "ses_string",
+    });
+    await expect(store.get("ses_string")).rejects.toMatchObject({
+      code: "TEAM_SCHEMA_UNSUPPORTED",
+    });
+
+    storage.values.set("team/ses_bad", { id: "other" });
+    await expect(store.get("ses_bad")).rejects.toMatchObject({
+      code: "TEAM_RECORD_UNREADABLE",
+    });
+  });
+
   test("rejects a storage scan that repeats its cursor", async () => {
     const storage: StorageLike = {
       get: async () => undefined,

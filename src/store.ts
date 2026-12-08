@@ -1,3 +1,4 @@
+import { TeamError } from "./types";
 import type {
   TaskOwner,
   TeamMember,
@@ -272,10 +273,7 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
     return undefined;
   }
   if (value.id !== value.leadSessionID) return undefined;
-  if (
-    typeof value.schemaVersion === "number" &&
-    value.schemaVersion > 1
-  ) {
+  if (value.schemaVersion !== undefined && value.schemaVersion !== 1) {
     return undefined;
   }
   const fallbackTime = 0;
@@ -338,7 +336,27 @@ export class PluginStorageTeamStore implements TeamStore {
 
   async get(teamID: string): Promise<TeamRecord | undefined> {
     const raw = await this.storage.get(teamStorageKey(teamID));
-    return raw === undefined ? undefined : normalizeTeam(raw);
+    if (raw === undefined) return undefined;
+    const team = normalizeTeam(raw);
+    if (!team) {
+      const version =
+        raw && typeof raw === "object"
+          ? (raw as Record<string, unknown>).schemaVersion
+          : undefined;
+      if (version !== undefined && version !== 1) {
+        throw new TeamError(
+          "TEAM_SCHEMA_UNSUPPORTED",
+          `Team "${teamID}" uses schemaVersion ${String(version)}; this plugin supports version 1.`,
+          { teamID, schemaVersion: version },
+        );
+      }
+      throw new TeamError(
+        "TEAM_RECORD_UNREADABLE",
+        `Team "${teamID}" could not be read.`,
+        { teamID },
+      );
+    }
+    return team;
   }
 
   async put(team: TeamRecord): Promise<void> {
@@ -372,7 +390,14 @@ export class PluginStorageTeamStore implements TeamStore {
       });
       for (const entry of page.entries) {
         const team = normalizeTeam(entry.value);
-        if (team) teams.push(team);
+        if (team) {
+          teams.push(team);
+        } else {
+          console.error(
+            "[agent-teams] skipping unreadable team record",
+            entry.key,
+          );
+        }
       }
       after = page.next;
     } while (after);

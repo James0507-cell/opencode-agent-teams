@@ -298,17 +298,21 @@ export function updateTask(
         );
       }
       requireOwner(task, actor, "reopen");
-      const activeDependents = team.tasks.filter(
+      const blockingDependents = team.tasks.filter(
         (item) =>
-          item.status === "in_progress" && item.blockedBy.includes(task.id),
+          (item.status === "in_progress" || item.status === "completed") &&
+          item.blockedBy.includes(task.id),
       );
-      if (activeDependents.length > 0) {
+      if (blockingDependents.length > 0) {
         throw new TeamError(
           "TASK_HAS_ACTIVE_DEPENDENTS",
-          `Task "${task.id}" is blocking in-progress tasks: ${activeDependents
+          `Task "${task.id}" is blocking in-progress or completed tasks: ${blockingDependents
             .map((item) => item.id)
             .join(", ")}.`,
-          { dependents: activeDependents.map((item) => item.id) },
+          {
+            dependents: blockingDependents.map((item) => item.id),
+            statuses: blockingDependents.map((item) => item.status),
+          },
         );
       }
       task.status = "pending";
@@ -339,6 +343,21 @@ export function updateTask(
           "TASK_BLOCKED",
           `Task "${task.id}" cannot be edited into a blocked in-progress state.`,
         );
+      }
+      if (
+        task.status === "completed" &&
+        input.blockedBy !== undefined
+      ) {
+        const incomplete = nextBlockedBy.filter(
+          (id) => team.tasks.find((item) => item.id === id)?.status !== "completed",
+        );
+        if (incomplete.length > 0) {
+          throw new TeamError(
+            "TASK_BLOCKED",
+            `Task "${task.id}" is completed and cannot take incomplete dependencies: ${incomplete.join(", ")}.`,
+            { dependencies: incomplete },
+          );
+        }
       }
       task.subject = nextSubject;
       task.description = nextDescription;

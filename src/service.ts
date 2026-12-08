@@ -92,9 +92,18 @@ export class TeamService {
       if (this.location && team.location && team.location !== this.location) {
         continue;
       }
+      const legacyLocation =
+        this.location !== undefined && team.location === undefined;
 
       const lead = await this.lookupSession(team.leadSessionID);
       if (lead.missing) {
+        if (legacyLocation) {
+          console.error(
+            "[agent-teams] skipping legacy team with no location; lead not visible here",
+            team.id,
+          );
+          continue;
+        }
         await this.store.remove(team.id);
         this.forgetTeam(team);
         continue;
@@ -104,10 +113,15 @@ export class TeamService {
           "[agent-teams] could not verify lead session",
           team.leadSessionID,
         );
+        if (legacyLocation) continue;
       }
 
       this.indexTeam(team);
       let dirty = false;
+      if (legacyLocation) {
+        team.location = this.location;
+        dirty = true;
+      }
 
       const retained = pruneMessages(team.messages, this.config.maxMessages);
       if (retained.length !== team.messages.length) {
@@ -173,6 +187,7 @@ export class TeamService {
     }
     const requestedDescription = optionalString(input.description, "description", {
       maxLength: 500,
+      allowEmpty: true,
     });
     const requestedModel = optionalModel(input.model);
 
@@ -767,6 +782,7 @@ export class TeamService {
     const subject = requireString(input.subject, "subject", { maxLength: 200 });
     const description = optionalString(input.description, "description", {
       maxLength: 20_000,
+      allowEmpty: true,
     });
     const blockedBy = optionalStringArray(input.blockedBy, "blockedBy", {
       maxItems: 256,
@@ -854,6 +870,7 @@ export class TeamService {
     const subject = optionalString(input.subject, "subject", { maxLength: 200 });
     const description = optionalString(input.description, "description", {
       maxLength: 20_000,
+      allowEmpty: true,
     });
     const blockedBy = optionalStringArray(input.blockedBy, "blockedBy", {
       maxItems: 256,
@@ -1039,8 +1056,17 @@ export class TeamService {
     team: TeamRecord,
     signal?: AbortSignal,
   ): Promise<void> {
+    const legacyLocation =
+      this.location !== undefined && team.location === undefined;
     const lead = await this.lookupSession(team.leadSessionID, signal);
     if (lead.missing) {
+      if (legacyLocation) {
+        console.error(
+          "[agent-teams] skipping legacy team with no location; lead not visible here",
+          team.id,
+        );
+        return;
+      }
       await this.locks.run(team.id, async () => {
         const current = await this.store.get(team.id);
         if (!current || current.generation !== team.generation) return;
@@ -1055,6 +1081,7 @@ export class TeamService {
         "[agent-teams] resync could not verify lead session",
         team.leadSessionID,
       );
+      if (legacyLocation) return;
     }
 
     const checks: Array<{
@@ -1093,6 +1120,10 @@ export class TeamService {
       }
       this.indexTeam(current);
       let dirty = false;
+      if (legacyLocation && current.location === undefined) {
+        current.location = this.location;
+        dirty = true;
+      }
 
       for (const check of checks) {
         const member = current.members.find(
@@ -1307,6 +1338,12 @@ export class TeamService {
     if (cachedID) {
       const cached = await this.store.get(cachedID);
       if (cached) {
+        if (!this.inLocation(cached)) {
+          throw new TeamError(
+            "TEAM_NOT_FOUND",
+            "This team belongs to another OpenCode location.",
+          );
+        }
         this.assertTeamActor(cached, actorSessionID);
         return cached;
       }
@@ -1314,14 +1351,21 @@ export class TeamService {
 
     const teams = await this.store.list();
     for (const team of teams) {
-      this.indexTeam(team);
-      if (
+      const isActorTeam =
         team.leadSessionID === actorSessionID ||
-        team.members.some((member) => member.sessionID === actorSessionID)
-      ) {
+        team.members.some((member) => member.sessionID === actorSessionID);
+      if (isActorTeam) {
+        if (!this.inLocation(team)) {
+          throw new TeamError(
+            "TEAM_NOT_FOUND",
+            "This team belongs to another OpenCode location.",
+          );
+        }
+        this.indexTeam(team);
         this.assertTeamActor(team, actorSessionID);
         return team;
       }
+      if (this.inLocation(team)) this.indexTeam(team);
     }
 
     if (!createIfRoot) {
@@ -1474,8 +1518,15 @@ export class TeamService {
     return { missing: true, unknown: false };
   }
 
-  private assertGeneration(team: TeamRecord, expected: string): void {
-    if (team.generation !== expected) {
+  private inLocation(team: TeamRecord): boolean {
+    return (
+      this.location === undefined ||
+      team.location === undefined ||
+      team.location === this.location
+    );
+  }
+
+  private assertGeneration(team: TeamRecord, expected: string): void {    if (team.generation !== expected) {
       throw new TeamError(
         "TEAM_GENERATION_CHANGED",
         "The team was disbanded or re-created while this operation was in flight. Re-read the team and retry.",
