@@ -66,6 +66,7 @@ function makeContext() {
           parentID: "ses_parent",
           title: "Child session",
           agent: "general",
+          location: { directory: "/project/lead" },
         };
       },
       create: async (input: unknown, options: unknown) => {
@@ -128,6 +129,7 @@ describe("OpenCode runtime adapter", () => {
       parentID: "ses_parent",
       title: "Child session",
       agent: "general",
+      location: { directory: "/project/lead" },
     });
     expect(await runtime.getSession("missing")).toBeUndefined();
     await expect(runtime.getSession("broken")).rejects.toThrow();
