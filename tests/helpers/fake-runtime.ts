@@ -24,7 +24,20 @@ export class FakeRuntime implements TeamRuntime {
   private nextChild = 1;
 
   constructor() {
-    this.agents.set("general", { id: "general", mode: "subagent" });
+    this.agents.set("general", {
+      id: "general",
+      mode: "subagent",
+      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+    });
+    this.agents.set("explore", {
+      id: "explore",
+      mode: "subagent",
+      permissions: [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "read", resource: "*", effect: "allow" },
+      ],
+    });
     this.agents.set("build", { id: "build", mode: "primary" });
     this.sessions.set("ses_lead", { id: "ses_lead", title: "Lead session" });
     this.sessions.set("ses_other_root", {

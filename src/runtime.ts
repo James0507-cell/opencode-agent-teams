@@ -2,11 +2,13 @@ import type { Plugin } from "@opencode/plugin";
 import type { Agent } from "@opencode/schema/agent";
 import type { Model } from "@opencode/schema/model";
 import type { Session } from "@opencode/schema/session";
+import type { PermissionRule } from "./agent-policy";
 import type { AgentMode, Delivery, ModelRef } from "./types";
 
 export interface RuntimeAgent {
   id: string;
   mode: AgentMode;
+  permissions?: PermissionRule[];
 }
 
 export interface RuntimeSession {
@@ -70,6 +72,9 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         return {
           id: result.data.id,
           mode: result.data.mode as AgentMode,
+          ...(result.data.permissions
+            ? { permissions: result.data.permissions as PermissionRule[] }
+            : {}),
         };
       } catch (error) {
         if (isNotFoundError(error)) return undefined;

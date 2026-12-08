@@ -92,6 +92,23 @@ describe("team service", () => {
     ).rejects.toThrow(TeamError);
   });
 
+  test("rejects an agent whose policy denies team tools", async () => {
+    const { service } = setup();
+    let error: unknown;
+    try {
+      await service.spawn("ses_lead", {
+        name: "explorer",
+        agent: "explore",
+        task: "Explore",
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TeamError);
+    expect((error as TeamError).code).toBe("AGENT_MISSING_TEAM_TOOLS");
+    expect((error as TeamError).details?.missingTools).toContain("team_send");
+  });
+
   test("only the lead may spawn", async () => {
     const { service } = setup();
     const spawned = await service.spawn("ses_lead", {

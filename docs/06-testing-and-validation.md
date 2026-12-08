@@ -200,7 +200,27 @@ A third run spawned `tester2`, waited, waited again if the member was still runn
 
 After the second review wave (generation guards, validation, resync changes), a rerun spawned `tester3`, waited twice, and returned `status: "inactive"` with `capacity.running: 0` and a non-empty `generation` on the team summary. This confirms the plugin still loads, spawns, assigns, waits, and reconciles status after those changes.
 
-### 3.5 Remaining live tests
+### 3.6 0.3.0 live QA
+
+A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface:
+
+| Scenario | Result |
+|---|---|
+| Baseline `team_list` without storage writes | PASS |
+| Peer messaging with `general` agents | PASS |
+| Peer messaging with `explore` | **FAIL** — `explore` denies `team_*` tools; no message sent |
+| Task create/claim/complete | PASS |
+| Interrupt a running shell command | PASS (`interrupted: true`) |
+| Remove while keeping the child session | PASS |
+| Disband while keeping child sessions | PASS |
+| Permission deny for `team:remove` | PASS (denied) |
+| Restart after graceful stop and SIGKILL | PASS (members inactive, same generation) |
+
+The `explore` failure is an agent-policy limitation, not a transport bug: its ruleset denies `*/*` after the allowlist, so plugin team tools are not visible to the child. The plugin now validates the target agent's tool policy at spawn and rejects agents that cannot use the required team tools (`team_list`, `team_send`, `team_task_list`, `team_task_update`). Use `general` or another agent whose policy allows those tools.
+
+Not yet live-tested: cost guard, structured result validation, worktree isolation, RPC/TUI.
+
+### 3.7 Remaining live tests
 
 Unit and tool-layer coverage now exercise these paths, but a real server has not:
 

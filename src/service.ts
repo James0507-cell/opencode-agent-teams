@@ -1,6 +1,7 @@
 import Ajv from "ajv";
 import type { Plugin } from "@opencode/plugin";
 import { assertEnabled } from "./config";
+import { missingTeamTools } from "./agent-policy";
 import {
   createTask,
   findTask,
@@ -237,6 +238,14 @@ export class TeamService {
         throw new TeamError(
           "AGENT_NOT_SUBAGENT",
           `Agent "${agentID}" is primary-only; choose an agent with mode "subagent" or "all".`,
+        );
+      }
+      const missingTools = missingTeamTools(agent.permissions);
+      if (missingTools.length > 0) {
+        throw new TeamError(
+          "AGENT_MISSING_TEAM_TOOLS",
+          `Agent "${agentID}" cannot use required team tools (${missingTools.join(", ")}). Choose an agent whose permission policy allows the team tool surface, such as "general".`,
+          { agent: agentID, missingTools },
         );
       }
 
