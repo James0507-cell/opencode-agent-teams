@@ -41,7 +41,6 @@ export interface TeamRuntime {
   getSession(sessionID: string): Promise<RuntimeSession | undefined>;
   createChild(input: CreateChildInput): Promise<{ sessionID: string }>;
   prompt(input: PromptInput): Promise<{ messageID?: string }>;
-  wait(sessionID: string, signal?: AbortSignal): Promise<void>;
   interrupt(sessionID: string): Promise<void>;
 }
 
@@ -54,8 +53,9 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           id: result.data.id,
           mode: result.data.mode as AgentMode,
         };
-      } catch {
-        return undefined;
+      } catch (error) {
+        if (isNotFoundError(error)) return undefined;
+        throw error;
       }
     },
 
@@ -70,8 +70,9 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           title: session.title,
           agent: session.agent,
         };
-      } catch {
-        return undefined;
+      } catch (error) {
+        if (isNotFoundError(error)) return undefined;
+        throw error;
       }
     },
 
@@ -97,13 +98,36 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
       return { messageID: accepted.id };
     },
 
-    async wait(sessionID, signal) {
-      if (signal?.aborted) return;
-      await ctx.session.wait({ sessionID: sessionID as Session.ID });
-    },
-
     async interrupt(sessionID) {
       await ctx.session.interrupt({ sessionID: sessionID as Session.ID });
     },
   };
+}
+
+/**
+ * OpenCode surfaces not-found errors as a tagged protocol error or an HTTP 404
+ * wrapper. Treat only those as "missing"; transient failures must not delete
+ * roster state or masquerade as a missing agent.
+ */
+export function isNotFoundError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const value = error as {
+    _tag?: unknown;
+    status?: unknown;
+    cause?: { _tag?: unknown; status?: unknown } | undefined;
+    response?: { status?: unknown } | undefined;
+  };
+  const tags = [value._tag, value.cause?._tag];
+  if (
+    tags.some(
+      (tag) => typeof tag === "string" && tag.endsWith("NotFoundError"),
+    )
+  ) {
+    return true;
+  }
+  return (
+    value.status === 404 ||
+    value.cause?.status === 404 ||
+    value.response?.status === 404
+  );
 }

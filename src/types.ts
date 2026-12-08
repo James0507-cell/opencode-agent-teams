@@ -24,6 +24,8 @@ export interface TeamConfig {
   maxTasks: number;
   /** Maximum UTF-8 bytes in one peer message. */
   maxMessageBytes: number;
+  /** Maximum retained messages per team. Queued messages are never dropped. */
+  maxMessages: number;
   /** Agent used when `team_spawn` omits `agent`. */
   defaultAgent: string;
   /** Default delivery when `team_send` omits `delivery`. */
@@ -50,6 +52,10 @@ export interface TeamMember {
   status: MemberStatus;
   createdAt: number;
   updatedAt: number;
+  /** Set when the lead removes the member or its session disappears. */
+  removedAt?: number;
+  /** Last durable event sequence applied to this member's status. */
+  lastEventSeq?: number;
 }
 
 export interface TaskOwner {
@@ -169,6 +175,7 @@ export interface TeamSummary {
   messages: {
     queued: number;
     delivered: number;
+    failed: number;
   };
   warnings: Array<{
     taskA: string;

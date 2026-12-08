@@ -1,9 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import plugin from "../src/index";
 import type { ToolDefinition } from "../src/tools";
 
 class FakeStorage {
   readonly values = new Map<string, unknown>();
+  failScan = false;
   async get(key: string): Promise<unknown> {
     return this.values.get(key);
   }
@@ -14,6 +15,7 @@ class FakeStorage {
     this.values.delete(key);
   }
   async scan(options: { prefix: string }) {
+    if (this.failScan) throw new Error("storage temporarily unavailable");
     return {
       entries: [...this.values.entries()]
         .filter(([key]) => key.startsWith(options.prefix))
@@ -67,7 +69,10 @@ describe("plugin registration", () => {
       "team_list",
       "team_send",
       "team_wait",
+      "team_message_list",
       "team_interrupt",
+      "team_remove",
+      "team_disband",
       "team_task_create",
       "team_task_list",
       "team_task_get",
@@ -92,5 +97,27 @@ describe("plugin registration", () => {
     expect(parsed.team.members).toEqual([]);
 
     if (typeof cleanup === "function") await cleanup();
+  });
+
+  test("registers no tools when the plugin is disabled", async () => {
+    const { ctx, tools } = createFakeContext();
+    ctx.options = { enabled: false };
+    const cleanup = await plugin.setup(ctx as any);
+    expect(tools).toHaveLength(0);
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  test("still registers tools when hydration cannot read storage", async () => {
+    const { ctx, storage, tools } = createFakeContext();
+    storage.failScan = true;
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await plugin.setup(ctx as any);
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(tools).toHaveLength(12);
   });
 });

@@ -33,10 +33,3 @@ Operating rules:
 - When finished, send a concise final result to the lead if it is not already obvious from your last reply. The runtime also delivers your last reply to the lead automatically.
 - Do not wait or poll. End your turn when you have nothing left to do; a follow-up message will wake you.`;
 }
-
-export function compactTeamContext(team: TeamRecord): string {
-  const members = team.members
-    .map((member) => `${member.name} (${member.status})`)
-    .join(", ");
-  return `Team ${team.id}; members: ${members || "none"}; tasks: ${team.tasks.length}.`;
-}

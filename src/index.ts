@@ -30,8 +30,14 @@ export default Plugin.define({
     });
 
     // Rebuild the roster index and mark non-terminal members inactive after a
-    // restart. We deliberately do not auto-resume work.
-    await service.hydrate();
+    // restart. We deliberately do not auto-resume work. A storage failure must
+    // not prevent the tool surface from loading; tools can recover through the
+    // store-scan path.
+    try {
+      await service.hydrate();
+    } catch (error) {
+      console.error("[agent-teams] hydrate failed", error);
+    }
 
     await ctx.tool.transform((editor) => {
       registerTeamTools(

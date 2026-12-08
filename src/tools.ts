@@ -1,5 +1,5 @@
 import type { TeamService } from "./service";
-import { TeamError, type TeamConfig } from "./types";
+import { TeamError, type TeamConfig, type TeamTask } from "./types";
 
 export interface ToolContextLike {
   sessionID: string;
@@ -112,6 +112,29 @@ const WAIT_INPUT: Record<string, unknown> = {
   additionalProperties: false,
 };
 
+const MESSAGE_LIST_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    id: {
+      type: "string",
+      description:
+        "Read one stored message by ID, including its full text. Use after listing queued or failed messages.",
+    },
+    status: {
+      type: "string",
+      enum: ["queued", "delivered", "failed"],
+      description: "Filter by delivery status.",
+    },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 100,
+      description: "Maximum recent messages to return. Defaults to 20.",
+    },
+  },
+  additionalProperties: false,
+};
+
 const INTERRUPT_INPUT: Record<string, unknown> = {
   type: "object",
   properties: {
@@ -121,6 +144,24 @@ const INTERRUPT_INPUT: Record<string, unknown> = {
     },
   },
   required: ["to"],
+  additionalProperties: false,
+};
+
+const REMOVE_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    name: {
+      type: "string",
+      description: "Teammate name to remove from the roster. Lead-only.",
+    },
+  },
+  required: ["name"],
+  additionalProperties: false,
+};
+
+const DISBAND_INPUT: Record<string, unknown> = {
+  type: "object",
+  properties: {},
   additionalProperties: false,
 };
 
@@ -212,6 +253,21 @@ function ok(value: unknown): ToolResult {
   return {
     content: JSON.stringify(value),
     metadata: { ok: true },
+  };
+}
+
+const LIST_DESCRIPTION_LIMIT = 240;
+
+/**
+ * Task descriptions can be long. List results stay compact; callers use
+ * `team_task_get` when they need the full text.
+ */
+function briefTask(task: TeamTask): TeamTask & { descriptionTruncated?: true } {
+  if (task.description.length <= LIST_DESCRIPTION_LIMIT) return task;
+  return {
+    ...task,
+    description: `${task.description.slice(0, LIST_DESCRIPTION_LIMIT - 3)}...`,
+    descriptionTruncated: true,
   };
 }
 
@@ -339,6 +395,22 @@ export function registerTeamTools(
   });
 
   editor.add({
+    name: "team_message_list",
+    description:
+      "List recent stored messages, optionally filtered by status, or read one message's full text by ID. Message history is bounded by the plugin's retention setting. Use this to inspect queued or failed messages and resend them.",
+    input: MESSAGE_LIST_INPUT,
+    execute: async (input, context) =>
+      guarded(async () => {
+        const result = await service.listMessages(context.sessionID, {
+          id: input.id,
+          status: input.status,
+          limit: input.limit,
+        });
+        return { ok: true, ...result };
+      }),
+  });
+
+  editor.add({
     name: "team_interrupt",
     description:
       "Interrupt a teammate's current turn. Lead-only. Queued messages stay parked; the teammate remains available for follow-ups.",
@@ -350,6 +422,36 @@ export function registerTeamTools(
       return guarded(async () => {
         const result = await service.interrupt(context.sessionID, input.to);
         return { ok: true, member: result.member, team: result.summary };
+      });
+    },
+  });
+
+  editor.add({
+    name: "team_remove",
+    description:
+      "Remove a teammate from the roster. Lead-only. Interrupts an active turn, releases its in-progress tasks, and fails queued messages addressed to it. The child session itself is left intact.",
+    input: REMOVE_INPUT,
+    execute: async (input, context) => {
+      await assertPermission(permission, context, "team", [
+        `remove:${input.name}`,
+      ]);
+      return guarded(async () => {
+        const result = await service.removeMember(context.sessionID, input.name);
+        return { ok: true, ...result };
+      });
+    },
+  });
+
+  editor.add({
+    name: "team_disband",
+    description:
+      "Disband the team. Lead-only. Interrupts active teammates and deletes the shared roster, tasks, and messages. Child sessions themselves are left intact.",
+    input: DISBAND_INPUT,
+    execute: async (_input, context) => {
+      await assertPermission(permission, context, "team", ["disband"]);
+      return guarded(async () => {
+        const result = await service.disband(context.sessionID);
+        return { ok: true, ...result };
       });
     },
   });
@@ -376,7 +478,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_list",
     description:
-      "List shared tasks, optionally filtered by status or owner. Also returns advisory write-scope overlap warnings.",
+      "List shared tasks, optionally filtered by status or owner. Descriptions are truncated for long tasks; use team_task_get for the full text. Also returns advisory write-scope overlap warnings.",
     input: TASK_LIST_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -384,7 +486,11 @@ export function registerTeamTools(
           status: input.status,
           owner: input.owner,
         });
-        return { ok: true, ...result };
+        return {
+          ok: true,
+          tasks: result.tasks.map(briefTask),
+          warnings: result.warnings,
+        };
       }),
   });
 

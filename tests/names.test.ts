@@ -31,11 +31,20 @@ describe("member names", () => {
   });
 
   test("picks the first free default name", () => {
-    expect(nextMemberName([], 8)).toBe("agent-1");
-    expect(nextMemberName([member("agent-1")], 8)).toBe("agent-2");
+    expect(nextMemberName([])).toBe("agent-1");
+    expect(nextMemberName([member("agent-1")])).toBe("agent-2");
     expect(
-      nextMemberName([member("agent-1"), member("agent-2")], 8),
+      nextMemberName([member("agent-1"), member("agent-2")]),
     ).toBe("agent-3");
+  });
+
+  test("reserves removed names but keeps searching beyond the old roster size", () => {
+    const removed = member("agent-1");
+    removed.status = "removed";
+    expect(nextMemberName([removed])).toBe("agent-2");
+    expect(nextMemberName([removed, member("agent-2"), member("agent-3")])).toBe(
+      "agent-4",
+    );
   });
 
   test("detects duplicate names", () => {

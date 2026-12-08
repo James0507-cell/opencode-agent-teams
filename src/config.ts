@@ -5,6 +5,7 @@ export const DEFAULT_CONFIG: TeamConfig = {
   maxMembers: 8,
   maxTasks: 256,
   maxMessageBytes: 64 * 1024,
+  maxMessages: 200,
   defaultAgent: "general",
   defaultDelivery: "queue",
   waitTimeoutMs: 30_000,
@@ -16,7 +17,14 @@ function clampInt(
   min: number,
   max: number,
 ): number {
-  const n = typeof value === "number" ? value : Number(value);
+  let n: number;
+  if (typeof value === "number") {
+    n = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    n = Number(value);
+  } else {
+    return fallback;
+  }
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(n)));
 }
@@ -40,7 +48,7 @@ export function readConfig(
 ): TeamConfig {
   const o = options ?? {};
   return {
-    enabled: o.enabled !== false,
+    enabled: typeof o.enabled === "boolean" ? o.enabled : DEFAULT_CONFIG.enabled,
     maxMembers: clampInt(o.maxMembers, DEFAULT_CONFIG.maxMembers, 1, 32),
     maxTasks: clampInt(o.maxTasks, DEFAULT_CONFIG.maxTasks, 1, 1024),
     maxMessageBytes: clampInt(
@@ -48,6 +56,12 @@ export function readConfig(
       DEFAULT_CONFIG.maxMessageBytes,
       1024,
       1024 * 1024,
+    ),
+    maxMessages: clampInt(
+      o.maxMessages,
+      DEFAULT_CONFIG.maxMessages,
+      10,
+      5_000,
     ),
     defaultAgent: stringOption(o.defaultAgent, DEFAULT_CONFIG.defaultAgent),
     defaultDelivery: deliveryOption(

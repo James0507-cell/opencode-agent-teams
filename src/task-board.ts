@@ -10,7 +10,8 @@ import {
 
 const MAX_SUBJECT_LENGTH = 200;
 const MAX_DESCRIPTION_LENGTH = 20_000;
-const ACTIVE_STATUSES = new Set(["pending", "in_progress"]);
+const MAX_WRITE_SCOPES = 50;
+const MAX_WRITE_SCOPE_LENGTH = 512;
 
 export function findTask(team: TeamRecord, id: string): TeamTask | undefined {
   return team.tasks.find((task) => task.id === id);
@@ -30,6 +31,12 @@ export function normalizeWriteScopes(scopes: readonly string[] | undefined): str
     if (!value) {
       throw new TeamError("INVALID_WRITE_SCOPE", "Write scopes cannot be empty.");
     }
+    if (value.length > MAX_WRITE_SCOPE_LENGTH) {
+      throw new TeamError(
+        "INVALID_WRITE_SCOPE",
+        `Write scope "${raw.slice(0, 64)}..." exceeds ${MAX_WRITE_SCOPE_LENGTH} characters.`,
+      );
+    }
     if (
       value.startsWith("/") ||
       /^[a-zA-Z]:\//.test(value) ||
@@ -41,6 +48,12 @@ export function normalizeWriteScopes(scopes: readonly string[] | undefined): str
       );
     }
     normalized.add(value.replace(/\/+$/, ""));
+    if (normalized.size > MAX_WRITE_SCOPES) {
+      throw new TeamError(
+        "INVALID_WRITE_SCOPE",
+        `A task may declare at most ${MAX_WRITE_SCOPES} write scopes.`,
+      );
+    }
   }
   return [...normalized].sort();
 }
@@ -129,10 +142,6 @@ export function dependenciesSatisfied(
 ): boolean {
   const byID = new Map(tasks.map((item) => [item.id, item]));
   return task.blockedBy.every((id) => byID.get(id)?.status === "completed");
-}
-
-export function isTaskReady(task: TeamTask, tasks: readonly TeamTask[]): boolean {
-  return task.status === "pending" && dependenciesSatisfied(task, tasks);
 }
 
 export function createTask(
@@ -252,6 +261,7 @@ export function updateTask(
           `Task "${task.id}" is ${task.status}; only completed tasks can be reopened.`,
         );
       }
+      requireOwner(task, actor, "reopen");
       task.status = "pending";
       task.owner = undefined;
       break;
@@ -331,7 +341,9 @@ export function resolveOwner(team: TeamRecord, name: string): TaskOwner {
   if (name === "lead") {
     return { sessionID: team.leadSessionID, name: "lead" };
   }
-  const member = team.members.find((item) => item.name === name);
+  const member = team.members.find(
+    (item) => item.name === name && item.status !== "removed",
+  );
   if (!member) {
     throw new TeamError("TASK_OWNER_NOT_FOUND", `Unknown teammate "${name}".`);
   }
@@ -386,8 +398,4 @@ export function taskSummary(team: TeamRecord): {
     in_progress: tasks.filter((task) => task.status === "in_progress").length,
     completed: tasks.filter((task) => task.status === "completed").length,
   };
-}
-
-export function isActiveStatus(status: TeamTask["status"]): boolean {
-  return ACTIVE_STATUSES.has(status);
 }

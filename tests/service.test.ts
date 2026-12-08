@@ -1,76 +1,50 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config";
-import type {
-  CreateChildInput,
-  PromptInput,
-  RuntimeAgent,
-  RuntimeSession,
-  TeamRuntime,
-} from "../src/runtime";
 import { TeamService } from "../src/service";
 import { MemoryTeamStore } from "../src/store";
-import { TeamError } from "../src/types";
+import { TeamError, type TeamConfig } from "../src/types";
+import { FakeRuntime } from "./helpers/fake-runtime";
 
-class FakeRuntime implements TeamRuntime {
-  readonly agents = new Map<string, RuntimeAgent>();
-  readonly sessions = new Map<string, RuntimeSession>();
-  readonly prompts: PromptInput[] = [];
-  readonly interrupts: string[] = [];
-  failNextPrompt = false;
-  private nextChild = 1;
-
-  constructor() {
-    this.agents.set("general", { id: "general", mode: "subagent" });
-    this.agents.set("build", { id: "build", mode: "primary" });
-    this.sessions.set("ses_lead", { id: "ses_lead", title: "Lead session" });
-  }
-
-  async getAgent(agentID: string): Promise<RuntimeAgent | undefined> {
-    return this.agents.get(agentID);
-  }
-
-  async getSession(sessionID: string): Promise<RuntimeSession | undefined> {
-    return this.sessions.get(sessionID);
-  }
-
-  async createChild(input: CreateChildInput): Promise<{ sessionID: string }> {
-    const sessionID = `ses_child_${this.nextChild}`;
-    this.nextChild += 1;
-    this.sessions.set(sessionID, {
-      id: sessionID,
-      parentID: input.parentID,
-      title: input.title,
-      agent: input.agent,
-    });
-    return { sessionID };
-  }
-
-  async prompt(input: PromptInput): Promise<{ messageID?: string }> {
-    if (this.failNextPrompt) {
-      this.failNextPrompt = false;
-      throw new Error("simulated prompt failure");
-    }
-    this.prompts.push(input);
-    return { messageID: `inbox_${this.prompts.length}` };
-  }
-
-  async wait(): Promise<void> {}
-
-  async interrupt(sessionID: string): Promise<void> {
-    this.interrupts.push(sessionID);
-  }
-}
-
-function setup(maxMembers = 3) {
+function setup(
+  maxMembers = 3,
+  overrides: Partial<TeamConfig> = {},
+  store = new MemoryTeamStore(),
+) {
   const runtime = new FakeRuntime();
-  const store = new MemoryTeamStore();
   const service = new TeamService({
     store,
     runtime,
-    config: { ...DEFAULT_CONFIG, maxMembers, maxTasks: 10, waitTimeoutMs: 1000 },
+    config: {
+      ...DEFAULT_CONFIG,
+      maxMembers,
+      maxTasks: 10,
+      waitTimeoutMs: 1000,
+      ...overrides,
+    },
     now: () => 100,
   });
   return { runtime, store, service };
+}
+
+class SlowMemoryTeamStore extends MemoryTeamStore {
+  private async pause(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+
+  async get(teamID: string) {
+    await this.pause();
+    return super.get(teamID);
+  }
+
+  async list() {
+    await this.pause();
+    return super.list();
+  }
+
+  async put(team: Parameters<MemoryTeamStore["put"]>[0]) {
+    await this.pause();
+    return super.put(team);
+  }
 }
 
 describe("team service", () => {
@@ -247,6 +221,20 @@ describe("team service", () => {
     expect(team?.members[0]?.status).toBe("failed");
   });
 
+  test("does not persist a member when child session creation fails", async () => {
+    const { runtime, store, service } = setup();
+    runtime.failNextCreate = true;
+    let error: unknown;
+    try {
+      await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TeamError);
+    expect((error as TeamError).code).toBe("SESSION_CREATE_FAILED");
+    expect((await store.get("ses_lead"))?.members).toEqual([]);
+  });
+
   test("returns timedOut when a wait is aborted", async () => {
     const { service } = setup();
     await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
@@ -255,5 +243,270 @@ describe("team service", () => {
     abort.abort();
     const result = await waiting;
     expect(result.timedOut).toBe(true);
+  });
+
+  test("applies session.status and ignores stale event sequences", async () => {
+    const { store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const child = reviewer.member.sessionID;
+
+    await service.handleEvent({
+      type: "session.status",
+      data: { sessionID: child, status: { type: "idle" } },
+      durable: { seq: 5 },
+    });
+    let team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("inactive");
+    expect(team?.members[0]?.lastEventSeq).toBe(5);
+
+    await service.handleEvent({
+      type: "session.status",
+      data: { sessionID: child, status: { type: "busy" } },
+      durable: { seq: 4 },
+    });
+    team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("inactive");
+
+    await service.handleEvent({
+      type: "session.status",
+      data: { sessionID: child, status: { type: "busy" } },
+      durable: { seq: 6 },
+    });
+    team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("running");
+    expect(team?.members[0]?.lastEventSeq).toBe(6);
+  });
+
+  test("creates one team record when two first calls race", async () => {
+    const { store, service } = setup(3, {}, new SlowMemoryTeamStore());
+    const [first, second] = await Promise.all([
+      service.spawn("ses_lead", { name: "one", task: "First" }),
+      service.spawn("ses_lead", { name: "two", task: "Second" }),
+    ]);
+
+    expect(first.member.sessionID).not.toBe(second.member.sessionID);
+    const teams = await store.list();
+    expect(teams).toHaveLength(1);
+    expect(teams[0]?.members.map((member) => member.name).sort()).toEqual([
+      "one",
+      "two",
+    ]);
+  });
+
+  test("allows only the owner or lead to reopen a completed task", async () => {
+    const { service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const other = await service.spawn("ses_lead", {
+      name: "other",
+      task: "Other",
+    });
+    const created = await service.createTask("ses_lead", { subject: "A" });
+    await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: 1,
+      action: "claim",
+    });
+    const completed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: 2,
+      action: "complete",
+    });
+
+    let error: unknown;
+    try {
+      await service.updateTask(other.member.sessionID, {
+        id: completed.task.id,
+        revision: completed.task.revision,
+        action: "reopen",
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TeamError);
+    expect((error as TeamError).code).toBe("TASK_FORBIDDEN");
+
+    const reopened = await service.updateTask(reviewer.member.sessionID, {
+      id: completed.task.id,
+      revision: completed.task.revision,
+      action: "reopen",
+    });
+    expect(reopened.task.status).toBe("pending");
+    expect(reopened.task.owner).toBeUndefined();
+  });
+
+  test("removes a member, releases its tasks, and fails queued mail", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const created = await service.createTask("ses_lead", { subject: "A" });
+    await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: 1,
+      action: "claim",
+    });
+
+    const team = await store.get("ses_lead");
+    team!.messages.push({
+      id: "msg-queued",
+      from: { sessionID: "ses_lead", name: "lead" },
+      to: { sessionID: reviewer.member.sessionID, name: "reviewer" },
+      text: "waiting for you",
+      status: "queued",
+      createdAt: 1,
+    });
+    await store.put(team!);
+
+    const removed = await service.removeMember("ses_lead", "reviewer");
+    expect(runtime.interrupts).toContain(reviewer.member.sessionID);
+    expect(removed.releasedTasks).toEqual(["task-1"]);
+    expect(removed.failedMessages).toBe(1);
+    expect(removed.member.status).toBe("removed");
+    expect(removed.summary.messages.failed).toBe(1);
+
+    const after = await store.get("ses_lead");
+    expect(after?.tasks[0]?.status).toBe("pending");
+    expect(after?.tasks[0]?.owner).toBeUndefined();
+    expect(after?.tasks[0]?.revision).toBe(3);
+    expect(after?.messages[0]?.status).toBe("failed");
+
+    await expect(service.list(reviewer.member.sessionID)).rejects.toThrow(TeamError);
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "again" }),
+    ).rejects.toThrow(TeamError);
+
+    await service.handleEvent({
+      type: "session.idle",
+      data: { sessionID: reviewer.member.sessionID },
+    });
+    expect((await store.get("ses_lead"))?.members[0]?.status).toBe("removed");
+
+    await expect(
+      service.spawn("ses_lead", { name: "reviewer", task: "Again" }),
+    ).rejects.toThrow(TeamError);
+  });
+
+  test("disbands a team and interrupts active members", async () => {
+    const { runtime, store, service } = setup();
+    const one = await service.spawn("ses_lead", { name: "one", task: "One" });
+    const two = await service.spawn("ses_lead", { name: "two", task: "Two" });
+
+    const result = await service.disband("ses_lead");
+    expect(result.interrupted.sort()).toEqual(["one", "two"]);
+    expect(runtime.interrupts.sort()).toEqual(
+      [one.member.sessionID, two.member.sessionID].sort(),
+    );
+    expect(await store.get("ses_lead")).toBeUndefined();
+    await expect(service.list(one.member.sessionID)).rejects.toThrow(TeamError);
+    await expect(service.disband("ses_lead")).rejects.toThrow(TeamError);
+  });
+
+  test("hydrate reconciles missing sessions, releases tasks, and prunes messages", async () => {
+    const { runtime, store, service } = setup(3, { maxMessages: 2 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const created = await service.createTask("ses_lead", { subject: "A" });
+    await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: 1,
+      action: "claim",
+    });
+
+    const team = await store.get("ses_lead");
+    for (let index = 1; index <= 4; index += 1) {
+      team!.messages.push({
+        id: `msg-${index}`,
+        from: { sessionID: reviewer.member.sessionID, name: "reviewer" },
+        to: { sessionID: "ses_lead", name: "lead" },
+        text: `message ${index}`,
+        status: "delivered",
+        createdAt: index,
+        deliveredAt: index,
+      });
+    }
+    await store.put(team!);
+    runtime.sessions.delete(reviewer.member.sessionID);
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMessages: 2 },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    const after = await store.get("ses_lead");
+    expect(after?.members[0]?.status).toBe("removed");
+    expect(after?.members[0]?.removedAt).toBe(500);
+    expect(after?.tasks[0]?.status).toBe("pending");
+    expect(after?.tasks[0]?.revision).toBe(3);
+    expect(after?.messages.map((message) => message.id)).toEqual([
+      "msg-3",
+      "msg-4",
+    ]);
+  });
+
+  test("hydrate does not remove members when session lookup fails transiently", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    runtime.failSessionGet = true;
+
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const restarted = new TeamService({
+        store,
+        runtime,
+        config: { ...DEFAULT_CONFIG },
+        now: () => 500,
+      });
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    const after = await store.get("ses_lead");
+    expect(after?.members[0]?.status).toBe("inactive");
+    expect(after?.members[0]?.removedAt).toBeUndefined();
+  });
+
+  test("removes team storage when the lead session is deleted", async () => {
+    const { store, service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    await service.handleEvent({
+      type: "session.deleted",
+      data: { sessionID: "ses_lead" },
+    });
+    expect(await store.get("ses_lead")).toBeUndefined();
+  });
+
+  test("retains only the configured number of terminal messages", async () => {
+    const { store, service } = setup(3, { maxMessages: 2 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+
+    for (let index = 0; index < 3; index += 1) {
+      await service.send(reviewer.member.sessionID, {
+        to: "lead",
+        message: `message ${index}`,
+      });
+    }
+
+    const team = await store.get("ses_lead");
+    expect(team?.messages.map((message) => message.id)).toEqual([
+      "msg-2",
+      "msg-3",
+    ]);
+    expect(team?.nextMessageNumber).toBe(4);
   });
 });

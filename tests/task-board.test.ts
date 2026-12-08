@@ -152,6 +152,25 @@ describe("task board", () => {
     expect(() =>
       createTask(team, { subject: "A", writeScopes: ["../secret"] }, 3, 10),
     ).toThrow(TeamError);
+    expect(() =>
+      createTask(
+        team,
+        { subject: "A", writeScopes: ["a".repeat(513)] },
+        4,
+        10,
+      ),
+    ).toThrow(TeamError);
+    expect(() =>
+      createTask(
+        team,
+        {
+          subject: "A",
+          writeScopes: Array.from({ length: 51 }, (_, index) => `src/${index}`),
+        },
+        5,
+        10,
+      ),
+    ).toThrow(TeamError);
   });
 
   test("enforces the active task limit and hides deleted tasks", () => {

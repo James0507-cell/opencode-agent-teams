@@ -9,10 +9,14 @@ export class KeyedMutex {
   run<T>(key: string, work: () => Promise<T> | T): Promise<T> {
     const previous = this.chains.get(key) ?? Promise.resolve();
     const next = previous.then(work, work);
-    this.chains.set(
-      key,
-      next.catch(() => undefined),
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
     );
+    this.chains.set(key, tail);
+    void tail.finally(() => {
+      if (this.chains.get(key) === tail) this.chains.delete(key);
+    });
     return next;
   }
 }
