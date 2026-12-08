@@ -58,10 +58,10 @@
 ```text
 bun run check
 $ tsc --noEmit
-117 pass
+118 pass
 0 fail
-407 expect() calls
-Ran 117 tests across 10 files.
+410 expect() calls
+Ran 118 tests across 10 files.
 plugin smoke ok: opencode-agent-teams
 ```
 
@@ -111,7 +111,7 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Empty optional descriptions were rejected. | Optional descriptions allow empty and can be cleared. |
 | A future-schema record could be overwritten by team creation. | Unsupported/corrupt records are reported and never overwritten. |
 | A legacy team without location could be deleted by another location. | Legacy teams are adopted only when their lead is visible; otherwise skipped. |
-| Cross-location team tools could resolve another location's team. | Resolve now rejects mismatched locations. |
+| Cross-location team tools could resolve another location's team. | Resolve rejects mismatched locations, including unlocated legacy records until adopted. |
 | Spawn persistence failure orphaned a child session. | Best-effort session removal with `SPAWN_STORE_FAILED`. |
 | A second notifier waiter replaced the first waiter's set. | Waiter sets are shared per team. |
 
@@ -125,7 +125,7 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | Architecture Research Agent | Verify OpenCode 2.4.5 APIs, event payloads, TUI/RPC feasibility | Identified permission granularity, reconnect gaps, removal semantics, event ordering, abort/prompt-ID gaps; all P0/P1 addressed. |
 | Documentation Agent | Audit docs against code | Identified stale counts, missing lifecycle/operations/security docs, permission wording; addressed and re-audited. |
 | Independent Code Review Agent | Audit core modules for data loss, authorization, concurrency | Found task-dependent deletion, generation reuse, permission normalization, wait race, send/remove race, validation, and payload-bound gaps; all P1 and high-value P2 items addressed. |
-| Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 117 tests across 10 files; ~93% line coverage. |
+| Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 118 tests across 10 files; ~93% line coverage. |
 
 ---
 

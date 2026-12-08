@@ -933,6 +933,40 @@ describe("team service", () => {
     expect(await store.get("ses_lead")).toBeDefined();
   });
 
+  test("does not let a non-owning location mutate an unlocated legacy team", async () => {
+    const { runtime, store } = setup();
+    const legacy = createTeamRecord("ses_lead", "Legacy", 1, "legacy-gen");
+    legacy.members.push({
+      name: "reviewer",
+      sessionID: "ses_legacy_member",
+      agent: "general",
+      description: "Legacy member",
+      status: "running",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await store.put(legacy);
+    runtime.sessions.set("ses_legacy_member", {
+      id: "ses_legacy_member",
+      parentID: "ses_lead",
+      title: "Legacy member",
+    });
+
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      location: "/project/b",
+    });
+
+    await expect(
+      service.createTask("ses_legacy_member", { subject: "Cross-location" }),
+    ).rejects.toThrow(TeamError);
+    expect((await store.get("ses_lead"))?.tasks).toHaveLength(0);
+    expect((await store.get("ses_lead"))?.location).toBeUndefined();
+  });
+
   test("creates one team record when two first calls race", async () => {
     const { store, service } = setup(3, {}, new SlowMemoryTeamStore());
     const [first, second] = await Promise.all([

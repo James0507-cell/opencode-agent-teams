@@ -9,7 +9,7 @@
 | Milestone | Scope | Exit criteria |
 |---|---|---|
 | **M0 — Scaffold** | Package, types, store, task board, coordinator, tools, tests, docs. | `bun run check` green; live `team_list` and spawn/wait pass. |
-| **M1 — MVP hardening** | Lifecycle controls, bounded retention, restart reconciliation, event ordering, reconnect, failure paths. | 117 automated tests pass; no known P1 data-loss bug. |
+| **M1 — MVP hardening** | Lifecycle controls, bounded retention, restart reconciliation, event ordering, reconnect, failure paths. | 118 automated tests pass; no known P1 data-loss bug. |
 | **M2 — Observability** | Compact state RPC first, then a read-only TUI panel; diagnostics, per-member usage/cost, event log. | A human can inspect and intervene in a live team. |
 | **M3 — Advanced semantics** | Fork teammates, structured output, budget guard, worktree isolation. | Fork/structured-output tests pass; budget stops at cap. |
 | **M4 — Ecosystem** | External backends, multi-process CAS, team templates. | At least one external backend is supported and documented. |
@@ -80,7 +80,7 @@
 ### MVP gate
 
 - [x] Typecheck.
-- [x] 117 automated tests across 10 files.
+- [x] 118 automated tests across 10 files.
 - [x] Tool-layer and runtime-adapter tests.
 - [x] Live `team_list`.
 - [x] Live spawn/wait/auto-report.

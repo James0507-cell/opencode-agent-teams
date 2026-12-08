@@ -1520,9 +1520,7 @@ export class TeamService {
 
   private inLocation(team: TeamRecord): boolean {
     return (
-      this.location === undefined ||
-      team.location === undefined ||
-      team.location === this.location
+      this.location === undefined || team.location === this.location
     );
   }
 
