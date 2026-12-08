@@ -139,6 +139,8 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `0e5876f` | Record live spawn/wait/idle validation. |
 | `23f36e9` | Close review findings on task integrity, generations, and waits. |
 | `b4aaf94` | Align permissions, lifecycle, generations, and review docs. |
+| `60c662d` | Record the second review wave and commits. |
+| `25214bc` | Record final live validation and permission/contract corrections. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
