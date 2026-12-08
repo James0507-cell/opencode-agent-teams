@@ -78,7 +78,7 @@
 
 ### 3.4 Tests
 
-- [x] 167 automated tests across 13 files.
+- [x] 177 automated tests across 14 files.
 - [x] Fake runtime for coordinator tests.
 - [x] Plugin registration, disabled config, and hydration-failure test.
 - [x] Live OpenCode spawn/list/wait check.

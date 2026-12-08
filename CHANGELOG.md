@@ -30,10 +30,19 @@ All notable changes to this project are documented here.
 ### Fixed
 
 - Live `session.usage.updated` events report cache counters as `tokens.cache.{read,write}`; the handler now normalizes them to `cacheRead`/`cacheWrite` instead of storing a malformed token shape. The usage test now uses the real event payload.
+- The budget flag is recomputed from persisted cost and the current cap on hydrate/resync, so raising the cap clears a stale `budgetExceeded` flag and lowering it re-arms the guard. A budget-failed member keeps its `failed` status and cap error through the guard's own interrupt event.
+- Structured results support schemas with `$id` (Ajv `addUsedSchema: false`); `$async` schemas are rejected with `INVALID_RESULT_SCHEMA` instead of silently reporting invalid results.
+- Agent-policy spawn validation now checks the coarse `team` actions used at execution (`send`, `task:update`), not only tool-name visibility.
+- Seeding parent context now happens before worktree creation, so an abort during the read cannot leak an unrecorded worktree; an abort after worktree creation removes it.
+- Background status/usage events are written only by the team's own location; a worktree-location instance can no longer resurrect removed members or a disbanded team through a stale event write. Team locks are process-wide, serializing plugin instances loaded in one server process.
+- The RPC/TUI member projection orders active members before removed tombstones, so the 50-member cap cannot hide current work.
+- TUI RPC errors handle plain `{ type, message }` objects, read the host client per call (survives server restarts), and route with the root session's location.
+- Oversized newest parent-context messages keep their end (the conclusion), matching the fake runtime and test expectations.
+- Removed dead `TEAM_POLICY`/`isTeamState` exports and corrected the budget/removal doc comments.
 
 ### Tests
 
-- Expanded to 167 tests / 644 expectations across 13 files, including worktree isolation and recovery, context seeding and truncation, agent policy, usage/budget, structured results, RPC projection, and TUI module loading.
+- Expanded to 177 tests / 679 expectations across 14 files, including worktree isolation and recovery, context seeding and truncation, agent policy, usage/budget reconciliation, structured results with `$id`, RPC projection, and TUI module/error loading.
 
 ## [0.2.0] — 2026-12-08
 

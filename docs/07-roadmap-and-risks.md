@@ -80,7 +80,7 @@
 ### MVP gate
 
 - [x] Typecheck.
-- [x] 118 automated tests across 10 files at the 0.2.0 gate; 167 across 13 files at 0.3.0.
+- [x] 118 automated tests across 10 files at the 0.2.0 gate; 177 across 14 files at 0.3.0.
 - [x] Tool-layer and runtime-adapter tests.
 - [x] Live `team_list`.
 - [x] Live spawn/wait/auto-report.

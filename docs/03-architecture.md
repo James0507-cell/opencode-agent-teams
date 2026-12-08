@@ -339,7 +339,7 @@ Removal writes a tombstone instead of deleting the member, so historical task ow
 
 ### 5.1 Per-team mutex
 
-`KeyedMutex` chains promises by team ID. All mutations that read-modify-write a `TeamRecord` run under it:
+`KeyedMutex` chains promises by team ID. The table is process-wide (`sharedTeamLocks`), so multiple plugin instances loaded for different locations in the same server serialize their team writes. All mutations that read-modify-write a `TeamRecord` run under it:
 
 - first-team creation (a separate `team-init:<sessionID>` key);
 - spawn (name allocation, member limit, member insert);
@@ -350,6 +350,8 @@ Removal writes a tombstone instead of deleting the member, so historical task ow
 - member removal, disband, and lead-deletion cleanup.
 
 Reads (`team_list`, `team_message_list`, `team_task_list`, `team_task_get`) do not lock; they read the last persisted snapshot.
+
+Background status and usage events are applied only by the instance whose location matches the team's location. A worktree-location instance can serve its member's tool calls but does not write roster/status state from the event stream.
 
 ### 5.2 Revision and generation CAS
 
@@ -372,9 +374,9 @@ Transient session lookup failures are logged and leave the member `inactive` wit
 
 ### 5.4 Multi-process
 
-Out of scope. The mutex is in-process. If two OpenCode servers share a project and both load the plugin, storage writes can race. Document this; a future version could use a lease/CAS store or a session-log journal.
+Out of scope. The mutex is in-process. Multiple plugin instances in one server process share the lock table, but two OpenCode server processes sharing a project are not coordinated; storage writes can race. Document this; a future version could use a lease/CAS store or a session-log journal.
 
-A worktree teammate can be served by a plugin instance in the worktree location. Cross-location access is limited to the session recorded on `TeamMember.worktree`, but each instance has its own mutex: simultaneous lead and worktree-member roster/task mutations are not serialized across instances. Task generations and revisions still reject stale task writes.
+A worktree teammate may be served by a plugin instance in the worktree location. Cross-location access is limited to the session recorded on `TeamMember.worktree`, and same-process instances share the lock table. Separate server processes are not serialized; task generations and revisions still reject stale task writes.
 
 ---
 

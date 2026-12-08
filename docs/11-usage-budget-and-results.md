@@ -40,13 +40,13 @@ Behavior when a usage event reports `cost >= maxMemberCostUsd`:
 3. Refuse future `team_send` work with `MEMBER_BUDGET_EXCEEDED`.
 4. The lead can still inspect tasks/messages/results, raise the cap, or remove/disband.
 
-The cap is checked on usage events, not before every model token. A single in-flight turn can slightly exceed the cap before the interrupt lands.
+The cap is recomputed from persisted cost and the current cap on hydrate/resync: raising the cap clears a stale flag, and lowering it re-arms the guard. A budget-failed member stays `failed` with its cap error through the interrupt event. The cap is checked on usage events and reconciliation, not before every model token; a single in-flight turn can slightly exceed the cap before the interrupt lands.
 
 ---
 
 ## 3. Structured results
 
-`team_spawn` accepts an optional `result_schema` (a JSON Schema object, serialized size ≤ 20 KB). The assignment prompt tells the teammate to return its final answer as JSON matching the schema.
+`team_spawn` accepts an optional `result_schema` (a JSON Schema object, serialized size ≤ 20 KB). The assignment prompt tells the teammate to return its final answer as JSON matching the schema. `$id` keys are supported; `$async` schemas are rejected at spawn because `team_result` is synchronous.
 
 `team_result({ name })` reads the teammate's **last assistant reply** and returns:
 

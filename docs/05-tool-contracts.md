@@ -23,7 +23,7 @@ The plugin registers 13 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 | `task` | string | yes | Complete assignment: context, expected output, completion criteria. |
 | `description` | string | no | Short roster/task-board description, max 500 chars. Defaults to the first 160 chars of `task`. |
 | `model` | object | no | `{ providerID, id, variant? }` model override. |
-| `result_schema` | object | no | JSON Schema used by `team_result` to validate the teammate's last reply. |
+| `result_schema` | object | no | JSON Schema used by `team_result` to validate the teammate's last reply. `$async` is not supported. |
 | `worktree` | boolean | no | Create a fresh isolated Git worktree and start the child session there. Defaults to `false`. The worktree is never merged or removed automatically. |
 | `seed_context` | boolean | no | Prepend a truncated, text-only excerpt of the lead's recent conversation. Defaults to `false`. |
 
@@ -383,7 +383,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 - Attempts to interrupt every non-removed member; interrupt failures are collected in `errors`.
 - Deletes the team record: roster, tasks, and messages.
 - With `delete_sessions: true`, removes every child session and reports the names in `deletedSessions`; deletion failures go into `errors`.
-- With `remove_worktrees: true`, removes every recorded worktree once (including one left by an earlier `team_remove`), reports successes in `removedWorktrees`, and reports failures in `errors`. Removal is non-forced, so a dirty worktree is left in place.
+- With `remove_worktrees: true`, removes every recorded worktree once (including one left by an earlier `team_remove`), reports successes in `removedWorktrees`, and reports failures in `errors`. Removal is non-forced, so a dirty worktree is left in place. The team record is deleted after cleanup; a failed path is only in `errors` and must be removed manually, and cleanup is skipped if the signal aborts first.
 - Without session deletion, already-admitted inbox items may still run later; the plugin cannot cancel parked inbox items.
 - A later `team_list` from the lead returns an empty team; members lose access until spawned again.
 

@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 167 pass
+ 177 pass
  0 fail
- 644 expect() calls
-Ran 167 tests across 13 files.
+ 679 expect() calls
+Ran 177 tests across 14 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -60,6 +60,7 @@ plugin smoke ok: opencode-agent-teams
 | Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt, conversation formatting/truncation, worktree create/remove, location mapping |
 | State projection | `tests/state.test.ts` | bounded DTO, caps, counts, warnings, no message bodies |
 | RPC | `tests/rpc.test.ts` | handler via the memory store, `found: false`, read-only behavior, Standard Schema validation |
+| TUI | `tests/tui.test.ts` | plugin id/setup, plain-object RPC error formatting, unavailable detection; the panel itself is rendered manually |
 | Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution, RPC registration/disposal, adapter worktree wiring |
 
 ### 2.4 Test design notes

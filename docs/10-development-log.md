@@ -66,14 +66,14 @@
 ```text
 bun run check
 $ tsc --noEmit
-167 pass
+177 pass
 0 fail
-644 expect() calls
-Ran 167 tests across 13 files.
+679 expect() calls
+Ran 177 tests across 14 files.
 plugin smoke ok: opencode-agent-teams
 ```
 
-Coverage (0.3.0 suite): 94.4% functions, 93.2% lines across `src/`; the TUI module is typechecked, import-smoked, and its command/no-team state was opened in a real terminal.
+Coverage (0.3.0 suite): 91.5% functions, 88.1% lines across `src/` (the TUI module is loaded but mostly rendered manually); the TUI command, no-team state, and a one-member roster were opened in a real terminal.
 
 Live checks on OpenCode 2.4.5 (0.2.0 and 0.3.0):
 

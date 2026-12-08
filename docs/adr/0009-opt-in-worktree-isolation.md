@@ -35,7 +35,9 @@ Worktree isolation is per spawn, not a global setting.
   runtime. Removal is non-forced (`force: false`), so a dirty worktree fails and
   the failure is reported instead of deleting uncommitted work. A successful
   member worktree removal clears the recorded path; a failure keeps it for a
-  later retry.
+  later retry. On disband, the team record is deleted after cleanup; a failed
+  path is reported in `errors` and must be cleaned up manually because there is
+  no record left to retry from.
 
 ## Consequences
 

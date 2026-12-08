@@ -64,7 +64,7 @@ TUI peer dependencies (`@opentui/core`, `@opentui/solid`, `solid-js`, `effect`) 
 
 ## 4. Verification
 
-- Server suite: 167 tests / 644 expectations across 13 files.
+- Server suite: 177 tests / 679 expectations across 14 files.
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
 - RPC handler and DTO projection are unit-tested.

@@ -239,7 +239,7 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 
 ## Current limitations
 
-- **Cross-location worktree writes.** A worktree teammate may be served by a plugin instance in that worktree. The per-team mutex is per instance, so simultaneous lead/member roster or task mutations can race; task revisions still reject stale task writes.
+- **Cross-location worktree writes.** A worktree teammate may be served by a plugin instance in that worktree. Instances in one server process share the team lock table; separate server processes are still not coordinated, so task revisions remain the final guard.
 - **Single process.** The task-board mutex is in-process. Multiple OpenCode servers on one project are not coordinated.
 - **Opt-in worktree isolation, no merge.** `team_spawn({ worktree: true })` isolates a teammate in a Git worktree, but the plugin does not merge, rebase, push, or delete that branch. Cleanup is opt-in through `team_remove`/`team_disband`; a dirty worktree is left in place and the failure is reported.
 - **Shared checkout by default.** Without `worktree: true`, all members share one checkout and `writeScopes` is advisory. There is still no filesystem lock.
@@ -293,6 +293,7 @@ src/
   state.ts        Bounded read-only state projection
   rpc.ts          Typed team.state RPC contract
   tui.tsx         TUI session panel and command
+  tui-error.ts    Plain-object RPC error formatting
 docs/             Product, architecture, API, validation, roadmap
 tests/            Unit, coordinator, tool-layer, runtime-adapter, RPC, and plugin-wiring tests
 examples/         Example OpenCode config
