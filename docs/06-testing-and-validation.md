@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 178 pass
+ 179 pass
  0 fail
- 686 expect() calls
-Ran 178 tests across 14 files.
+ 690 expect() calls
+Ran 179 tests across 14 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -243,7 +243,35 @@ with `$id`, were revalidated on final main. The TUI command was opened in a real
 terminal and rendered both the no-team state and a live one-member roster with
 generation, counts, status, and cost.
 
-### 3.7 Remaining live tests
+### 3.7 Real configured OpenCode session (2026-12-08)
+
+The plugin was added to the user's global `~/.config/opencode/opencode.json`
+(with a timestamped backup) and hot-loaded into the running OpenCode 2.4.5
+service. Tests were run directly from the live lead session, not a standalone
+scratch server:
+
+| Scenario | Result |
+|---|---|
+| Baseline `team_list` after global install | PASS — empty summary, no storage write |
+| Task create → teammate claim → complete → `team_send` | PASS — task revision 1 → 3, message `delivered` |
+| Automatic child report | PASS — the lead received the teammate's final result |
+| Structured result with `result_schema` | PASS — `team_result` returned `valid:true`, `json.answer:42` |
+| Interrupt a running teammate | PASS — `interrupted:true`; auto-report arrived as cancelled |
+| Remove with `delete_session` | PASS — member tombstoned, child session deleted |
+| Disband with `delete_sessions` | PASS after fix — removed members' sessions are skipped instead of re-deleted |
+| Worktree spawn (`worktree: true`) | PASS — child reported the worktree for both `pwd` and `git rev-parse --show-toplevel` |
+| Worktree cleanup (`remove_worktree: true`) | PASS — path removed, `git worktree list` returned to main only |
+| Disband after cleanup | PASS — no errors, no retained sessions or worktrees |
+
+This round found one real bug: `team_disband({delete_sessions:true})` attempted
+to delete sessions of members already removed with `delete_session:true`,
+reporting `Session.NotFoundError`. The loop now skips removed members and a
+regression test covers it.
+
+The live provider reports `cost: 0` with non-zero tokens, so the cost cap still
+cannot be tripped live; automated tests cover the guard.
+
+### 3.8 Remaining live tests
 
 | Test | Why |
 |---|---|

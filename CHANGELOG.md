@@ -39,13 +39,14 @@ All notable changes to this project are documented here.
 - TUI RPC errors handle plain `{ type, message }` objects, read the host client per call (survives server restarts), and route with the root session's location.
 - Oversized newest parent-context messages keep their end (the conclusion), matching the fake runtime and test expectations.
 - Removed dead `TEAM_POLICY`/`isTeamState` exports and corrected the budget/removal doc comments.
+- `team_disband({ delete_sessions: true })` skips removed members' sessions instead of reporting `Session.NotFoundError` for sessions already deleted by `team_remove`.
 - Waiters share a process-wide notifier, so a worktree-location `team_wait` wakes when the lead-location instance processes the event.
 - Resync preserves budget-failed status/error, and clearing the cap moves a cap-failed member to inactive; legacy stored `$async` schemas are rejected at read time; wildcard permission rules (`team*`, `task:*`, `?`) are evaluated.
 - Hydration reloads and applies each team under the shared team lock, closing the last same-process startup race with a concurrent removal.
 
 ### Tests
 
-- Expanded to 178 tests / 686 expectations across 14 files, including worktree isolation and recovery, context seeding and truncation, agent policy, usage/budget reconciliation, structured results with `$id`, RPC projection, and TUI module/error loading.
+- Expanded to 179 tests / 690 expectations across 14 files, including worktree isolation and recovery, context seeding and truncation, agent policy, usage/budget reconciliation, structured results with `$id`, RPC projection, and TUI module/error loading.
 
 ## [0.2.0] — 2026-12-08
 

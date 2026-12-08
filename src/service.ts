@@ -982,6 +982,9 @@ export class TeamService {
 
     if (options?.deleteSessions && !options.signal?.aborted) {
       for (const member of removed.members) {
+        // A removed member's session was already deleted if requested, or is
+        // intentionally kept; disband must not report it as a failure.
+        if (member.status === "removed") continue;
         try {
           await this.runtime.removeSession(member.sessionID, options.signal);
           deletedSessions.push(member.name);

@@ -434,7 +434,7 @@ describe("team tools", () => {
       }),
     );
     expect(disbanded.ok).toBe(true);
-    expect(disbanded.deletedSessions.sort()).toEqual(["one", "two"]);
+    expect(disbanded.deletedSessions.sort()).toEqual(["two"]);
     expect(runtime.removedSessions).toContain(second.member.sessionID);
   });
 

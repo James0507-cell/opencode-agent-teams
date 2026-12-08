@@ -1831,6 +1831,31 @@ describe("team service", () => {
     );
   });
 
+  test("does not re-delete removed members' sessions on disband", async () => {
+    const { runtime, service } = setup();
+    const one = await service.spawn("ses_lead", {
+      name: "one",
+      task: "One",
+    });
+    const two = await service.spawn("ses_lead", {
+      name: "two",
+      task: "Two",
+    });
+    const team = await service.list("ses_lead");
+    await service.removeMember("ses_lead", "one", {
+      deleteSession: true,
+    });
+    const result = await service.disband("ses_lead", {
+      deleteSessions: true,
+      generation: team.generation,
+    });
+
+    expect(result.deletedSessions).toEqual(["two"]);
+    expect(result.errors).toEqual([]);
+    expect(runtime.removedSessions.filter((id) => id === one.member.sessionID)).toHaveLength(1);
+    expect(runtime.removedSessions).toContain(two.member.sessionID);
+  });
+
   test("hydrate reconciles missing sessions, releases tasks, and prunes messages", async () => {
     const { runtime, store, service } = setup(3, { maxMessages: 2 });
     const reviewer = await service.spawn("ses_lead", {
