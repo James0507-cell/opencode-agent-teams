@@ -1,5 +1,6 @@
 import type { TeamService } from "./service";
 import { TeamError, type TeamConfig, type TeamTask } from "./types";
+import { optionalBoolean, requireString } from "./validation";
 
 export interface ToolContextLike {
   sessionID: string;
@@ -229,6 +230,11 @@ const TASK_UPDATE_INPUT: Record<string, unknown> = {
   type: "object",
   properties: {
     id: { type: "string", description: "Task ID such as task-1." },
+    generation: {
+      type: "string",
+      description:
+        "The task's team generation, returned by team_task_get or team_task_list. Stale generations are rejected.",
+    },
     revision: {
       type: "integer",
       minimum: 1,
@@ -256,7 +262,7 @@ const TASK_UPDATE_INPUT: Record<string, unknown> = {
       description: "Target owner for reassign: a teammate name or 'lead'.",
     },
   },
-  required: ["id", "revision", "action"],
+  required: ["id", "generation", "revision", "action"],
   additionalProperties: false,
 };
 
@@ -268,17 +274,41 @@ function ok(value: unknown): ToolResult {
 }
 
 const LIST_DESCRIPTION_LIMIT = 240;
+const LIST_WRITE_SCOPE_LIMIT = 10;
+const LIST_DEPENDENCY_LIMIT = 20;
 
 /**
- * Task descriptions can be long. List results stay compact; callers use
- * `team_task_get` when they need the full text.
+ * Task descriptions and arrays can be long. List results stay compact; callers
+ * use `team_task_get` when they need the full text.
  */
-function briefTask(task: TeamTask): TeamTask & { descriptionTruncated?: true } {
-  if (task.description.length <= LIST_DESCRIPTION_LIMIT) return task;
+function briefTask(
+  task: TeamTask,
+): TeamTask & {
+  descriptionTruncated?: true;
+  writeScopesTruncated?: true;
+  blockedByTruncated?: true;
+} {
+  const description =
+    task.description.length <= LIST_DESCRIPTION_LIMIT
+      ? task.description
+      : `${task.description.slice(0, LIST_DESCRIPTION_LIMIT - 3)}...`;
+  const writeScopes = task.writeScopes.slice(0, LIST_WRITE_SCOPE_LIMIT);
+  const blockedBy = task.blockedBy.slice(0, LIST_DEPENDENCY_LIMIT);
   return {
     ...task,
-    description: `${task.description.slice(0, LIST_DESCRIPTION_LIMIT - 3)}...`,
-    descriptionTruncated: true,
+    description,
+    writeScopes,
+    blockedBy,
+    ...(description.length !== task.description.length ||
+    task.description.length > LIST_DESCRIPTION_LIMIT
+      ? { descriptionTruncated: true as const }
+      : {}),
+    ...(task.writeScopes.length > LIST_WRITE_SCOPE_LIMIT
+      ? { writeScopesTruncated: true as const }
+      : {}),
+    ...(task.blockedBy.length > LIST_DEPENDENCY_LIMIT
+      ? { blockedByTruncated: true as const }
+      : {}),
   };
 }
 
@@ -335,13 +365,18 @@ export function registerTeamTools(
       "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation.",
     input: SPAWN_INPUT,
     execute: async (input, context) => {
-      await assertPermission(permission, context, "subagent", [
-        input.agent ?? config.defaultAgent,
-      ]);
+      const requestedAgent =
+        typeof input.agent === "string" ? input.agent.trim() : undefined;
+      await assertPermission(
+        permission,
+        context,
+        "subagent",
+        [requestedAgent || config.defaultAgent],
+      );
       return guarded(async () => {
         const result = await service.spawn(context.sessionID, {
           name: input.name,
-          agent: input.agent,
+          agent: requestedAgent,
           task: input.task,
           description: input.description,
           model: input.model,
@@ -404,6 +439,7 @@ export function registerTeamTools(
         return {
           ok: true,
           timedOut: result.timedOut,
+          aborted: result.aborted,
           team: result.team,
         };
       }),
@@ -440,7 +476,12 @@ export function registerTeamTools(
           input.to,
           context.signal,
         );
-        return { ok: true, member: result.member, team: result.summary };
+        return {
+          ok: true,
+          member: result.member,
+          interrupted: result.interrupted,
+          team: result.summary,
+        };
       });
     },
   });
@@ -453,11 +494,14 @@ export function registerTeamTools(
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["remove"], {
         name: input.name,
+        deleteSession: input.delete_session === true,
       });
       return guarded(async () => {
+        const deleteSession =
+          optionalBoolean(input.delete_session, "delete_session") ?? false;
         const result = await service.removeMember(context.sessionID, input.name, {
           signal: context.signal,
-          deleteSession: input.delete_session === true,
+          deleteSession,
         });
         return { ok: true, ...result };
       });
@@ -470,11 +514,15 @@ export function registerTeamTools(
       "Disband the team. Lead-only. Interrupts active teammates and deletes the shared roster, tasks, and messages. Child sessions remain unless delete_sessions is true.",
     input: DISBAND_INPUT,
     execute: async (input, context) => {
-      await assertPermission(permission, context, "team", ["disband"]);
+      await assertPermission(permission, context, "team", ["disband"], {
+        deleteSessions: input.delete_sessions === true,
+      });
       return guarded(async () => {
+        const deleteSessions =
+          optionalBoolean(input.delete_sessions, "delete_sessions") ?? false;
         const result = await service.disband(context.sessionID, {
           signal: context.signal,
-          deleteSessions: input.delete_sessions === true,
+          deleteSessions,
         });
         return { ok: true, ...result };
       });
@@ -543,8 +591,12 @@ export function registerTeamTools(
         action: input.action,
       });
       return guarded(async () => {
+        const generation = requireString(input.generation, "generation", {
+          maxLength: 64,
+        });
         const result = await service.updateTask(context.sessionID, {
           id: input.id,
+          generation,
           revision: input.revision,
           action: input.action,
           subject: input.subject,

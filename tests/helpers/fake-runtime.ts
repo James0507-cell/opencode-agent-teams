@@ -17,12 +17,24 @@ export class FakeRuntime implements TeamRuntime {
   failNextCreate = false;
   failNextInterrupt = false;
   failSessionGet = false;
+  interruptResult = true;
+  promptGate?: Promise<void>;
+  promptStarted = 0;
   private nextChild = 1;
 
   constructor() {
     this.agents.set("general", { id: "general", mode: "subagent" });
     this.agents.set("build", { id: "build", mode: "primary" });
     this.sessions.set("ses_lead", { id: "ses_lead", title: "Lead session" });
+    this.sessions.set("ses_other_root", {
+      id: "ses_other_root",
+      title: "Other root",
+    });
+    this.sessions.set("ses_other_child", {
+      id: "ses_other_child",
+      parentID: "ses_other_root",
+      title: "Other child",
+    });
   }
 
   async getAgent(agentID: string): Promise<RuntimeAgent | undefined> {
@@ -57,16 +69,19 @@ export class FakeRuntime implements TeamRuntime {
       throw new Error("simulated prompt failure");
     }
     if (input.signal?.aborted) throw new Error("aborted");
+    this.promptStarted += 1;
+    if (this.promptGate) await this.promptGate;
     this.prompts.push(input);
     return { messageID: `inbox_${this.prompts.length}` };
   }
 
-  async interrupt(sessionID: string): Promise<void> {
+  async interrupt(sessionID: string): Promise<{ interrupted: boolean }> {
     if (this.failNextInterrupt) {
       this.failNextInterrupt = false;
       throw new Error("simulated interrupt failure");
     }
     this.interrupts.push(sessionID);
+    return { interrupted: this.interruptResult };
   }
 
   async removeSession(sessionID: string): Promise<void> {

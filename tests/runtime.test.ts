@@ -59,6 +59,7 @@ function makeContext() {
       interrupt: async (input: unknown, options: unknown) => {
         calls.interrupt.push(input);
         calls.interruptOptions.push(options);
+        return { interrupted: true };
       },
       remove: async (input: unknown, options: unknown) => {
         calls.remove.push(input);
@@ -100,6 +101,7 @@ describe("OpenCode runtime adapter", () => {
   test("recognizes tagged, nested, and HTTP not-found errors", async () => {
     expect(isNotFoundError({ _tag: "SessionNotFoundError" })).toBe(true);
     expect(isNotFoundError({ cause: { status: 404 } })).toBe(true);
+    expect(isNotFoundError({ cause: { response: { status: 404 } } })).toBe(true);
     expect(isNotFoundError({ status: 404 })).toBe(true);
     expect(isNotFoundError({ response: { status: 404 } })).toBe(true);
     expect(isNotFoundError(new Error("network"))).toBe(false);
@@ -137,7 +139,7 @@ describe("OpenCode runtime adapter", () => {
 
     const accepted = await runtime.prompt({
       sessionID: "ses_child",
-      id: "msg_team_ses_lead_100_msg-1",
+      id: "msg_team_ses_lead_gen-1_msg-1",
       text: "hello",
       delivery: "queue",
       metadata: { teamID: "ses_lead" },
@@ -146,7 +148,7 @@ describe("OpenCode runtime adapter", () => {
     expect(accepted).toEqual({ messageID: "inbox_1" });
     expect(calls.prompt[0]).toMatchObject({
       sessionID: "ses_child",
-      id: "msg_team_ses_lead_100_msg-1",
+      id: "msg_team_ses_lead_gen-1_msg-1",
       text: "hello",
       delivery: "queue",
       metadata: { teamID: "ses_lead" },

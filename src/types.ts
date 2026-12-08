@@ -69,6 +69,8 @@ export interface TaskOwner {
 
 export interface TeamTask {
   id: string;
+  /** Team incarnation that created the task; rejects stale updates after re-creation. */
+  generation: string;
   revision: number;
   subject: string;
   description: string;
@@ -98,6 +100,10 @@ export interface TeamRecord {
   /** The lead session ID, which is also the team ID. */
   id: string;
   leadSessionID: string;
+  /** Immutable per-team incarnation, used to keep prompt IDs unique across re-creation. */
+  generation: string;
+  /** Canonical project directory, when known. Used to ignore other locations' teams. */
+  location?: string;
   title: string;
   createdAt: number;
   updatedAt: number;
@@ -146,6 +152,7 @@ export type TaskUpdateAction =
 
 export interface UpdateTaskInput {
   id: string;
+  generation?: string;
   revision: number;
   action: TaskUpdateAction;
   subject?: string;
@@ -157,6 +164,7 @@ export interface UpdateTaskInput {
 
 export interface TeamSummary {
   teamID: string;
+  generation: string;
   title: string;
   lead: { sessionID: string; name: "lead" };
   members: Array<{
@@ -191,6 +199,7 @@ export interface TeamSummary {
 
 export interface WaitResult {
   timedOut: boolean;
+  aborted: boolean;
   team: TeamSummary;
 }
 

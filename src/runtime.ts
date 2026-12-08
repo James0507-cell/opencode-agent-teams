@@ -14,6 +14,11 @@ export interface RuntimeSession {
   parentID?: string;
   title?: string;
   agent?: string;
+  outcome?: "succeeded" | "failed" | "interrupted";
+  time?: {
+    busy?: number;
+    idle?: number;
+  };
 }
 
 export interface CreateChildInput {
@@ -44,7 +49,7 @@ export interface TeamRuntime {
   getSession(sessionID: string): Promise<RuntimeSession | undefined>;
   createChild(input: CreateChildInput): Promise<{ sessionID: string }>;
   prompt(input: PromptInput): Promise<{ messageID?: string }>;
-  interrupt(sessionID: string, signal?: AbortSignal): Promise<void>;
+  interrupt(sessionID: string, signal?: AbortSignal): Promise<{ interrupted: boolean }>;
   removeSession(sessionID: string, signal?: AbortSignal): Promise<void>;
 }
 
@@ -73,6 +78,10 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           parentID: session.parentID,
           title: session.title,
           agent: session.agent,
+          outcome: session.outcome,
+          time: session.time
+            ? { busy: session.time.busy, idle: session.time.idle }
+            : undefined,
         };
       } catch (error) {
         if (isNotFoundError(error)) return undefined;
@@ -109,10 +118,11 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
     },
 
     async interrupt(sessionID, signal) {
-      await ctx.session.interrupt(
+      const result = await ctx.session.interrupt(
         { sessionID: sessionID as Session.ID },
         signal ? { signal } : undefined,
       );
+      return { interrupted: result.interrupted };
     },
 
     async removeSession(sessionID, signal) {
@@ -134,7 +144,11 @@ export function isNotFoundError(error: unknown): boolean {
   const value = error as {
     _tag?: unknown;
     status?: unknown;
-    cause?: { _tag?: unknown; status?: unknown } | undefined;
+    cause?: {
+      _tag?: unknown;
+      status?: unknown;
+      response?: { status?: unknown } | undefined;
+    } | undefined;
     response?: { status?: unknown } | undefined;
   };
   const tags = [value._tag, value.cause?._tag];
@@ -148,6 +162,7 @@ export function isNotFoundError(error: unknown): boolean {
   return (
     value.status === 404 ||
     value.cause?.status === 404 ||
+    value.cause?.response?.status === 404 ||
     value.response?.status === 404
   );
 }

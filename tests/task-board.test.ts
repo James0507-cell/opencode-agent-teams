@@ -153,10 +153,16 @@ describe("task board", () => {
       createTask(team, { subject: "A", writeScopes: ["../secret"] }, 3, 10),
     ).toThrow(TeamError);
     expect(() =>
+      createTask(team, { subject: "A", writeScopes: ["C:secret"] }, 4, 10),
+    ).toThrow(TeamError);
+    expect(() =>
+      createTask(team, { subject: "A", writeScopes: ["~/secret"] }, 5, 10),
+    ).toThrow(TeamError);
+    expect(() =>
       createTask(
         team,
         { subject: "A", writeScopes: ["a".repeat(513)] },
-        4,
+        6,
         10,
       ),
     ).toThrow(TeamError);
@@ -167,8 +173,139 @@ describe("task board", () => {
           subject: "A",
           writeScopes: Array.from({ length: 51 }, (_, index) => `src/${index}`),
         },
-        5,
+        7,
         10,
+      ),
+    ).toThrow(TeamError);
+  });
+
+  test("canonicalizes scopes and compares them by path segment", () => {
+    const team = setup();
+    const first = createTask(
+      team,
+      { subject: "A", writeScopes: ["src//auth", "./src/./auth"] },
+      2,
+      10,
+    );
+    const second = createTask(
+      team,
+      { subject: "B", writeScopes: ["src/authz"] },
+      3,
+      10,
+    );
+    const third = createTask(
+      team,
+      { subject: "C", writeScopes: ["src/auth/login"] },
+      4,
+      10,
+    );
+    expect(first.writeScopes).toEqual(["src/auth"]);
+    expect(writeScopeWarnings(team)).toEqual([]);
+
+    updateTask(team, { id: first.id, revision: 1, action: "claim" }, reviewer, 5);
+    updateTask(team, { id: second.id, revision: 1, action: "claim" }, reviewer, 6);
+    expect(writeScopeWarnings(team)).toEqual([]);
+
+    updateTask(team, { id: third.id, revision: 1, action: "claim" }, reviewer, 7);
+    expect(writeScopeWarnings(team)).toEqual([
+      { taskA: "task-1", taskB: "task-3", scopes: ["src/auth"] },
+    ]);
+  });
+
+  test("rejects deleting a task that others depend on", () => {
+    const team = setup();
+    const one = createTask(team, { subject: "A" }, 2, 10);
+    const two = createTask(
+      team,
+      { subject: "B", blockedBy: [one.id] },
+      3,
+      10,
+    );
+    updateTask(team, { id: one.id, revision: 1, action: "claim" }, reviewer, 4);
+    updateTask(team, { id: one.id, revision: 2, action: "complete" }, reviewer, 5);
+
+    expect(() =>
+      updateTask(team, { id: one.id, revision: 3, action: "delete" }, lead, 6),
+    ).toThrow(TeamError);
+    updateTask(team, { id: two.id, revision: 1, action: "edit", blockedBy: [] }, lead, 7);
+    const deleted = updateTask(
+      team,
+      { id: one.id, revision: 3, action: "delete" },
+      lead,
+      8,
+    );
+    expect(deleted.status).toBe("deleted");
+  });
+
+  test("blocks completion and reassignment when dependencies are unmet", () => {
+    const team = setup();
+    const one = createTask(team, { subject: "A" }, 2, 10);
+    const two = createTask(
+      team,
+      { subject: "B", blockedBy: [one.id] },
+      3,
+      10,
+    );
+    updateTask(team, { id: one.id, revision: 1, action: "claim" }, reviewer, 4);
+    updateTask(team, { id: one.id, revision: 2, action: "complete" }, reviewer, 5);
+    updateTask(team, { id: two.id, revision: 1, action: "claim" }, reviewer, 6);
+
+    // Simulate a dependency becoming incomplete after the claim.
+    one.status = "pending";
+    expect(() =>
+      updateTask(team, { id: two.id, revision: 2, action: "complete" }, reviewer, 7),
+    ).toThrow(TeamError);
+
+    one.status = "completed";
+    const three = createTask(
+      team,
+      { subject: "C", blockedBy: [two.id] },
+      8,
+      10,
+    );
+    expect(() =>
+      updateTask(
+        team,
+        { id: three.id, revision: 1, action: "reassign", owner: "reviewer" },
+        lead,
+        9,
+      ),
+    ).toThrow(TeamError);
+  });
+
+  test("rejects reopening a task with an active dependent", () => {
+    const team = setup();
+    const one = createTask(team, { subject: "A" }, 2, 10);
+    const two = createTask(
+      team,
+      { subject: "B", blockedBy: [one.id] },
+      3,
+      10,
+    );
+    updateTask(team, { id: one.id, revision: 1, action: "claim" }, reviewer, 4);
+    updateTask(team, { id: one.id, revision: 2, action: "complete" }, reviewer, 5);
+    updateTask(team, { id: two.id, revision: 1, action: "claim" }, reviewer, 6);
+
+    expect(() =>
+      updateTask(team, { id: one.id, revision: 3, action: "reopen" }, reviewer, 7),
+    ).toThrow(TeamError);
+  });
+
+  test("rejects stale task generation", () => {
+    const team = setup();
+    const task = createTask(team, { subject: "A" }, 2, 10);
+    expect(task.generation).toBe(team.generation);
+    expect(() =>
+      updateTask(
+        team,
+        {
+          id: task.id,
+          generation: "other-generation",
+          revision: 1,
+          action: "claim",
+        },
+        reviewer,
+        3,
       ),
     ).toThrow(TeamError);
   });

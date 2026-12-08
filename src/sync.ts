@@ -21,27 +21,32 @@ export class KeyedMutex {
   }
 }
 
+export type WaitOutcome = "signaled" | "timeout" | "aborted";
+
 interface Waiter {
-  resolve: (signaled: boolean) => void;
-  timer: ReturnType<typeof setTimeout>;
-  signal?: AbortSignal;
-  onAbort?: () => void;
+  finish: (outcome: WaitOutcome) => void;
 }
 
 /**
  * Event-driven waiter used by `team_wait`. It avoids polling: the event router
  * and message/spawn paths call `notify`, and the waiter resolves once.
+ * A version counter closes the gap between checking the team and registering.
  */
 export class TeamNotifier {
   private readonly waiters = new Map<string, Set<Waiter>>();
+  private readonly versions = new Map<string, number>();
+
+  version(teamID: string): number {
+    return this.versions.get(teamID) ?? 0;
+  }
 
   notify(teamID: string): void {
+    this.versions.set(teamID, this.version(teamID) + 1);
     const set = this.waiters.get(teamID);
     if (!set) return;
     this.waiters.delete(teamID);
-    for (const waiter of set) {
-      waiter.resolve(true);
-      this.cleanup(waiter);
+    for (const waiter of [...set]) {
+      waiter.finish("signaled");
     }
   }
 
@@ -51,49 +56,61 @@ export class TeamNotifier {
     }
   }
 
-  wait(teamID: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
+  wait(
+    teamID: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    afterVersion?: number,
+  ): Promise<WaitOutcome> {
+    return new Promise<WaitOutcome>((resolve) => {
       if (signal?.aborted) {
-        resolve(false);
+        resolve("aborted");
         return;
       }
-      const waiter: Waiter = {
-        resolve,
-        timer: setTimeout(() => {
-          this.remove(teamID, waiter);
-          resolve(false);
-        }, timeoutMs),
-      };
-      waiter.onAbort = () => {
-        this.remove(teamID, waiter);
-        resolve(false);
-      };
-      if (signal) {
-        waiter.signal = signal;
-        signal.addEventListener("abort", waiter.onAbort, { once: true });
+      if (afterVersion !== undefined && this.version(teamID) !== afterVersion) {
+        resolve("signaled");
+        return;
       }
-      let set = this.waiters.get(teamID);
+
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout>;
+      let set: Set<Waiter> | undefined;
+      let waiter: Waiter;
+      let onAbort: (() => void) | undefined;
+
+      const finish = (outcome: WaitOutcome): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
+        set?.delete(waiter);
+        if (set && set.size === 0 && this.waiters.get(teamID) === set) {
+          this.waiters.delete(teamID);
+        }
+        resolve(outcome);
+      };
+
+      waiter = { finish };
+      timer = setTimeout(() => finish("timeout"), timeoutMs);
+
+      if (signal) {
+        onAbort = () => finish("aborted");
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+
+      set = this.waiters.get(teamID);
       if (!set) {
         set = new Set();
         this.waiters.set(teamID, set);
       }
       set.add(waiter);
+
+      if (afterVersion !== undefined && this.version(teamID) !== afterVersion) {
+        finish("signaled");
+      }
     });
-  }
-
-  private cleanup(waiter: Waiter): void {
-    clearTimeout(waiter.timer);
-    if (waiter.signal && waiter.onAbort) {
-      waiter.signal.removeEventListener("abort", waiter.onAbort);
-    }
-  }
-
-  private remove(teamID: string, waiter: Waiter): void {
-    this.cleanup(waiter);
-    const set = this.waiters.get(teamID);
-    if (!set) return;
-    set.delete(waiter);
-    if (set.size === 0) this.waiters.delete(teamID);
   }
 }
 

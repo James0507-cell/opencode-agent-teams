@@ -27,6 +27,7 @@ export default Plugin.define({
       store,
       runtime: createOpenCodeRuntime(ctx),
       config,
+      location: ctx.location?.directory,
     });
 
     // Rebuild the roster index and mark non-terminal members inactive after a

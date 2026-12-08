@@ -27,7 +27,7 @@ ${task.trim()}
 
 Operating rules:
 - Work only on this assignment and any follow-up messages you receive.
-- You cannot spawn teammates; only the lead can. Do not call team_spawn.
+- Only the lead can spawn, interrupt, remove, or disband. Do not call team_spawn, team_interrupt, team_remove, or team_disband.
 - Use team_task_list / team_task_get / team_task_update to coordinate shared tasks.
 - Use team_send to message the lead or another teammate when a finding changes what they should do next.
 - When finished, send a concise final result to the lead if it is not already obvious from your last reply. The runtime also delivers your last reply to the lead automatically.

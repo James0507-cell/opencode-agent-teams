@@ -122,6 +122,54 @@ describe("team store", () => {
     expect(normalized?.nextMessageNumber).toBe(8);
   });
 
+  test("rejects a future schema version and dedupes legacy records", () => {
+    expect(
+      normalizeTeam({
+        schemaVersion: 2,
+        id: "ses_lead",
+        leadSessionID: "ses_lead",
+      }),
+    ).toBeUndefined();
+
+    const normalized = normalizeTeam({
+      id: "ses_lead",
+      leadSessionID: "ses_lead",
+      members: [
+        { name: "reviewer", sessionID: "ses_a", agent: "general" },
+        { name: "reviewer", sessionID: "ses_b", agent: "general" },
+      ],
+      tasks: [
+        {
+          id: "task-1",
+          subject: "A",
+          blockedBy: [" task-2 ", "task-2"],
+        },
+        { id: "task-1", subject: "duplicate" },
+      ],
+      messages: [
+        {
+          id: "msg-1",
+          from: { sessionID: "ses_a", name: "a" },
+          to: { sessionID: "ses_b", name: "b" },
+          text: "one",
+        },
+        {
+          id: "msg-1",
+          from: { sessionID: "ses_a", name: "a" },
+          to: { sessionID: "ses_b", name: "b" },
+          text: "duplicate",
+        },
+      ],
+    });
+
+    expect(normalized?.members).toHaveLength(1);
+    expect(normalized?.members[0]?.sessionID).toBe("ses_a");
+    expect(normalized?.tasks).toHaveLength(1);
+    expect(normalized?.tasks[0]?.blockedBy).toEqual(["task-2"]);
+    expect(normalized?.messages).toHaveLength(1);
+    expect(normalized?.messages[0]?.text).toBe("one");
+  });
+
   test("rejects a storage scan that repeats its cursor", async () => {
     const storage: StorageLike = {
       get: async () => undefined,

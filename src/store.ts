@@ -38,15 +38,25 @@ export function cloneTeam(team: TeamRecord): TeamRecord {
   return JSON.parse(JSON.stringify(team)) as TeamRecord;
 }
 
+export function newGeneration(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  const raw = uuid ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return raw.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16);
+}
+
 export function createTeamRecord(
   leadSessionID: string,
   title: string,
   createdAt: number,
+  generation = newGeneration(),
+  location?: string,
 ): TeamRecord {
   return {
     schemaVersion: 1,
     id: leadSessionID,
     leadSessionID,
+    generation,
+    ...(location ? { location } : {}),
     title,
     createdAt,
     updatedAt: createdAt,
@@ -147,7 +157,11 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
   };
 }
 
-function normalizeTask(value: unknown, now: number): TeamTask | undefined {
+function normalizeTask(
+  value: unknown,
+  now: number,
+  generation: string,
+): TeamTask | undefined {
   const task = asRecord(value);
   if (!task) return undefined;
   const id = asString(task.id);
@@ -158,9 +172,27 @@ function normalizeTask(value: unknown, now: number): TeamTask | undefined {
   const createdAt = asNumber(task.createdAt) ?? now;
   const revision = asNumber(task.revision);
   const owner = normalizeOwner(task.owner);
+  const blockedBy = [
+    ...new Set(
+      asArray<unknown>(task.blockedBy)
+        .map((item) => (typeof item === "string" ? item.trim() : ""))
+        .filter((item) => item.length > 0),
+    ),
+  ];
+  const writeScopes = [
+    ...new Set(
+      asArray<unknown>(task.writeScopes)
+        .map((item) => (typeof item === "string" ? item.trim() : ""))
+        .filter((item) => item.length > 0),
+    ),
+  ];
 
   return {
     id,
+    generation:
+      typeof task.generation === "string" && task.generation
+        ? task.generation
+        : generation,
     revision: revision !== undefined && revision >= 1 ? Math.floor(revision) : 1,
     subject,
     description: asString(task.description) ?? "",
@@ -169,12 +201,8 @@ function normalizeTask(value: unknown, now: number): TeamTask | undefined {
         ? (status as TeamTask["status"])
         : "pending",
     ...(owner ? { owner } : {}),
-    blockedBy: asArray<unknown>(task.blockedBy).filter(
-      (item): item is string => typeof item === "string" && item.length > 0,
-    ),
-    writeScopes: asArray<unknown>(task.writeScopes).filter(
-      (item): item is string => typeof item === "string" && item.length > 0,
-    ),
+    blockedBy,
+    writeScopes,
     createdAt,
     updatedAt: asNumber(task.updatedAt) ?? createdAt,
   };
@@ -220,6 +248,18 @@ function highestSuffix(ids: readonly string[], prefix: string): number {
   return highest;
 }
 
+function dedupeBy<T>(items: readonly T[], key: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of items) {
+    const value = key(item);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    result.push(item);
+  }
+  return result;
+}
+
 /**
  * Tolerate fields added or removed across plugin versions. Invalid nested
  * records are dropped or defaulted rather than being allowed to crash the
@@ -232,17 +272,36 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
     return undefined;
   }
   if (value.id !== value.leadSessionID) return undefined;
-  const now = Date.now();
-  const createdAt = asNumber(value.createdAt) ?? now;
-  const members = asArray<unknown>(value.members)
-    .map((item) => normalizeMember(item, now))
-    .filter((item): item is TeamMember => item !== undefined);
-  const tasks = asArray<unknown>(value.tasks)
-    .map((item) => normalizeTask(item, now))
-    .filter((item): item is TeamTask => item !== undefined);
-  const messages = asArray<unknown>(value.messages)
-    .map((item) => normalizeMessage(item, now))
-    .filter((item): item is TeamMessage => item !== undefined);
+  if (
+    typeof value.schemaVersion === "number" &&
+    value.schemaVersion > 1
+  ) {
+    return undefined;
+  }
+  const fallbackTime = 0;
+  const createdAt = asNumber(value.createdAt) ?? fallbackTime;
+  const generation =
+    typeof value.generation === "string" && value.generation
+      ? value.generation
+      : `legacy${createdAt}`;
+  const members = dedupeBy(
+    asArray<unknown>(value.members)
+      .map((item) => normalizeMember(item, fallbackTime))
+      .filter((item): item is TeamMember => item !== undefined),
+    (member) => member.name,
+  );
+  const tasks = dedupeBy(
+    asArray<unknown>(value.tasks)
+      .map((item) => normalizeTask(item, fallbackTime, generation))
+      .filter((item): item is TeamTask => item !== undefined),
+    (task) => task.id,
+  );
+  const messages = dedupeBy(
+    asArray<unknown>(value.messages)
+      .map((item) => normalizeMessage(item, fallbackTime))
+      .filter((item): item is TeamMessage => item !== undefined),
+    (message) => message.id,
+  );
 
   const taskNumber =
     Math.max(
@@ -259,6 +318,10 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
     schemaVersion: 1,
     id: value.id,
     leadSessionID: value.leadSessionID,
+    generation,
+    ...(typeof value.location === "string" && value.location
+      ? { location: value.location }
+      : {}),
     title: typeof value.title === "string" ? value.title : "Agent team",
     createdAt,
     updatedAt: asNumber(value.updatedAt) ?? createdAt,

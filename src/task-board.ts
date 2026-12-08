@@ -27,7 +27,7 @@ export function normalizeWriteScopes(scopes: readonly string[] | undefined): str
   if (!scopes) return [];
   const normalized = new Set<string>();
   for (const raw of scopes) {
-    const value = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+    const value = raw.trim().replaceAll("\\", "/");
     if (!value) {
       throw new TeamError("INVALID_WRITE_SCOPE", "Write scopes cannot be empty.");
     }
@@ -39,15 +39,33 @@ export function normalizeWriteScopes(scopes: readonly string[] | undefined): str
     }
     if (
       value.startsWith("/") ||
-      /^[a-zA-Z]:\//.test(value) ||
-      value.split("/").includes("..")
+      value.startsWith("~") ||
+      /^[a-zA-Z]:/.test(value)
     ) {
       throw new TeamError(
         "INVALID_WRITE_SCOPE",
-        `Write scope "${raw}" must be a workspace-relative path without "..".`,
+        `Write scope "${raw}" must be a workspace-relative path.`,
       );
     }
-    normalized.add(value.replace(/\/+$/, ""));
+    const parts: string[] = [];
+    for (const segment of value.split("/")) {
+      if (!segment || segment === ".") continue;
+      if (segment === "..") {
+        throw new TeamError(
+          "INVALID_WRITE_SCOPE",
+          `Write scope "${raw}" must not contain "..".`,
+        );
+      }
+      parts.push(segment);
+    }
+    const canonical = parts.join("/");
+    if (!canonical) {
+      throw new TeamError(
+        "INVALID_WRITE_SCOPE",
+        `Write scope "${raw}" does not name a path.`,
+      );
+    }
+    normalized.add(canonical);
     if (normalized.size > MAX_WRITE_SCOPES) {
       throw new TeamError(
         "INVALID_WRITE_SCOPE",
@@ -167,6 +185,7 @@ export function createTask(
 
   const task: TeamTask = {
     id,
+    generation: team.generation,
     revision: 1,
     subject,
     description,
@@ -202,6 +221,17 @@ export function updateTask(
   now: number,
 ): TeamTask {
   const task = requireTask(team, input.id);
+  const expectedGeneration = input.generation ?? task.generation;
+  if (
+    task.generation !== team.generation ||
+    expectedGeneration !== task.generation
+  ) {
+    throw new TeamError(
+      "TASK_GENERATION_MISMATCH",
+      `Task "${task.id}" belongs to a different team generation. Re-read the task.`,
+      { expectedGeneration: task.generation, teamGeneration: team.generation },
+    );
+  }
   if (task.revision !== input.revision) {
     throw new TeamError(
       "TASK_STALE_REVISION",
@@ -239,6 +269,12 @@ export function updateTask(
         );
       }
       requireOwner(task, actor, "complete");
+      if (!dependenciesSatisfied(task, team.tasks)) {
+        throw new TeamError(
+          "TASK_BLOCKED",
+          `Task "${task.id}" has incomplete dependencies and cannot be completed.`,
+        );
+      }
       task.status = "completed";
       break;
     }
@@ -262,6 +298,19 @@ export function updateTask(
         );
       }
       requireOwner(task, actor, "reopen");
+      const activeDependents = team.tasks.filter(
+        (item) =>
+          item.status === "in_progress" && item.blockedBy.includes(task.id),
+      );
+      if (activeDependents.length > 0) {
+        throw new TeamError(
+          "TASK_HAS_ACTIVE_DEPENDENTS",
+          `Task "${task.id}" is blocking in-progress tasks: ${activeDependents
+            .map((item) => item.id)
+            .join(", ")}.`,
+          { dependents: activeDependents.map((item) => item.id) },
+        );
+      }
       task.status = "pending";
       task.owner = undefined;
       break;
@@ -313,12 +362,33 @@ export function updateTask(
           `Task "${task.id}" is ${task.status} and cannot be reassigned.`,
         );
       }
+      if (!dependenciesSatisfied(task, team.tasks)) {
+        throw new TeamError(
+          "TASK_BLOCKED",
+          `Task "${task.id}" still has incomplete dependencies and cannot be assigned.`,
+        );
+      }
       task.owner = owner;
       task.status = "in_progress";
       break;
     }
     case "delete": {
       requireOwner(task, actor, "delete");
+      const dependents = team.tasks.filter(
+        (item) =>
+          item.status !== "deleted" &&
+          item.id !== task.id &&
+          item.blockedBy.includes(task.id),
+      );
+      if (dependents.length > 0) {
+        throw new TeamError(
+          "TASK_HAS_DEPENDENTS",
+          `Task "${task.id}" is a dependency of ${dependents
+            .map((item) => item.id)
+            .join(", ")}; remove those dependencies first.`,
+          { dependents: dependents.map((item) => item.id) },
+        );
+      }
       task.status = "deleted";
       task.owner = undefined;
       break;
@@ -364,7 +434,11 @@ export function writeScopeWarnings(team: TeamRecord): Array<{
       const overlaps = new Set<string>();
       for (const left of a.writeScopes) {
         for (const right of b.writeScopes) {
-          if (left.startsWith(right) || right.startsWith(left)) {
+          if (
+            left === right ||
+            left.startsWith(`${right}/`) ||
+            right.startsWith(`${left}/`)
+          ) {
             overlaps.add(left.length <= right.length ? left : right);
           }
         }

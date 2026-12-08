@@ -12,11 +12,22 @@ import { nextMemberName, validateMemberName } from "./names";
 import { memberPrompt } from "./prompts";
 import {
   createTeamRecord,
+  newGeneration,
   type TeamStore,
 } from "./store";
 import { KeyedMutex, TeamNotifier, delay } from "./sync";
 import { pruneMessages } from "./messages";
 import type { TeamRuntime } from "./runtime";
+import {
+  optionalEnum,
+  optionalInteger,
+  optionalModel,
+  optionalString,
+  optionalStringArray,
+  requireEnum,
+  requireInteger,
+  requireString,
+} from "./validation";
 import {
   TeamError,
   type Actor,
@@ -45,6 +56,10 @@ export interface TeamServiceOptions {
   now?: () => number;
   /** Initial and steady-state delay between event-stream reconnect attempts. */
   reconnectDelayMs?: number;
+  /** Location directory for this plugin instance; teams from other locations are ignored. */
+  location?: string;
+  /** Test seam for deterministic team generations. */
+  newGeneration?: () => string;
 }
 
 export class TeamService {
@@ -54,6 +69,8 @@ export class TeamService {
   private readonly notifier: TeamNotifier;
   private readonly now: () => number;
   private readonly reconnectDelayMs: number;
+  private readonly location?: string;
+  private readonly newGeneration: () => string;
   private readonly locks = new KeyedMutex();
   private readonly sessionIndex = new Map<string, string>();
 
@@ -64,12 +81,35 @@ export class TeamService {
     this.notifier = options.notifier ?? new TeamNotifier();
     this.now = options.now ?? (() => Date.now());
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1_000;
+    this.location = options.location;
+    this.newGeneration = options.newGeneration ?? newGeneration;
   }
 
   /** Rebuild the session -> team index after a restart. Never auto-resumes work. */
   async hydrate(): Promise<void> {
     const teams = await this.store.list();
     for (const team of teams) {
+      if (this.location && team.location && team.location !== this.location) {
+        continue;
+      }
+
+      let leadExists: boolean | undefined;
+      try {
+        leadExists = (await this.runtime.getSession(team.leadSessionID)) !== undefined;
+      } catch (error) {
+        leadExists = undefined;
+        console.error(
+          "[agent-teams] could not verify lead session",
+          team.leadSessionID,
+          error,
+        );
+      }
+      if (leadExists === false) {
+        await this.store.remove(team.id);
+        this.forgetTeam(team);
+        continue;
+      }
+
       this.indexTeam(team);
       let dirty = false;
 
@@ -127,14 +167,33 @@ export class TeamService {
   ): Promise<{ member: TeamMember; summary: TeamSummary }> {
     assertEnabled(this.config);
     throwIfAborted(signal);
+    const requestedName = optionalString(input.name, "name", {
+      maxLength: 32,
+    });
+    const requestedAgent = optionalString(input.agent, "agent", {
+      maxLength: 200,
+    });
+    const taskText = requireString(input.task, "task", {
+      maxLength: MAX_ASSIGNMENT_LENGTH,
+    }).trim();
+    if (!taskText) {
+      throw new TeamError("TASK_REQUIRED", "A teammate task is required.");
+    }
+    const requestedDescription = optionalString(input.description, "description", {
+      maxLength: 500,
+    });
+    const requestedModel = optionalModel(input.model);
+
     const team = await this.resolveTeam(actorSessionID, true);
+    const expectedGeneration = team.generation;
     return this.locks.run(team.id, async () => {
       throwIfAborted(signal);
       const current = await this.reload(team.id);
+      this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
       this.requireLead(actor);
 
-      const agentID = (input.agent ?? this.config.defaultAgent).trim();
+      const agentID = (requestedAgent ?? this.config.defaultAgent).trim();
       if (!agentID) {
         throw new TeamError("AGENT_REQUIRED", "A teammate agent is required.");
       }
@@ -162,8 +221,8 @@ export class TeamService {
         );
       }
 
-      const name = input.name
-        ? validateMemberName(input.name)
+      const name = requestedName
+        ? validateMemberName(requestedName)
         : nextMemberName(current.members);
       if (current.members.some((member) => member.name === name)) {
         throw new TeamError(
@@ -172,23 +231,14 @@ export class TeamService {
         );
       }
 
-      const task = input.task.trim();
-      if (!task) {
-        throw new TeamError("TASK_REQUIRED", "A teammate task is required.");
-      }
-      if (task.length > MAX_ASSIGNMENT_LENGTH) {
-        throw new TeamError(
-          "TASK_TOO_LARGE",
-          `The assignment must be at most ${MAX_ASSIGNMENT_LENGTH} characters.`,
-        );
-      }
+      const task = taskText;
 
       const created = await this.runtime
         .createChild({
           parentID: current.leadSessionID,
           agent: agentID,
           title: `Team ${name}: ${task.slice(0, 80)}`,
-          model: input.model,
+          model: requestedModel,
           signal,
         })
         .catch((error) => {
@@ -206,21 +256,34 @@ export class TeamService {
         name,
         sessionID: created.sessionID,
         agent: agentID,
-        model: input.model,
-        description: input.description?.trim() || task.slice(0, 160),
+        model: requestedModel,
+        description: requestedDescription?.trim() || task.slice(0, 160),
         status: "starting",
         createdAt: this.now(),
         updatedAt: this.now(),
       };
-      current.members.push(member);
-      current.updatedAt = this.now();
-      await this.store.put(current);
-      this.indexTeam(current);
+      try {
+        current.members.push(member);
+        current.updatedAt = this.now();
+        await this.store.put(current);
+        this.indexTeam(current);
+      } catch (error) {
+        try {
+          await this.runtime.removeSession(member.sessionID, signal);
+        } catch {
+          // The recovery failure is secondary; the original error is reported.
+        }
+        throw new TeamError(
+          "SPAWN_STORE_FAILED",
+          `Teammate "${name}" was created but could not be persisted; its session was removed.`,
+          { sessionID: member.sessionID, cause: String(error) },
+        );
+      }
 
       try {
         await this.runtime.prompt({
           sessionID: member.sessionID,
-          id: promptID(current.id, current.createdAt, `assignment_${member.sessionID}`),
+          id: promptID(current.id, current.generation, `assignment_${member.sessionID}`),
           text: memberPrompt(current, member, task),
           delivery: "queue",
           metadata: { teamID: current.id, teamMessage: "assignment" },
@@ -262,13 +325,21 @@ export class TeamService {
   ): Promise<{ messageID: string; to: string; summary: TeamSummary }> {
     assertEnabled(this.config);
     throwIfAborted(signal);
+    const to = requireString(input.to, "to", { maxLength: 64 });
+    const rawText = requireString(input.message, "message");
+    const delivery = optionalEnum(
+      input.delivery,
+      ["steer", "queue"] as const,
+      "delivery",
+    );
     const team = await this.resolveTeam(actorSessionID, false);
-    const initialTarget = this.resolveTarget(team, input.to);
+    const expectedGeneration = team.generation;
+    const initialTarget = this.resolveTarget(team, to);
     const initialActor = this.actorFor(team, actorSessionID);
     if (initialTarget.sessionID === initialActor.sessionID) {
       throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
     }
-    const text = input.message.trim();
+    const text = rawText.trim();
     if (!text) {
       throw new TeamError("MESSAGE_REQUIRED", "Message text cannot be empty.");
     }
@@ -282,8 +353,9 @@ export class TeamService {
 
     const stored = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
+      this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
-      const currentTarget = this.resolveTarget(current, input.to);
+      const currentTarget = this.resolveTarget(current, to);
       if (currentTarget.sessionID === actor.sessionID) {
         throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
       }
@@ -302,19 +374,43 @@ export class TeamService {
       await this.store.put(current);
       return {
         messageID: id,
+        generation: current.generation,
         targetName: currentTarget.name,
         targetSessionID: currentTarget.sessionID,
       };
     });
 
+    const beforePrompt = await this.store.get(team.id);
+    const targetStillValid =
+      beforePrompt !== undefined &&
+      beforePrompt.generation === stored.generation &&
+      (stored.targetName === "lead"
+        ? beforePrompt.leadSessionID === stored.targetSessionID
+        : this.findActiveMember(beforePrompt, stored.targetName)?.sessionID ===
+          stored.targetSessionID);
+    if (!targetStillValid) {
+      await this.markMessage(
+        team.id,
+        stored.generation,
+        stored.messageID,
+        "failed",
+      );
+      throw new TeamError(
+        "MESSAGE_DELIVERY_FAILED",
+        `Message "${stored.messageID}" was stored but the target changed before delivery.`,
+        { messageID: stored.messageID, target: stored.targetName },
+      );
+    }
+
     try {
       await this.runtime.prompt({
         sessionID: stored.targetSessionID,
-        id: promptID(team.id, team.createdAt, stored.messageID),
+        id: promptID(team.id, stored.generation, stored.messageID),
         text: `Agent ${initialActor.name} sent a message:\n\n${text}`,
-        delivery: input.delivery ?? this.config.defaultDelivery,
+        delivery: delivery ?? this.config.defaultDelivery,
         metadata: {
           teamID: team.id,
+          teamGeneration: stored.generation,
           teamMessageID: stored.messageID,
           senderSessionID: initialActor.sessionID,
           senderName: initialActor.name,
@@ -322,7 +418,12 @@ export class TeamService {
         signal,
       });
     } catch (error) {
-      await this.markMessage(team.id, stored.messageID, "failed");
+      await this.markMessage(
+        team.id,
+        stored.generation,
+        stored.messageID,
+        "failed",
+      );
       this.notifier.notify(team.id);
       if (signal?.aborted) {
         throw new TeamError(
@@ -337,8 +438,20 @@ export class TeamService {
       );
     }
 
-    await this.markMessage(team.id, stored.messageID, "delivered");
+    const marked = await this.markMessage(
+      team.id,
+      stored.generation,
+      stored.messageID,
+      "delivered",
+    );
     this.notifier.notify(team.id);
+    if (!marked) {
+      throw new TeamError(
+        "MESSAGE_DELIVERY_FAILED",
+        `Message "${stored.messageID}" reached the inbox but its delivery record changed (team removed or member removed).`,
+        { messageID: stored.messageID, target: stored.targetName },
+      );
+    }
     const current = await this.store.get(team.id);
     return {
       messageID: stored.messageID,
@@ -352,68 +465,111 @@ export class TeamService {
     timeoutMs: number | undefined,
     signal?: AbortSignal,
   ): Promise<WaitResult> {
+    const requestedTimeout = optionalInteger(timeoutMs, "timeoutMs", {
+      min: 1,
+      max: 300_000,
+    });
+    const knownTeamID = this.sessionIndex.get(actorSessionID);
+    const initialVersion =
+      knownTeamID !== undefined
+        ? this.notifier.version(knownTeamID)
+        : undefined;
     const team = await this.resolveTeam(actorSessionID, false);
     const timeout = Math.min(
       300_000,
-      Math.max(1_000, timeoutMs ?? this.config.waitTimeoutMs),
+      Math.max(1_000, requestedTimeout ?? this.config.waitTimeoutMs),
     );
-    const signaled = await this.notifier.wait(team.id, timeout, signal);
+    const version =
+      initialVersion !== undefined && knownTeamID === team.id
+        ? initialVersion
+        : this.notifier.version(team.id);
+    const outcome = await this.notifier.wait(team.id, timeout, signal, version);
     const current = await this.store.get(team.id);
     if (!current) {
       throw new TeamError("TEAM_NOT_FOUND", `Team "${team.id}" no longer exists.`);
     }
-    return { timedOut: !signaled, team: this.summary(current) };
+    if (current.generation !== team.generation) {
+      throw new TeamError(
+        "TEAM_GENERATION_CHANGED",
+        "The team was disbanded or re-created while waiting. Re-read the team.",
+      );
+    }
+    this.assertTeamActor(current, actorSessionID);
+    return {
+      timedOut: outcome === "timeout",
+      aborted: outcome === "aborted",
+      team: this.summary(current),
+    };
   }
 
   async listMessages(
     actorSessionID: string,
     filter?: { id?: string; status?: MessageStatus; limit?: number },
-  ): Promise<{ messages: TeamMessage[]; total: number }> {
+  ): Promise<{ messages: Array<TeamMessage & { textTruncated?: true }>; total: number }> {
+    const id = optionalString(filter?.id, "id", { maxLength: 128 });
+    const status = optionalEnum(
+      filter?.status,
+      ["queued", "delivered", "failed"] as const,
+      "status",
+    );
+    const requestedLimit = optionalInteger(filter?.limit, "limit", {
+      min: 1,
+      max: 100,
+    });
     let team: TeamRecord;
     try {
       team = await this.resolveTeam(actorSessionID, false);
     } catch (error) {
-      if (isTeamNotFound(error) && !filter?.id) {
+      if (isTeamNotFound(error) && !id) {
         return { messages: [], total: 0 };
       }
       throw error;
     }
-    if (filter?.id) {
-      const message = team.messages.find((item) => item.id === filter.id);
+    if (id) {
+      const message = team.messages.find((item) => item.id === id);
       if (!message) {
         throw new TeamError(
           "MESSAGE_NOT_FOUND",
-          `Message "${filter.id}" was not found or was pruned.`,
+          `Message "${id}" was not found or was pruned.`,
         );
       }
       return { messages: [message], total: 1 };
     }
 
-    const filtered = filter?.status
-      ? team.messages.filter((item) => item.status === filter.status)
+    const filtered = status
+      ? team.messages.filter((item) => item.status === status)
       : team.messages;
-    const limit = Math.min(100, Math.max(1, filter?.limit ?? 20));
-    return {
-      messages: filtered.slice(-limit),
-      total: filtered.length,
-    };
+    const limit = requestedLimit ?? 20;
+    const messages = filtered.slice(-limit).map((message) => {
+      if (message.text.length <= 2_000) return message;
+      return {
+        ...message,
+        text: `${message.text.slice(0, 1_997)}...`,
+        textTruncated: true as const,
+      };
+    });
+    return { messages, total: filtered.length };
   }
 
   async interrupt(
     actorSessionID: string,
-    targetName: string,
+    rawTarget: string,
     signal?: AbortSignal,
-  ): Promise<{ member: TeamMember; summary: TeamSummary }> {
+  ): Promise<{ member: TeamMember; interrupted: boolean; summary: TeamSummary }> {
     throwIfAborted(signal);
+    const targetName = requireString(rawTarget, "to", { maxLength: 32 });
     const team = await this.resolveTeam(actorSessionID, false);
+    const expectedGeneration = team.generation;
     const actor = this.actorFor(team, actorSessionID);
     this.requireLead(actor);
     const member = this.findActiveMember(team, targetName);
     if (!member) {
       throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
     }
+    let interrupted: boolean;
     try {
-      await this.runtime.interrupt(member.sessionID, signal);
+      const result = await this.runtime.interrupt(member.sessionID, signal);
+      interrupted = result.interrupted;
     } catch (error) {
       if (signal?.aborted) {
         throw new TeamError("ABORTED", "Interrupt was aborted.");
@@ -426,22 +582,28 @@ export class TeamService {
     }
     return this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
-      const target = this.findActiveMember(current, targetName);
-      if (!target) {
+      this.assertGeneration(current, expectedGeneration);
+      const target = current.members.find(
+        (item) => item.sessionID === member.sessionID,
+      );
+      if (!target || target.status === "removed") {
         throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
       }
-      target.status = "inactive";
-      target.updatedAt = this.now();
-      current.updatedAt = this.now();
-      await this.store.put(current);
+      if (interrupted || target.status === "starting") {
+        target.status = "inactive";
+        target.updatedAt = this.now();
+        if (target.lastError) target.lastError = undefined;
+        current.updatedAt = this.now();
+        await this.store.put(current);
+      }
       this.notifier.notify(current.id);
-      return { member: target, summary: this.summary(current) };
+      return { member: target, interrupted, summary: this.summary(current) };
     });
   }
 
   async removeMember(
     actorSessionID: string,
-    targetName: string,
+    rawTarget: string,
     options?: { signal?: AbortSignal; deleteSession?: boolean },
   ): Promise<{
     member: TeamMember;
@@ -452,7 +614,9 @@ export class TeamService {
     summary: TeamSummary;
   }> {
     throwIfAborted(options?.signal);
+    const targetName = requireString(rawTarget, "name", { maxLength: 32 });
     const team = await this.resolveTeam(actorSessionID, false);
+    const expectedGeneration = team.generation;
     this.requireLead(this.actorFor(team, actorSessionID));
     const snapshot = this.findActiveMember(team, targetName);
     if (!snapshot) {
@@ -460,20 +624,23 @@ export class TeamService {
     }
 
     let interruptError: string | undefined;
-    if (snapshot.status === "starting" || snapshot.status === "running") {
-      try {
-        await this.runtime.interrupt(snapshot.sessionID, options?.signal);
-      } catch (error) {
-        // Removal is still correct when the session is already gone.
-        interruptError = String(error);
-      }
+    try {
+      await this.runtime.interrupt(snapshot.sessionID, options?.signal);
+    } catch (error) {
+      // Removal is still correct when the session is already gone.
+      interruptError = String(error);
     }
+
+    throwIfAborted(options?.signal);
 
     const removed = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
+      this.assertGeneration(current, expectedGeneration);
       this.requireLead(this.actorFor(current, actorSessionID));
-      const member = this.findActiveMember(current, targetName);
-      if (!member) {
+      const member = current.members.find(
+        (item) => item.sessionID === snapshot.sessionID,
+      );
+      if (!member || member.status === "removed") {
         throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
       }
       const cleanup = this.markMemberRemoved(current, member);
@@ -484,7 +651,7 @@ export class TeamService {
     });
 
     let sessionDeleteError: string | undefined;
-    if (options?.deleteSession) {
+    if (options?.deleteSession && !options.signal?.aborted) {
       try {
         await this.runtime.removeSession(removed.member.sessionID, options.signal);
       } catch (error) {
@@ -513,10 +680,30 @@ export class TeamService {
   }> {
     throwIfAborted(options?.signal);
     const team = await this.resolveTeam(actorSessionID, false);
+    const expectedGeneration = team.generation;
     this.requireLead(this.actorFor(team, actorSessionID));
+
+    const interrupted: string[] = [];
+    const errors: string[] = [];
+
+    for (const member of team.members) {
+      if (member.status === "removed") continue;
+      try {
+        const result = await this.runtime.interrupt(
+          member.sessionID,
+          options?.signal,
+        );
+        if (result.interrupted) interrupted.push(member.name);
+      } catch (error) {
+        errors.push(`${member.name}: ${String(error)}`);
+      }
+    }
+
+    throwIfAborted(options?.signal);
 
     const removed = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
+      this.assertGeneration(current, expectedGeneration);
       this.requireLead(this.actorFor(current, actorSessionID));
       const members = [...current.members];
       await this.store.remove(current.id);
@@ -525,22 +712,24 @@ export class TeamService {
       return { teamID: current.id, members };
     });
 
-    const interrupted: string[] = [];
     const deletedSessions: string[] = [];
-    const errors: string[] = [];
-
-    for (const member of removed.members) {
-      if (member.status === "removed") continue;
-      if (member.status !== "starting" && member.status !== "running") continue;
-      try {
-        await this.runtime.interrupt(member.sessionID, options?.signal);
-        interrupted.push(member.name);
-      } catch (error) {
-        errors.push(`${member.name}: ${String(error)}`);
+    const interruptedNames = new Set(interrupted);
+    if (!options?.signal?.aborted) {
+      for (const member of removed.members) {
+        if (member.status === "removed") continue;
+        if (member.status !== "starting" && member.status !== "running") continue;
+        if (interruptedNames.has(member.name)) continue;
+        try {
+          await this.runtime.interrupt(member.sessionID, options?.signal);
+          interrupted.push(member.name);
+          interruptedNames.add(member.name);
+        } catch (error) {
+          errors.push(`${member.name}: ${String(error)}`);
+        }
       }
     }
 
-    if (options?.deleteSessions) {
+    if (options?.deleteSessions && !options.signal?.aborted) {
       for (const member of removed.members) {
         try {
           await this.runtime.removeSession(member.sessionID, options.signal);
@@ -564,11 +753,30 @@ export class TeamService {
     actorSessionID: string,
     input: CreateTaskInput,
   ): Promise<{ task: TeamTask; summary: TeamSummary }> {
+    const subject = requireString(input.subject, "subject", { maxLength: 200 });
+    const description = optionalString(input.description, "description", {
+      maxLength: 20_000,
+    });
+    const blockedBy = optionalStringArray(input.blockedBy, "blockedBy", {
+      maxItems: 256,
+      maxItemLength: 64,
+    });
+    const writeScopes = optionalStringArray(input.writeScopes, "writeScopes", {
+      maxItems: 50,
+      maxItemLength: 512,
+    });
     const team = await this.resolveTeam(actorSessionID, true);
+    const expectedGeneration = team.generation;
     return this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
+      this.assertGeneration(current, expectedGeneration);
       this.actorFor(current, actorSessionID);
-      const task = createTask(current, input, this.now(), this.config.maxTasks);
+      const task = createTask(
+        current,
+        { subject, description, blockedBy, writeScopes },
+        this.now(),
+        this.config.maxTasks,
+      );
       await this.store.put(current);
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
@@ -579,6 +787,12 @@ export class TeamService {
     actorSessionID: string,
     filter?: { status?: TaskStatus; owner?: string },
   ): Promise<{ tasks: TeamTask[]; warnings: TeamSummary["warnings"] }> {
+    const status = optionalEnum(
+      filter?.status,
+      ["pending", "in_progress", "completed", "deleted"] as const,
+      "status",
+    );
+    const owner = optionalString(filter?.owner, "owner", { maxLength: 32 });
     let team: TeamRecord;
     try {
       team = await this.resolveTeam(actorSessionID, false);
@@ -587,9 +801,9 @@ export class TeamService {
       throw error;
     }
     let tasks = visibleTasks(team);
-    if (filter?.status) tasks = tasks.filter((task) => task.status === filter.status);
-    if (filter?.owner) {
-      tasks = tasks.filter((task) => task.owner?.name === filter.owner);
+    if (status) tasks = tasks.filter((task) => task.status === status);
+    if (owner) {
+      tasks = tasks.filter((task) => task.owner?.name === owner);
     }
     return { tasks, warnings: writeScopeWarnings(team) };
   }
@@ -608,11 +822,60 @@ export class TeamService {
     actorSessionID: string,
     input: UpdateTaskInput,
   ): Promise<{ task: TeamTask; summary: TeamSummary }> {
+    const id = requireString(input.id, "id", { maxLength: 128 });
+    const generation = optionalString(input.generation, "generation", {
+      maxLength: 64,
+    });
+    const revision = requireInteger(input.revision, "revision", { min: 1 });
+    const action = requireEnum(
+      input.action,
+      [
+        "claim",
+        "complete",
+        "release",
+        "reopen",
+        "edit",
+        "reassign",
+        "delete",
+      ] as const,
+      "action",
+    );
+    const subject = optionalString(input.subject, "subject", { maxLength: 200 });
+    const description = optionalString(input.description, "description", {
+      maxLength: 20_000,
+    });
+    const blockedBy = optionalStringArray(input.blockedBy, "blockedBy", {
+      maxItems: 256,
+      maxItemLength: 64,
+    });
+    const writeScopes = optionalStringArray(input.writeScopes, "writeScopes", {
+      maxItems: 50,
+      maxItemLength: 512,
+    });
+    const owner = optionalString(input.owner, "owner", { maxLength: 32 });
+
     const team = await this.resolveTeam(actorSessionID, false);
+    const expectedGeneration = team.generation;
     return this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
+      this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
-      const task = updateTask(current, input, actor, this.now());
+      const task = updateTask(
+        current,
+        {
+          id,
+          generation,
+          revision,
+          action,
+          subject,
+          description,
+          blockedBy,
+          writeScopes,
+          owner,
+        },
+        actor,
+        this.now(),
+      );
       await this.store.put(current);
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
@@ -678,7 +941,11 @@ export class TeamService {
         this.notifier.notify(teamID);
         return;
       }
+      // Durable events are ordered by sequence; only ephemeral events (no seq)
+      // are ordered by timestamp. A durable failure must not be dropped merely
+      // because an ephemeral idle event had a newer timestamp.
       if (
+        seq === undefined &&
         at !== undefined &&
         member.lastEventAt !== undefined &&
         at < member.lastEventAt
@@ -724,7 +991,7 @@ export class TeamService {
         }
       }
       if (at !== undefined) {
-        member.lastEventAt = at;
+        member.lastEventAt = Math.max(member.lastEventAt ?? at, at);
         dirty = true;
       }
       if (seq !== undefined) {
@@ -737,46 +1004,148 @@ export class TeamService {
   }
 
   /**
-   * Reconcile after an event-stream reconnect. Only confirmed-missing sessions
-   * are removed; the plugin does not infer activity from a possibly stale
-   * session outcome. Future status events correct the roster.
+   * Reconcile after an event-stream reconnect. Session timestamps are fetched
+   * outside the team lock; changes are applied under the lock only if no newer
+   * event has advanced the member in the meantime.
    */
-  async resync(): Promise<void> {
+  async resync(signal?: AbortSignal): Promise<void> {
     const teams = await this.store.list();
     for (const team of teams) {
+      if (signal?.aborted) return;
+      if (this.location && team.location && team.location !== this.location) {
+        continue;
+      }
+      try {
+        await this.resyncTeam(team, signal);
+      } catch (error) {
+        console.error("[agent-teams] resync failed for team", team.id, error);
+      }
+    }
+    this.notifier.notifyAll();
+  }
+
+  private async resyncTeam(
+    team: TeamRecord,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let leadExists: boolean | undefined;
+    try {
+      leadExists = (await this.runtime.getSession(team.leadSessionID)) !== undefined;
+    } catch (error) {
+      leadExists = undefined;
+      console.error(
+        "[agent-teams] resync could not verify lead session",
+        team.leadSessionID,
+        error,
+      );
+    }
+    if (leadExists === false) {
       await this.locks.run(team.id, async () => {
         const current = await this.store.get(team.id);
-        if (!current) {
-          this.forgetTeam(team);
-          return;
+        if (!current || current.generation !== team.generation) return;
+        await this.store.remove(team.id);
+        this.forgetTeam(current);
+        this.notifier.notify(team.id);
+      });
+      return;
+    }
+
+    const checks: Array<{
+      sessionID: string;
+      lastEventAt: number | undefined;
+      missing: boolean;
+      session?: Awaited<ReturnType<TeamRuntime["getSession"]>>;
+    }> = [];
+
+    for (const member of team.members) {
+      if (signal?.aborted) return;
+      if (member.status === "removed") continue;
+      let session: Awaited<ReturnType<TeamRuntime["getSession"]>>;
+      let missing = false;
+      try {
+        session = await this.runtime.getSession(member.sessionID);
+        missing = session === undefined;
+      } catch (error) {
+        console.error(
+          "[agent-teams] resync could not verify teammate session",
+          member.sessionID,
+          error,
+        );
+        continue;
+      }
+      checks.push({
+        sessionID: member.sessionID,
+        lastEventAt: member.lastEventAt,
+        missing,
+        ...(session ? { session } : {}),
+      });
+    }
+
+    if (signal?.aborted) return;
+
+    await this.locks.run(team.id, async () => {
+      const current = await this.store.get(team.id);
+      if (!current) {
+        this.forgetTeam(team);
+        return;
+      }
+      this.indexTeam(current);
+      let dirty = false;
+
+      for (const check of checks) {
+        const member = current.members.find(
+          (item) => item.sessionID === check.sessionID,
+        );
+        if (!member || member.status === "removed") continue;
+        if (member.lastEventAt !== check.lastEventAt) continue;
+
+        if (check.missing) {
+          this.markMemberRemoved(current, member);
+          dirty = true;
+          continue;
         }
-        this.indexTeam(current);
-        let dirty = false;
-        for (const member of current.members) {
-          if (member.status === "removed") continue;
-          let session: Awaited<ReturnType<TeamRuntime["getSession"]>>;
-          try {
-            session = await this.runtime.getSession(member.sessionID);
-          } catch (error) {
-            console.error(
-              "[agent-teams] resync could not verify teammate session",
-              member.sessionID,
-              error,
-            );
-            continue;
+
+        const session = check.session;
+        if (!session) continue;
+        const busy =
+          session.time?.busy !== undefined &&
+          (session.time.idle === undefined ||
+            session.time.busy > session.time.idle);
+
+        if (busy) {
+          if (member.status !== "running") {
+            member.status = "running";
+            member.updatedAt = this.now();
+            dirty = true;
           }
-          if (!session) {
-            this.markMemberRemoved(current, member);
+          if (member.lastError) {
+            member.lastError = undefined;
+            dirty = true;
+          }
+        } else if (session.outcome === "failed") {
+          if (member.status !== "failed") {
+            member.status = "failed";
+            member.updatedAt = this.now();
+            dirty = true;
+          }
+        } else if (session.outcome) {
+          if (member.status !== "inactive") {
+            member.status = "inactive";
+            member.updatedAt = this.now();
+            dirty = true;
+          }
+          if (member.lastError) {
+            member.lastError = undefined;
             dirty = true;
           }
         }
-        if (dirty) {
-          current.updatedAt = this.now();
-          await this.store.put(current);
-        }
-      });
-    }
-    this.notifier.notifyAll();
+      }
+
+      if (dirty) {
+        current.updatedAt = this.now();
+        await this.store.put(current);
+      }
+    });
   }
 
   async watch(ctx: Plugin.Context, signal: AbortSignal): Promise<void> {
@@ -785,7 +1154,50 @@ export class TeamService {
 
     while (!signal.aborted) {
       try {
-        let tail = Promise.resolve();
+        const queue: Array<{
+          type: string;
+          created?: number;
+          data?: {
+            sessionID?: string;
+            status?: { type?: string } | undefined;
+            error?: { message?: string } | undefined;
+          };
+          durable?: { seq?: number };
+        }> = [];
+        let draining: Promise<void> | undefined;
+
+        const startDrain = (): void => {
+          if (draining) return;
+          draining = (async () => {
+            while (queue.length > 0 && !signal.aborted) {
+              const next = queue.shift()!;
+              try {
+                await this.handleEvent(next);
+              } catch (error) {
+                console.error("[agent-teams] event handling failed", error);
+              }
+            }
+          })().finally(() => {
+            draining = undefined;
+            if (queue.length > 0 && !signal.aborted) startDrain();
+          });
+        };
+
+        const enqueue = (event: (typeof queue)[number]): void => {
+          if (queue.length >= 1_000) {
+            const ephemeral = queue.findIndex(
+              (item) => item.durable === undefined,
+            );
+            if (ephemeral >= 0) queue.splice(ephemeral, 1);
+            else queue.shift();
+            console.error(
+              "[agent-teams] event backlog overflow; dropped oldest event",
+            );
+          }
+          queue.push(event);
+          startDrain();
+        };
+
         for await (const event of ctx.event.subscribe({
           types: [
             "session.idle",
@@ -801,25 +1213,24 @@ export class TeamService {
           if (signal.aborted) break;
           connected = true;
           backoff = this.reconnectDelayMs;
-          const typed = event as {
-            type: string;
-            created?: number;
-            data?: {
-              sessionID?: string;
-              status?: { type?: string } | undefined;
-              error?: { message?: string } | undefined;
-            };
-            durable?: { seq?: number };
-          };
-          // Do not await storage I/O before pulling the next event: the host
-          // waits for subscribers and can fail a slow stream.
-          tail = tail
-            .then(() => this.handleEvent(typed))
-            .catch((error) =>
-              console.error("[agent-teams] event handling failed", error),
-            );
+          enqueue(
+            event as {
+              type: string;
+              created?: number;
+              data?: {
+                sessionID?: string;
+                status?: { type?: string } | undefined;
+                error?: { message?: string } | undefined;
+              };
+              durable?: { seq?: number };
+            },
+          );
         }
-        await tail;
+
+        while (queue.length > 0 && !signal.aborted) {
+          startDrain();
+          await draining;
+        }
         if (signal.aborted) return;
         console.error("[agent-teams] event subscription ended; reconnecting");
       } catch (error) {
@@ -832,7 +1243,7 @@ export class TeamService {
 
       if (connected) {
         try {
-          await this.resync();
+          await this.resync(signal);
         } catch (error) {
           console.error("[agent-teams] event-stream resync failed", error);
         }
@@ -845,18 +1256,20 @@ export class TeamService {
 
   private async markMessage(
     teamID: string,
+    generation: string,
     messageID: string,
     status: "failed" | "delivered",
-  ): Promise<void> {
-    await this.locks.run(teamID, async () => {
+  ): Promise<boolean> {
+    return this.locks.run(teamID, async () => {
       const team = await this.store.get(teamID);
-      if (!team) return;
+      if (!team || team.generation !== generation) return false;
       const message = team.messages.find((item) => item.id === messageID);
-      if (!message || message.status !== "queued") return;
+      if (!message || message.status !== "queued") return false;
       message.status = status;
       if (status === "delivered") message.deliveredAt = this.now();
       team.updatedAt = this.now();
       await this.store.put(team);
+      return true;
     });
   }
 
@@ -901,6 +1314,18 @@ export class TeamService {
     }
 
     if (!createIfRoot) {
+      let session: Awaited<ReturnType<TeamRuntime["getSession"]>>;
+      try {
+        session = await this.runtime.getSession(actorSessionID);
+      } catch {
+        session = undefined;
+      }
+      if (session?.parentID) {
+        throw new TeamError(
+          "NOT_A_TEAM_MEMBER",
+          "This child session is not part of an active team.",
+        );
+      }
       throw new TeamError(
         "TEAM_NOT_FOUND",
         "This session is not part of an Agent Team yet. Call team_spawn from the lead session first.",
@@ -934,6 +1359,8 @@ export class TeamService {
         actorSessionID,
         session.title ?? "Agent team",
         this.now(),
+        this.newGeneration(),
+        this.location,
       );
       await this.store.put(team);
       this.indexTeam(team);
@@ -1011,6 +1438,20 @@ export class TeamService {
     }
   }
 
+  private assertGeneration(team: TeamRecord, expected: string): void {
+    if (team.generation !== expected) {
+      throw new TeamError(
+        "TEAM_GENERATION_CHANGED",
+        "The team was disbanded or re-created while this operation was in flight. Re-read the team and retry.",
+        { expectedGeneration: expected, currentGeneration: team.generation },
+      );
+    }
+  }
+
+  /**
+   * A session with no team can read an empty result only if it is a root
+   * session; a child session that has not joined a team is not a lead.
+   */
   private actorFor(team: TeamRecord, sessionID: string): Actor {
     if (team.leadSessionID === sessionID) {
       return { sessionID, name: "lead", isLead: true };
@@ -1054,6 +1495,7 @@ export class TeamService {
     ).length;
     return {
       teamID: team.id,
+      generation: team.generation,
       title: team.title,
       lead: { sessionID: team.leadSessionID, name: "lead" },
       members: team.members.map((member) => ({
@@ -1061,7 +1503,7 @@ export class TeamService {
         sessionID: member.sessionID,
         agent: member.agent,
         status: member.status,
-        description: member.description,
+        description: member.description.slice(0, 500),
         ...(member.lastError ? { lastError: member.lastError } : {}),
       })),
       capacity: { running, limit: this.config.maxMembers },
@@ -1081,6 +1523,7 @@ export class TeamService {
   private emptySummary(sessionID: string): TeamSummary {
     return {
       teamID: sessionID,
+      generation: "none",
       title: "No team yet",
       lead: { sessionID, name: "lead" },
       members: [],
@@ -1094,10 +1537,10 @@ export class TeamService {
 
 function promptID(
   teamID: string,
-  teamCreatedAt: number,
+  generation: string,
   suffix: string,
 ): string {
-  return `msg_team_${teamID}_${teamCreatedAt}_${suffix}`.replace(
+  return `msg_team_${teamID}_${generation}_${suffix}`.replace(
     /[^a-zA-Z0-9_-]/g,
     "_",
   );

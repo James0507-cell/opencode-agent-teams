@@ -131,7 +131,7 @@ describe("team tools", () => {
     expect(permissions.at(-1)).toMatchObject({
       action: "team",
       resources: ["remove"],
-      metadata: { name: "reviewer" },
+      metadata: { name: "reviewer", deleteSession: false },
     });
 
     const denied = parse(await call("team_list", {}, memberID));
@@ -159,6 +159,7 @@ describe("team tools", () => {
     const claimed = parse(
       await call("team_task_update", {
         id: "task-1",
+        generation: created.task.generation,
         revision: 1,
         action: "claim",
       }),
@@ -170,6 +171,7 @@ describe("team tools", () => {
     const stale = parse(
       await call("team_task_update", {
         id: "task-1",
+        generation: created.task.generation,
         revision: 1,
         action: "complete",
       }),
@@ -186,6 +188,7 @@ describe("team tools", () => {
     const completed = parse(
       await call("team_task_update", {
         id: "task-1",
+        generation: created.task.generation,
         revision: 2,
         action: "complete",
       }),
@@ -270,6 +273,11 @@ describe("team tools", () => {
     );
     expect(removed.ok).toBe(true);
     expect(runtime.removedSessions).toContain(first.member.sessionID);
+    expect(permissions.at(-1)).toMatchObject({
+      action: "team",
+      resources: ["remove"],
+      metadata: { name: "one", deleteSession: true },
+    });
 
     const created = parse(
       await call("team_task_create", { subject: "Delete me" }),
@@ -277,6 +285,7 @@ describe("team tools", () => {
     const deleted = parse(
       await call("team_task_update", {
         id: created.task.id,
+        generation: created.task.generation,
         revision: 1,
         action: "delete",
       }),
@@ -292,6 +301,60 @@ describe("team tools", () => {
     expect(disbanded.ok).toBe(true);
     expect(disbanded.deletedSessions.sort()).toEqual(["one", "two"]);
     expect(runtime.removedSessions).toContain(second.member.sessionID);
+  });
+
+  test("bounds list payloads while preserving full reads", async () => {
+    const { call } = setup();
+    const description = "x".repeat(400);
+    const scopes = Array.from({ length: 12 }, (_, index) => `src/${index}`);
+    const created = parse(
+      await call("team_task_create", {
+        subject: "Long task",
+        description,
+        write_scopes: scopes,
+      }),
+    );
+
+    const listed = parse(await call("team_task_list", {}));
+    const brief = listed.tasks.find(
+      (task: { id: string }) => task.id === created.task.id,
+    );
+    expect(brief.description).toHaveLength(240);
+    expect(brief.descriptionTruncated).toBe(true);
+    expect(brief.writeScopes).toHaveLength(10);
+    expect(brief.writeScopesTruncated).toBe(true);
+
+    const read = parse(
+      await call("team_task_get", { id: created.task.id }),
+    );
+    expect(read.task.description).toBe(description);
+    expect(read.task.writeScopes).toHaveLength(12);
+  });
+
+  test("truncates long message text in list mode but not by ID", async () => {
+    const { call } = setup();
+    const reviewer = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    const text = "m".repeat(3_000);
+    const sent = parse(
+      await call(
+        "team_send",
+        { to: "lead", message: text },
+        reviewer.member.sessionID,
+      ),
+    );
+    const listed = parse(await call("team_message_list", {}));
+    const brief = listed.messages.find(
+      (message: { id: string }) => message.id === sent.messageID,
+    );
+    expect(brief.text).toHaveLength(2_000);
+    expect(brief.textTruncated).toBe(true);
+
+    const full = parse(
+      await call("team_message_list", { id: sent.messageID }),
+    );
+    expect(full.messages[0].text).toBe(text);
   });
 
   test("truncates long descriptions in task lists but not in task reads", async () => {
@@ -333,6 +396,24 @@ describe("team tools", () => {
     expect(permissions.at(-1)).toMatchObject({
       action: "team",
       resources: ["disband"],
+      metadata: { deleteSessions: false },
+    });
+  });
+
+  test("normalizes the agent before asserting the spawn permission", async () => {
+    const { permissions, call } = setup();
+    const body = parse(
+      await call("team_spawn", {
+        name: "spaced",
+        agent: " general ",
+        task: "Review",
+      }),
+    );
+    expect(body.ok).toBe(true);
+    expect(body.member.agent).toBe("general");
+    expect(permissions.at(-1)).toMatchObject({
+      action: "subagent",
+      resources: ["general"],
     });
   });
 
@@ -342,6 +423,12 @@ describe("team tools", () => {
     const missingSession = parse(await call("team_list", {}, "ses_missing"));
     expect(missingSession.ok).toBe(true);
     expect(missingSession.team.members).toEqual([]);
+
+    const foreignChild = parse(
+      await call("team_list", {}, "ses_other_child"),
+    );
+    expect(foreignChild.ok).toBe(false);
+    expect(foreignChild.error.code).toBe("NOT_A_TEAM_MEMBER");
 
     const noTeam = parse(
       await call("team_task_get", { id: "task-404" }, "ses_lead"),
