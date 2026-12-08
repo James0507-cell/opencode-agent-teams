@@ -101,7 +101,7 @@ Unit and tool-layer coverage now includes these paths; a live server run is stil
 - A lead can spawn two named teammates, list them, and see statuses.
 - A teammate can message the lead and the lead receives it.
 - A teammate can claim and complete a task; the lead sees the completed count.
-- A stale task update is rejected with the current revision.
+- A stale task update is rejected with the current generation or revision.
 - `team_wait` returns on a live event and on timeout.
 - `bun run check` passes.
 - The plugin loads in a clean OpenCode project and registers all tools.

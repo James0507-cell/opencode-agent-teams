@@ -34,7 +34,7 @@ The suite must stay green. Add or update tests with every behavior change. Do no
 | `src/index.ts` | Plugin entry, config, hydration, tool registration, event subscription, cleanup. |
 | `src/tools.ts` | Model-facing tool schemas, handlers, permissions, result envelopes. Keep schemas and handlers in sync. |
 | `src/service.ts` | Team coordinator. The only component that mutates a `TeamRecord`. |
-| `src/task-board.ts` | Pure task transitions, dependency validation, CAS revisions, write scopes. |
+| `src/task-board.ts` | Pure task transitions, dependency validation, generation/revision CAS, write scopes. |
 | `src/messages.ts` | Retention policy for stored messages. |
 | `src/store.ts` | Durable plugin-storage adapter, in-memory test store, JSON normalization. |
 | `src/runtime.ts` | Narrow `TeamRuntime` seam and the OpenCode adapter. |
@@ -49,7 +49,7 @@ Read [docs/03-architecture.md](docs/03-architecture.md) before changing coordina
 - TypeScript strict mode, two-space indentation, double quotes, semicolons, LF line endings.
 - Prefer small pure functions for domain rules; keep OpenCode access behind `TeamRuntime`.
 - Every read-modify-write of a `TeamRecord` must run under `KeyedMutex` for that team.
-- Task mutations must preserve the revision CAS. Never mutate a task without incrementing `revision` and `updatedAt`.
+- Task mutations must preserve the generation and revision CAS. Never mutate a task without checking the team generation, incrementing `revision`, and updating `updatedAt`.
 - Store only plain JSON. Do not add functions, classes, or `undefined`-only required fields to durable types.
 - Add a new storage field as optional and normalize it; do not bump `schemaVersion` without a migration path.
 - Tool errors that the model should see must be `TeamError`; permission rejections must propagate.

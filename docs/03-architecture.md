@@ -185,7 +185,7 @@ Status is a cache of runtime activity, not a task outcome:
 - `failed` — execution failed or assignment delivery failed.
 - `removed` — removed by the lead or its session was confirmed deleted.
 
-The event router updates status from `session.status`, `session.execution.*`, `session.idle`, and `session.deleted`. Durable events are ordered by their per-session `durable.seq`; ephemeral events are ordered by `created`. A removed member never returns to an active status from a late event. On reconnect, the router fetches session `time`/`outcome` outside the team lock and applies the result only if no newer event advanced the member, so missed busy/completion events can be repaired.
+The event router updates status from `session.status`, `session.execution.*`, `session.idle`, and `session.deleted`. Durable events are ordered by their per-session `durable.seq`; ephemeral events are ordered by `created`. A removed member never returns to an active status from a late event. On reconnect, the router fetches session `time`/`outcome` outside the team lock and applies the result only if no newer event advanced the member, so missed busy/completion events can be repaired. A terminal `outcome` is ignored when neither `time.busy` nor `time.idle` exists and the member is still `starting`/`running`, because it may describe the previous turn.
 
 ---
 
@@ -257,17 +257,17 @@ sequenceDiagram
   participant B as Task board
   participant St as Storage
 
-  T->>S: updateTask({id, revision, action: "claim"})
+  T->>S: updateTask({id, generation, revision, action: "claim"})
   S->>M: lock(teamID)
   S->>St: load team
-  S->>B: validate revision, deps, status
+  S->>B: validate generation, revision, deps, status
   B-->>S: task in_progress, revision+1
   S->>St: save team
   S->>S: notify
   S-->>T: task + summary
 ```
 
-`complete` repeats the same path with owner/lead authorization. A stale revision fails before mutation.
+`complete` repeats the same path with owner/lead authorization. A stale generation or revision fails before mutation.
 
 ---
 
@@ -315,21 +315,22 @@ Removal writes a tombstone instead of deleting the member, so historical task ow
 
 Reads (`team_list`, `team_message_list`, `team_task_list`, `team_task_get`) do not lock; they read the last persisted snapshot.
 
-### 5.2 Revision CAS
+### 5.2 Revision and generation CAS
 
-Task updates require the caller's `revision`. The task board checks it before any mutation. Since the read-check-write is inside the mutex, two concurrent updates in one server cannot both commit from the same revision.
+Task updates require the caller's `generation` and `revision`. The task board checks both before any mutation. Since the read-check-write is inside the mutex, two concurrent updates in one server cannot both commit from the same revision, and a stale generation cannot mutate a re-created team's task.
 
 ### 5.3 Restart
 
 `hydrate()`:
 
 1. Scans all `team/` keys.
-2. Rebuilds `sessionIndex`.
-3. Prunes retained terminal messages above `maxMessages`.
-4. Verifies each non-removed member's session. Confirmed-missing sessions are marked `removed`, their in-progress tasks are released, and queued mail is failed.
-5. Demotes surviving `starting`/`running` members to `inactive`.
-6. Persists changed teams.
-7. Does **not** auto-resume work or replay queued messages.
+2. Verifies the lead session. If the lead is confirmed missing, deletes the team record and stops processing that team.
+3. Rebuilds `sessionIndex`.
+4. Prunes retained terminal messages above `maxMessages`.
+5. Verifies each non-removed member's session. Confirmed-missing sessions are marked `removed`, their in-progress tasks are released, and queued mail is failed.
+6. Demotes surviving `starting`/`running` members to `inactive`.
+7. Persists changed teams.
+8. Does **not** auto-resume work or replay queued messages.
 
 Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. A missing lookup is retried once before it is treated as confirmed deletion. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
 

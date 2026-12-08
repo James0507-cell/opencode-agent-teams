@@ -231,7 +231,7 @@ Unit and tool-layer coverage now exercise these paths, but a real server has not
 | FR-9 Event-driven wait | Service + live invocation | Pass (unit); completion event live pending |
 | FR-10 Lead-only interrupt | Service | Pass (unit); live pending |
 | FR-11 Caps | Config + task board + service | Pass |
-| FR-12 Membership/mode gating | Service + tools | Pass |
+| FR-12 Active-membership gating | Service + tools | Pass |
 | FR-13 Write-scope warnings | Task board | Pass |
 | FR-14 Hydration without auto-resume | Service + store | Pass (unit); live pending |
 | FR-19 Lead-only removal | Service + tools | Pass |
@@ -261,7 +261,7 @@ Use a scratch project and a cheap model.
 1. Start OpenCode in the scratch project.
 2. Ask: “Call team_spawn with name `researcher`, agent `general`, task: ‘Read README.md and write a 3-bullet summary to notes/research.md. Do not edit other files.’”
 3. Ask: “Call team_spawn with name `reviewer`, agent `explore`, task: ‘Wait for notes/research.md, then review it and send findings to lead.’”
-4. Ask: “Create tasks: `research` with write_scopes `notes/research.md`, and `review` blocked_by `research`.”
+4. Ask: “Create a task `research` with write_scopes `notes/research.md`, then read its ID and create `review` with `blocked_by: ["task-1"]`.”
 5. Ask: “Wait for the team and list tasks.”
 6. Verify:
    - both members appear;
@@ -269,8 +269,9 @@ Use a scratch project and a cheap model.
    - the review task becomes claimable only after research completes;
    - the reviewer’s message reaches the lead;
    - `team_list` shows the correct statuses.
-7. Interrupt one member mid-run and verify it becomes inactive.
+7. Interrupt one member mid-run and verify the result reports `interrupted: true` and the member becomes inactive; if `interrupted` is false, wait for the next event.
 8. Restart the server, call `team_list`, and verify members show inactive and tasks persist.
+9. Every `team_task_update` must pass the task’s `generation` and current `revision`.
 
 ---
 

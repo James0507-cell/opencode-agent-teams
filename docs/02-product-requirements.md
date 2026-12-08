@@ -170,8 +170,8 @@ Acceptance:
 
 Acceptance:
 
-- Every task update requires `revision`.
-- A stale revision returns `TASK_STALE_REVISION` with the current revision.
+- Every task update requires `generation` and `revision`.
+- A stale revision returns `TASK_STALE_REVISION` with the current revision; a stale generation returns `TASK_GENERATION_MISMATCH`.
 - The read-check-write is serialized per team.
 - A dependency cycle is rejected.
 - A deleted task is a tombstone, not a reusable ID.
@@ -183,7 +183,8 @@ Acceptance:
 Acceptance:
 
 - Teams, members, tasks, and messages are stored as durable JSON.
-- On plugin load, the session-to-team index is rebuilt.
+- On plugin load, the lead session is verified; a team whose lead is confirmed missing is removed.
+- The session-to-team index is rebuilt.
 - Confirmed-missing members are marked removed; their in-progress tasks are released and queued mail addressed to them is failed.
 - Surviving `starting`/`running` members are marked inactive; queued mail to surviving members remains visible.
 - Work is not auto-resumed.
@@ -216,7 +217,7 @@ Acceptance:
 | FR-9 | Wait is event-driven and timeout-bounded. | Must |
 | FR-10 | Interrupt is lead-only and preserves follow-up ability. | Must |
 | FR-11 | Caps apply to members, tasks, message bytes, and retained messages. | Must |
-| FR-12 | Tools are gated by team membership and mode. | Must |
+| FR-12 | Tools are gated by active team membership; a disabled plugin registers no tools. | Must |
 | FR-13 | Write-scope overlaps produce warnings, not locks. | Should |
 | FR-14 | Restart hydrates state without auto-resuming. | Should |
 | FR-19 | The lead can remove a member; its tasks are released and queued mail is failed. | Must |

@@ -17,7 +17,7 @@ All notable changes to this project are documented here.
 - Per-team `generation` and per-task generation guards, rejecting stale snapshots after a team is re-created.
 - Coarse permission resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`) with target/action metadata.
 - Runtime input validation with structured `INVALID_ARGUMENT` errors and payload caps.
-- Dependency integrity: `complete`/`reassign` re-check dependencies; deleting or reopening a blocker with dependents is rejected.
+- Dependency integrity: `complete`/`reassign` re-check dependencies; deleting a blocker with non-deleted dependents is rejected, and reopening is rejected while a dependent is in progress.
 - Wait version counter closes the notify-before-registration race; aborts are reported as `aborted` rather than `timedOut`.
 - Resync restores running/failed/inactive state from session timestamps/outcome and verifies the lead session.
 - `team_remove`/`team_disband` include destructive flags in permission metadata and attempt interrupts regardless of cached status.

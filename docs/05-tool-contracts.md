@@ -38,13 +38,19 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
     "createdAt": 1796664000000,
     "updatedAt": 1796664000000
   },
-  "team": { "teamID": "ses_...", "members": [], "tasks": {}, "messages": {} }
+  "team": {
+    "teamID": "ses_...",
+    "generation": "a1b2c3d4e5f6",
+    "members": [],
+    "tasks": { "total": 0, "pending": 0, "in_progress": 0, "completed": 0 },
+    "messages": { "queued": 0, "delivered": 0, "failed": 0 }
+  }
 }
 ```
 
 ### Errors
 
-`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`.
+`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ### Semantics
 
@@ -477,7 +483,7 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 | `reassign` | `pending`/`in_progress` | lead only | owner set, `in_progress` |
 | `delete` | any live task | owner or lead | `deleted` tombstone, owner cleared |
 
-Every mutation increments `revision` by one. A stale revision or generation fails before mutation. `complete` and `reassign` re-check dependencies; deleting or reopening a task with dependents is rejected while those dependents are live or active.
+Every mutation increments `revision` by one. A stale revision or generation fails before mutation. `complete` and `reassign` re-check dependencies. Deleting a blocker with any non-deleted dependent is rejected; reopening is rejected while a dependent is in progress.
 
 ### Errors
 

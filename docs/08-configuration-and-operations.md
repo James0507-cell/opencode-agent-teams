@@ -113,7 +113,7 @@ Reads never resume work. After a restart, surviving members are marked inactive,
 | Agent rejected | `AGENT_NOT_SUBAGENT` | The chosen agent is primary-only. Use mode `subagent` or `all`. |
 | Team is full | `TEAM_FULL` | `maxMembers` active members. Remove a member or raise the cap. |
 | Name rejected | `MEMBER_NAME_TAKEN` | Names are unique, including removed members. Choose another name. |
-| Stale task update | `TASK_STALE_REVISION` | Re-read the task and pass its current revision; details include `currentRevision`. |
+| Stale task update | `TASK_STALE_REVISION` | Re-read the task and pass its current generation and revision; details include `currentRevision`. |
 | Stale generation | `TEAM_GENERATION_CHANGED` / `TASK_GENERATION_MISMATCH` | The team was disbanded/re-created or the task belongs to an old incarnation. Re-read the roster/task. |
 | Malformed tool input | `INVALID_ARGUMENT` | A field had the wrong type or exceeded a limit. Check the tool schema. |
 | Task blocked by a dependent | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS` | Remove dependent edges or stop the dependent task before deleting/reopening the blocker. |

@@ -46,7 +46,7 @@ On hydrate, the plugin:
 - demotes surviving `starting`/`running` members to `inactive`;
 - leaves status untouched when the lookup fails transiently.
 
-On reconnect, the plugin fetches session state outside the team lock and applies it only if no newer event advanced the member. It uses `time.busy`/`time.idle` to detect a running session and `outcome` to recover a terminal state, so a reconnect can repair a missed busy or completion event.
+On reconnect, the plugin fetches session state outside the team lock and applies it only if no newer event advanced the member. It uses `time.busy`/`time.idle` to detect a running session and `outcome` to recover a terminal state, so a reconnect can repair a missed busy or completion event. A terminal outcome is ignored when no timestamp exists and the member is still running/starting.
 
 Only tagged `*NotFoundError` or HTTP 404 errors count as missing. Other errors are logged and do not delete roster state. Work is never auto-resumed.
 
