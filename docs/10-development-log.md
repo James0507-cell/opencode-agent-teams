@@ -149,6 +149,9 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `539119c` | Require team generation for destructive member operations. |
 | `6eb266f` | Log the destructive-generation commit. |
 | `18dca31` | Retry a missing session lookup before destructive reconciliation. |
+| `60bb638` | Log the final reconciliation commit. |
+| `54755dc` | Refresh model-facing task and wait descriptions. |
+| `278e4c8` | Align CAS, lead verification, and dependent rules with code. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
