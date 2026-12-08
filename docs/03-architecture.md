@@ -351,6 +351,8 @@ Transient session lookup failures are logged and leave the member `inactive` wit
 
 Out of scope. The mutex is in-process. If two OpenCode servers share a project and both load the plugin, storage writes can race. Document this; a future version could use a lease/CAS store or a session-log journal.
 
+A worktree teammate can be served by a plugin instance in the worktree location. Cross-location access is limited to the session recorded on `TeamMember.worktree`, but each instance has its own mutex: simultaneous lead and worktree-member roster/task mutations are not serialized across instances. Task generations and revisions still reject stale task writes.
+
 ---
 
 ## 6. Permissions

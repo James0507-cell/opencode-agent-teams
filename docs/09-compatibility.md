@@ -62,6 +62,7 @@ Optional worktree isolation depends on `ctx.location.project.id` and the host's 
 - OpenCode event subscriptions are live-only: no replay and no automatic reconnection. The plugin reconnects with backoff, verifies the lead/member sessions (retrying a missing lookup once), and reconciles `time`/`outcome` when available; events that leave no session-state trace cannot be recovered.
 - Server plugins cannot cancel an already-admitted inbox item. Use `delete_session`/`delete_sessions` when a removed teammate must be stopped completely.
 - Worktree creation requires the host's Git/worktree support and a project location. Cleanup is non-forced, so dirty worktrees remain and are reported; the plugin never merges or pushes a teammate branch.
+- A worktree teammate may be served by a plugin instance in the worktree location. Cross-location access is restricted to the recorded worktree member, but each instance has its own per-team mutex; task revisions still reject stale task writes.
 - TUI and RPC parts are not included in 0.2.0. See [ADR 0006](adr/0006-defer-tui.md).
 
 ## 6. Packaging
