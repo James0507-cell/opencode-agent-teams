@@ -1,0 +1,141 @@
+# Development log
+
+**Current release:** `0.2.0` (server-side core hardened)  
+**Last verified:** 2026-12-08, OpenCode 2.4.5, Bun 1.4.5, Linux x86_64.
+
+---
+
+## 1. Milestones
+
+| Milestone | Status | Notes |
+|---|---|---|
+| M0 — Scaffold | Complete | Package, types, store, task board, coordinator, tools, initial docs. |
+| M1 — MVP hardening | Complete | Lifecycle controls, retention, restart reconciliation, event ordering/reconnect, permission resources, runtime failure wrapping. |
+| M2 — Observability | Partially complete | `team_list`, `team_message_list`, `lastError`; compact RPC + read-only TUI deferred (ADR 0006). |
+| M3 — Advanced semantics | Pending | Fork teammates, structured output, budget guard, worktree isolation. |
+| M4 — Ecosystem | Pending | External backends, multi-process coordination, templates. |
+
+---
+
+## 2. Completed work
+
+### Core
+
+- Team identity = lead session ID; child sessions with `parentID`.
+- Named teammates: validation, reserved `lead`, removed-name reservation, default `agent-N` search.
+- Durable plugin storage with nested-record normalization and counter recovery.
+- Per-team `KeyedMutex`; first-team creation serialized.
+- Task board: create, claim, complete, release, reopen, edit, reassign, delete; revision CAS; dependency validation and cycle detection; write-scope normalization/warnings; caps.
+- Messaging: store-before-deliver, `queued` → `delivered`/`failed`, stable prompt IDs, bounded retention, queued messages never pruned.
+- Lifecycle: lead-only interrupt, remove, disband; optional child-session deletion; task release and queued-mail failure on removal; lead-session deletion clears team storage.
+- Restart: verify member sessions, remove confirmed-missing sessions, release tasks, fail queued mail addressed to them, demote surviving running members; transient lookup failures do not delete roster state.
+- Events: `session.status` + execution/idle/deleted; ordering by `created` and durable sequence; sticky failed status; `lastError`; reconnect with exponential backoff and conservative resync.
+- Runtime seam: not-found-aware agent/session lookups; structured errors; abort signals; no session metadata override.
+
+### Tools
+
+`team_spawn`, `team_list`, `team_send`, `team_wait`, `team_message_list`, `team_interrupt`, `team_remove`, `team_disband`, `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update`.
+
+### Permissions
+
+- `subagent` for spawn.
+- Coarse `team` resources: `send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`.
+- Permission metadata carries target/task/action.
+- Read-only tools do not prompt.
+- Permission rejection propagates as a tool failure.
+
+### Documentation
+
+- README, CHANGELOG, tool contracts, architecture, product requirements, testing/validation, roadmap/risks.
+- CONTRIBUTING, SECURITY, configuration/operations, compatibility.
+- ADRs 0001–0006, including lifecycle/retention and TUI deferral.
+- PR template and CI hardening.
+
+---
+
+## 3. Verification
+
+```text
+bun run check
+$ tsc --noEmit
+90 pass
+0 fail
+320 expect() calls
+Ran 90 tests across 10 files.
+plugin smoke ok: opencode-agent-teams
+```
+
+Coverage (last run): ~94% functions, ~94% lines across `src/`.
+
+Live checks on OpenCode 2.4.5:
+
+- Plugin loads from the local checkout.
+- `team_list` returns the empty summary without creating storage.
+- `team_spawn` creates a child session, delivers the assignment, and `team_list` shows the member.
+- `team_wait` wakes on the execution-start event; a second wait is needed for completion.
+- Prior 0.1.0 run observed the automatic `<background-result>`.
+
+Remaining live checks: peer messaging, live task-board flow, interrupt/remove/disband, permission deny/ask, restart with real sessions.
+
+---
+
+## 4. Bugs found and resolved
+
+| Issue | Resolution |
+|---|---|
+| Concurrent first calls could overwrite each other with empty team records. | Serialized team creation under an init lock. |
+| Any teammate could reopen another member's completed task. | Added owner-or-lead authorization. |
+| Team member history/messages grew without bound. | Added `maxMessages`, queued-message preservation, message inspection. |
+| Restart left members running forever. | Hydration verifies sessions and releases tasks from confirmed-missing sessions. |
+| Transient session lookup failure could wipe the roster. | Missing-only on tagged/HTTP-404 errors; transient failures are logged and ignored. |
+| Stale events could regress status. | `created` timestamp + durable sequence guards. |
+| A failure could be erased by a following idle event. | Sticky failed status; `lastError` cleared on the next turn. |
+| Runtime calls inside the team lock risked event-handler stalls. | Interrupt/remove/disband session calls moved outside the lock. |
+| Prompt retries could duplicate a message. | Stable prompt ID per team generation and message ID. |
+| Aborted tool calls could still create/prompt/interrupt. | Abort signals forwarded into session APIs; early `ABORTED` checks. |
+| Permission prompts repeated per target/task. | Coarse permission resources and documented rule set. |
+| Read-only listings created empty team storage. | `team_list`, `team_task_list`, `team_message_list` are read-only. |
+| Malformed nested records could crash the coordinator. | Nested validation, invalid-entry filtering, counter recovery. |
+| Repeated storage scan cursor could loop forever. | Cursor repetition and page-count guards. |
+| Session creation failures surfaced as raw errors. | Structured `SESSION_CREATE_FAILED`; `INTERRUPT_FAILED` for interrupt. |
+
+---
+
+## 5. Agent team log
+
+| Role | Scope | Outcome |
+|---|---|---|
+| Lead / architecture | Repository, architecture, implementation, integration, Git, final verification | 0.2.0 implemented, tested, documented, pushed. |
+| Architecture Research Agent | Verify OpenCode 2.4.5 APIs, event payloads, TUI/RPC feasibility | Identified permission granularity, reconnect gaps, removal semantics, event ordering, abort/prompt-ID gaps; all P0/P1 addressed. |
+| Documentation Agent | Audit docs against code | Identified stale counts, missing lifecycle/operations/security docs, permission wording; addressed and re-audited. |
+| Independent Code Review Agent | Audit core modules for data loss, authorization, concurrency | Tracked separately; findings reviewed and resolved where applicable. |
+| Testing (lead) | Unit, coordinator, tool-layer, adapter, sync, retention, reconnect | 90 tests across 10 files; ~94% line coverage. |
+
+---
+
+## 6. Git milestones
+
+| Commit | Summary |
+|---|---|
+| `3d971a0` | Initial scaffold. |
+| `bf06e8a` | Pin Bun package manager. |
+| `9465453` | Harden lifecycle, recovery, and message retention. |
+| `386893f` | Add tool, runtime, sync, config, and retention tests. |
+| `c089747` | Harden runtime integration, event recovery, and permissions. |
+| `3a54a64` | Document lifecycle, permissions, operations, and compatibility. |
+| `6878d6f` | Keep runtime calls outside the team lock; conservative resync. |
+| `c40842e` | Align read-only message listing; pin tested plugin API. |
+
+Remote: <https://github.com/James0507-cell/opencode-agent-teams>
+
+---
+
+## 7. Next work
+
+1. Live two-teammate messaging and task-board validation.
+2. Live interrupt/remove/disband and permission ask/deny validation.
+3. Live restart with real sessions.
+4. Compact `team.state` RPC, then a read-only TUI panel.
+5. Cost/token visibility per member.
+6. Fork teammates, structured output, budget guard, worktree isolation.
+7. Packaging decision and a packed-install smoke test.

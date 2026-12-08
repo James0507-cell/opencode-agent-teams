@@ -11,6 +11,7 @@
 | [07-roadmap-and-risks.md](07-roadmap-and-risks.md) | Roadmap, risks, mitigations, open questions. |
 | [08-configuration-and-operations.md](08-configuration-and-operations.md) | Options, permissions, lifecycle, troubleshooting, storage cleanup. |
 | [09-compatibility.md](09-compatibility.md) | Tested versions, upgrade procedure, storage policy, deprecations. |
+| [10-development-log.md](10-development-log.md) | Completed work, verification, bugs, agent team, commits, next work. |
 | [adr/](adr/) | Architecture decision records. |
 
 ## Start here

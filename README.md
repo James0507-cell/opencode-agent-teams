@@ -274,6 +274,7 @@ examples/         Example OpenCode config
 - [Roadmap and risks](docs/07-roadmap-and-risks.md)
 - [Configuration and operations](docs/08-configuration-and-operations.md)
 - [Compatibility](docs/09-compatibility.md)
+- [Development log](docs/10-development-log.md)
 - [ADRs](docs/adr/)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)
