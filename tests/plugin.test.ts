@@ -27,6 +27,11 @@ class FakeStorage {
 function createFakeContext() {
   const storage = new FakeStorage();
   const tools: ToolDefinition[] = [];
+  const rpcRegistrations: Array<{
+    definition: any;
+    handlers: any;
+    disposed: boolean;
+  }> = [];
   const ctx = {
     options: {},
     app: { version: "2.4.5" },
@@ -51,6 +56,18 @@ function createFakeContext() {
         callback({ add: (tool) => tools.push(tool) });
       },
     },
+    rpc: {
+      register: async (definition: any, handlers: any) => {
+        const entry = { definition, handlers, disposed: false };
+        rpcRegistrations.push(entry);
+        return {
+          dispose: async () => {
+            entry.disposed = true;
+          },
+          events: { emit: async () => {} },
+        };
+      },
+    },
     agent: {
       get: async () => ({
         data: { id: "general", mode: "subagent" },
@@ -64,7 +81,7 @@ function createFakeContext() {
       interrupt: async () => {},
     },
   };
-  return { ctx, storage, tools };
+  return { ctx, storage, tools, rpcRegistrations };
 }
 
 describe("plugin registration", () => {
@@ -118,6 +135,25 @@ describe("plugin registration", () => {
     const cleanup = await plugin.setup(ctx as any);
     expect(tools).toHaveLength(0);
     if (typeof cleanup === "function") await cleanup();
+  });
+
+  test("registers the read-only state RPC and disposes it on cleanup", async () => {
+    const { ctx, rpcRegistrations } = createFakeContext();
+    const cleanup = await plugin.setup(ctx as any);
+
+    expect(rpcRegistrations).toHaveLength(1);
+    expect(rpcRegistrations[0]!.definition.id).toBe("opencode.agent-teams");
+    expect(Object.keys(rpcRegistrations[0]!.definition.methods)).toEqual([
+      "state",
+    ]);
+
+    const missing = await rpcRegistrations[0]!.handlers.state({
+      teamID: "ses_absent",
+    });
+    expect(missing).toEqual({ found: false });
+
+    if (typeof cleanup === "function") await cleanup();
+    expect(rpcRegistrations[0]!.disposed).toBe(true);
   });
 
   test("still registers tools when hydration cannot read storage", async () => {

@@ -1,0 +1,249 @@
+/**
+ * Read-only, bounded projection of a team for UI consumers.
+ *
+ * The TUI cannot read `ctx.storage`, and a polling UI must never receive full
+ * message bodies or an unbounded task board. This module is pure: it takes a
+ * `TeamRecord` and returns a compact JSON DTO with a stable schema version.
+ */
+import { writeScopeWarnings } from "./task-board";
+import type {
+  MemberStatus,
+  TaskStatus,
+  TeamRecord,
+} from "./types";
+
+/** Bump only together with a documented DTO migration. */
+export const TEAM_STATE_SCHEMA_VERSION = 1 as const;
+
+export const TEAM_STATE_LIMITS = {
+  /** Maximum member rows in one payload. `memberCount` keeps the real total. */
+  members: 50,
+  /** Maximum task rows in one payload. Active tasks are kept first. */
+  tasks: 100,
+  /** Maximum write-scope warnings in one payload. */
+  warnings: 20,
+  /** Maximum blocked-by task IDs listed per task. `blockedByCount` is total. */
+  blockedBy: 10,
+  /** Maximum write scopes listed per warning. */
+  warningScopes: 10,
+  /** Maximum member description characters. */
+  description: 160,
+  /** Maximum task subject characters. */
+  subject: 160,
+  /** Maximum team title characters. */
+  title: 160,
+  /** Maximum member/task owner name characters. */
+  name: 64,
+} as const;
+
+export interface TeamStateMember {
+  readonly name: string;
+  readonly sessionID: string;
+  readonly agent: string;
+  readonly status: MemberStatus;
+  /** Capped to `TEAM_STATE_LIMITS.description`; full text stays server-side. */
+  readonly description: string;
+  readonly descriptionTruncated?: boolean;
+  readonly cost?: number;
+  readonly budgetExceeded?: boolean;
+}
+
+export interface TeamStateTask {
+  readonly id: string;
+  readonly generation: string;
+  readonly subject: string;
+  readonly subjectTruncated?: boolean;
+  readonly status: TaskStatus;
+  /** Owner display name, not the session ID. */
+  readonly owner?: string;
+  readonly revision: number;
+  /** Total number of dependencies, before the list cap. */
+  readonly blockedByCount: number;
+  /** At most `TEAM_STATE_LIMITS.blockedBy` dependency IDs. */
+  readonly blockedBy: readonly string[];
+}
+
+export interface TeamStateWarning {
+  readonly taskA: string;
+  readonly taskB: string;
+  readonly scopes: readonly string[];
+  readonly scopesTruncated?: boolean;
+}
+
+export interface TeamStateCapacity {
+  /** Members in `starting` or `running`. */
+  readonly running: number;
+  /** Configured member cap, or null when the caller did not provide it. */
+  readonly limit: number | null;
+}
+
+export interface TeamStateTruncation {
+  readonly members: boolean;
+  readonly tasks: boolean;
+  readonly warnings: boolean;
+}
+
+export interface TeamState {
+  readonly schemaVersion: typeof TEAM_STATE_SCHEMA_VERSION;
+  readonly teamID: string;
+  readonly generation: string;
+  readonly title: string;
+  readonly updatedAt: number;
+  readonly memberCount: number;
+  readonly members: readonly TeamStateMember[];
+  readonly tasks: readonly TeamStateTask[];
+  readonly capacity: TeamStateCapacity;
+  readonly taskCounts: {
+    readonly total: number;
+    readonly pending: number;
+    readonly in_progress: number;
+    readonly completed: number;
+  };
+  readonly messageCounts: {
+    readonly queued: number;
+    readonly delivered: number;
+    readonly failed: number;
+  };
+  readonly warnings: readonly TeamStateWarning[];
+  readonly truncated: TeamStateTruncation;
+}
+
+export interface TeamStateOptions {
+  /** Config `maxMembers`; omitted by callers that only have the record. */
+  maxMembers?: number;
+}
+
+const TASK_STATUS_ORDER: Readonly<Record<TaskStatus, number>> = {
+  in_progress: 0,
+  pending: 1,
+  completed: 2,
+  deleted: 3,
+};
+
+function capText(
+  value: string,
+  limit: number,
+): { text: string; truncated: boolean } {
+  if (value.length <= limit) return { text: value, truncated: false };
+  return { text: value.slice(0, limit), truncated: true };
+}
+
+function capName(value: string): string {
+  return value.length <= TEAM_STATE_LIMITS.name
+    ? value
+    : value.slice(0, TEAM_STATE_LIMITS.name);
+}
+
+/**
+ * Project one stored team into the RPC/TUI state DTO.
+ *
+ * The projection never mutates the record. Deleted tasks are omitted from the
+ * `tasks` list and the task counts, matching the model-facing summary. Tasks
+ * are ordered active-first so a bounded payload does not hide current work.
+ */
+export function projectTeamState(
+  team: TeamRecord,
+  options: TeamStateOptions = {},
+): TeamState {
+  const running = team.members.filter(
+    (member) => member.status === "starting" || member.status === "running",
+  ).length;
+
+  const members = team.members
+    .slice(0, TEAM_STATE_LIMITS.members)
+    .map((member): TeamStateMember => {
+      const description = capText(
+        member.description,
+        TEAM_STATE_LIMITS.description,
+      );
+      return {
+        name: capName(member.name),
+        sessionID: member.sessionID,
+        agent: capName(member.agent),
+        status: member.status,
+        description: description.text,
+        ...(description.truncated ? { descriptionTruncated: true } : {}),
+        ...(member.cost !== undefined ? { cost: member.cost } : {}),
+        ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
+      };
+    });
+
+  const visibleTasks = team.tasks.filter((task) => task.status !== "deleted");
+  const orderedTasks = [...visibleTasks].sort((a, b) => {
+    return TASK_STATUS_ORDER[a.status] - TASK_STATUS_ORDER[b.status];
+  });
+  const tasks = orderedTasks
+    .slice(0, TEAM_STATE_LIMITS.tasks)
+    .map((task): TeamStateTask => {
+      const subject = capText(task.subject, TEAM_STATE_LIMITS.subject);
+      return {
+        id: task.id,
+        generation: task.generation,
+        subject: subject.text,
+        ...(subject.truncated ? { subjectTruncated: true } : {}),
+        status: task.status,
+        ...(task.owner ? { owner: capName(task.owner.name) } : {}),
+        revision: task.revision,
+        blockedByCount: task.blockedBy.length,
+        blockedBy: task.blockedBy.slice(0, TEAM_STATE_LIMITS.blockedBy),
+      };
+    });
+
+  const scopeWarnings = writeScopeWarnings(team);
+  const warnings = scopeWarnings
+    .slice(0, TEAM_STATE_LIMITS.warnings)
+    .map((warning): TeamStateWarning => {
+      const scopes = warning.scopes.slice(
+        0,
+        TEAM_STATE_LIMITS.warningScopes,
+      );
+      return {
+        taskA: warning.taskA,
+        taskB: warning.taskB,
+        scopes,
+        ...(warning.scopes.length > scopes.length
+          ? { scopesTruncated: true }
+          : {}),
+      };
+    });
+
+  const title = capText(team.title, TEAM_STATE_LIMITS.title);
+
+  return {
+    schemaVersion: TEAM_STATE_SCHEMA_VERSION,
+    teamID: team.id,
+    generation: team.generation,
+    title: title.text,
+    updatedAt: team.updatedAt,
+    memberCount: team.members.length,
+    members,
+    tasks,
+    capacity: {
+      running,
+      limit: options.maxMembers ?? null,
+    },
+    taskCounts: {
+      total: visibleTasks.length,
+      pending: visibleTasks.filter((task) => task.status === "pending").length,
+      in_progress: visibleTasks.filter((task) => task.status === "in_progress")
+        .length,
+      completed: visibleTasks.filter((task) => task.status === "completed")
+        .length,
+    },
+    messageCounts: {
+      queued: team.messages.filter((message) => message.status === "queued")
+        .length,
+      delivered: team.messages.filter(
+        (message) => message.status === "delivered",
+      ).length,
+      failed: team.messages.filter((message) => message.status === "failed")
+        .length,
+    },
+    warnings,
+    truncated: {
+      members: team.members.length > members.length,
+      tasks: visibleTasks.length > tasks.length,
+      warnings: scopeWarnings.length > TEAM_STATE_LIMITS.warnings,
+    },
+  };
+}
