@@ -144,6 +144,8 @@ Remaining live checks: peer messaging, live task-board flow, interrupt/remove/di
 | `f8604a8` | Avoid inferring running status from a stale resync outcome. |
 | `24a1132` | Final contract, permission, and test-count corrections. |
 | `21f41f4` | Add final fix commits to the development log. |
+| `24d7627` | Complete the commit log. |
+| `539119c` | Require team generation for destructive member operations. |
 
 Remote: <https://github.com/James0507-cell/opencode-agent-teams>
 
