@@ -81,6 +81,7 @@ describe("team store", () => {
           sessionID: "ses_reviewer",
           agent: "general",
           status: "bogus",
+          worktree: "/worktrees/reviewer",
         },
         { name: "incomplete" },
       ],
@@ -111,6 +112,7 @@ describe("team store", () => {
 
     expect(normalized?.members).toHaveLength(1);
     expect(normalized?.members[0]?.status).toBe("inactive");
+    expect(normalized?.members[0]?.worktree).toBe("/worktrees/reviewer");
     expect(normalized?.tasks).toHaveLength(1);
     expect(normalized?.tasks[0]?.status).toBe("pending");
     expect(normalized?.tasks[0]?.revision).toBe(1);

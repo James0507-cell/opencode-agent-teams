@@ -123,6 +123,7 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
   const tokens = asRecord(member.tokens);
   const cost = asNumber(member.cost);
   const resultSchema = asRecord(member.resultSchema);
+  const worktree = asString(member.worktree);
   const tokenUsage =
     tokens &&
     typeof tokens.input === "number" &&
@@ -180,6 +181,7 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
       : {}),
     ...(member.budgetExceeded === true ? { budgetExceeded: true } : {}),
     ...(resultSchema ? { resultSchema } : {}),
+    ...(worktree ? { worktree } : {}),
   };
 }
 

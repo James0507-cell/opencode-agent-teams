@@ -79,6 +79,11 @@ const SPAWN_INPUT: Record<string, unknown> = {
         "Optional JSON Schema for the teammate's final result. team_result validates the last reply against it.",
       additionalProperties: true,
     },
+    worktree: {
+      type: "boolean",
+      description:
+        "Start the teammate in a fresh isolated Git worktree instead of the lead's checkout. The worktree path is recorded and returned. Defaults to false; it is not merged or removed automatically.",
+    },
   },
   required: ["task"],
   additionalProperties: false,
@@ -391,7 +396,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_spawn",
     description:
-      "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation.",
+      "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation. Set worktree: true to run the teammate in an isolated Git worktree.",
     input: SPAWN_INPUT,
     execute: async (input, context) => {
       const requestedAgent =
@@ -410,6 +415,7 @@ export function registerTeamTools(
           description: input.description,
           model: input.model,
           resultSchema: input.result_schema,
+          worktree: input.worktree,
         }, context.signal);
         return {
           ok: true,

@@ -93,6 +93,24 @@ describe("team tools", () => {
     });
   });
 
+  test("passes the worktree option through the spawn tool", async () => {
+    const { runtime, call } = setup();
+    const body = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Review the diff",
+        worktree: true,
+      }),
+    );
+
+    expect(body.ok).toBe(true);
+    const directory = runtime.createdWorktrees[0]?.directory;
+    expect(directory).toBeDefined();
+    expect(body.member.worktree).toBe(directory);
+    expect(body.team.members[0].worktree).toBe(directory);
+    expect(runtime.createInputs[0]?.location).toEqual({ directory });
+  });
+
   test("propagates a permission rejection instead of returning an error envelope", async () => {
     const { runtime, store, call } = setup({}, async () => {
       throw new Error("denied by the user");

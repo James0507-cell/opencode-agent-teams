@@ -20,6 +20,7 @@ import { KeyedMutex, TeamNotifier, delay } from "./sync";
 import { pruneMessages } from "./messages";
 import type { TeamRuntime } from "./runtime";
 import {
+  optionalBoolean,
   optionalEnum,
   optionalInteger,
   optionalJsonObject,
@@ -197,6 +198,7 @@ export class TeamService {
       allowEmpty: true,
     });
     const requestedModel = optionalModel(input.model);
+    const requestedWorktree = optionalBoolean(input.worktree, "worktree") ?? false;
     const requestedResultSchema = optionalJsonObject(
       input.resultSchema,
       "resultSchema",
@@ -261,25 +263,59 @@ export class TeamService {
       }
 
       const task = taskText;
+      let worktree: string | undefined;
+      if (requestedWorktree) {
+        try {
+          const createdWorktree = await this.runtime.createWorktree(
+            worktreeName(current, name),
+            signal,
+          );
+          worktree = createdWorktree.directory;
+        } catch (error) {
+          if (signal?.aborted) {
+            throw new TeamError(
+              "ABORTED",
+              `Worktree creation for teammate "${name}" was aborted.`,
+            );
+          }
+          throw new TeamError(
+            "WORKTREE_CREATE_FAILED",
+            `Could not create an isolated worktree for teammate "${name}".`,
+            { cause: String(error) },
+          );
+        }
+      }
 
-      const created = await this.runtime
-        .createChild({
+      let created: { sessionID: string };
+      try {
+        created = await this.runtime.createChild({
           parentID: current.leadSessionID,
           agent: agentID,
           title: `Team ${name}: ${task.slice(0, 80)}`,
           model: requestedModel,
+          ...(worktree ? { location: { directory: worktree } } : {}),
           signal,
-        })
-        .catch((error) => {
-          if (signal?.aborted) {
-            throw new TeamError("ABORTED", "Teammate creation was aborted.");
-          }
-          throw new TeamError(
-            "SESSION_CREATE_FAILED",
-            `Could not create a session for teammate "${name}".`,
-            { cause: String(error) },
-          );
         });
+      } catch (error) {
+        const worktreeRemoveError = worktree
+          ? await this.removeWorktreeBestEffort(worktree)
+          : undefined;
+        if (signal?.aborted) {
+          throw new TeamError("ABORTED", "Teammate creation was aborted.", {
+            ...(worktree ? { worktree } : {}),
+            ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
+          });
+        }
+        throw new TeamError(
+          "SESSION_CREATE_FAILED",
+          `Could not create a session for teammate "${name}".`,
+          {
+            ...(worktree ? { worktree } : {}),
+            ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
+            cause: String(error),
+          },
+        );
+      }
 
       const member: TeamMember = {
         name,
@@ -299,6 +335,7 @@ export class TeamService {
           cacheWrite: 0,
         },
         usageUpdatedAt: this.now(),
+        ...(worktree ? { worktree } : {}),
         ...(requestedResultSchema
           ? { resultSchema: requestedResultSchema }
           : {}),
@@ -309,15 +346,26 @@ export class TeamService {
         await this.store.put(current);
         this.indexTeam(current);
       } catch (error) {
+        let sessionRemoveError: string | undefined;
         try {
           await this.runtime.removeSession(member.sessionID, signal);
-        } catch {
+        } catch (caught) {
           // The recovery failure is secondary; the original error is reported.
+          sessionRemoveError = String(caught);
         }
+        const worktreeRemoveError = worktree
+          ? await this.removeWorktreeBestEffort(worktree)
+          : undefined;
         throw new TeamError(
           "SPAWN_STORE_FAILED",
-          `Teammate "${name}" was created but could not be persisted; its session was removed.`,
-          { sessionID: member.sessionID, cause: String(error) },
+          `Teammate "${name}" was created but could not be persisted; child-session and worktree cleanup was attempted.`,
+          {
+            sessionID: member.sessionID,
+            ...(worktree ? { worktree } : {}),
+            ...(sessionRemoveError ? { sessionRemoveError } : {}),
+            ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
+            cause: String(error),
+          },
         );
       }
 
@@ -1463,6 +1511,21 @@ export class TeamService {
     return team;
   }
 
+  /**
+   * Cleanup after a failed spawn must not mask the original failure. No signal is
+   * passed so an aborted spawn can still release a worktree it already created.
+   */
+  private async removeWorktreeBestEffort(
+    directory: string,
+  ): Promise<string | undefined> {
+    try {
+      await this.runtime.removeWorktree(directory);
+      return undefined;
+    } catch (error) {
+      return String(error);
+    }
+  }
+
   private indexTeam(team: TeamRecord): void {
     this.sessionIndex.set(team.leadSessionID, team.id);
     for (const member of team.members) {
@@ -1820,6 +1883,7 @@ export class TeamService {
         ...(member.tokens ? { tokens: member.tokens } : {}),
         ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
         hasResultSchema: member.resultSchema !== undefined,
+        ...(member.worktree ? { worktree: member.worktree } : {}),
       })),
       capacity: { running, limit: this.config.maxMembers },
       tasks: taskSummary(team),
@@ -1848,6 +1912,18 @@ export class TeamService {
       warnings: [],
     };
   }
+}
+
+function worktreeName(team: TeamRecord, memberName: string): string {
+  const parts = [
+    memberName,
+    team.generation,
+    team.id.slice(-12),
+  ]
+    .map((part) => part.toLowerCase().replace(/[^a-z0-9]+/g, "-"))
+    .map((part) => part.replace(/^-+|-+$/g, ""))
+    .filter((part) => part.length > 0);
+  return `agent-teams-${parts.join("-") || "member"}`;
 }
 
 function parseJsonText(text: string): unknown | undefined {

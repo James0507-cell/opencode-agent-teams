@@ -80,6 +80,43 @@ describe("team service", () => {
     expect(result.summary.members).toHaveLength(1);
   });
 
+  test("spawns in an isolated worktree and records its path", async () => {
+    const { runtime, store, service } = setup();
+    const result = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review the diff",
+      worktree: true,
+    });
+
+    expect(runtime.createdWorktrees).toHaveLength(1);
+    expect(runtime.createdWorktrees[0]?.name).toMatch(/^agent-teams-/);
+    expect(runtime.createdWorktrees[0]?.name).toContain("reviewer");
+    const directory = runtime.createdWorktrees[0]!.directory;
+    expect(runtime.createInputs[0]?.location).toEqual({ directory });
+    expect(result.member.worktree).toBe(directory);
+    expect(result.summary.members[0]?.worktree).toBe(directory);
+    expect((await store.get("ses_lead"))?.members[0]?.worktree).toBe(directory);
+    expect((await service.list("ses_lead")).members[0]?.worktree).toBe(directory);
+
+    const prompt = runtime.prompts[0]?.text ?? "";
+    expect(prompt).toContain(directory);
+    expect(prompt).toContain("isolated Git worktree");
+    expect(prompt).toContain("different checkout");
+  });
+
+  test("keeps the shared checkout by default", async () => {
+    const { runtime, service } = setup();
+    const result = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+
+    expect(result.member.worktree).toBeUndefined();
+    expect(runtime.createdWorktrees).toEqual([]);
+    expect(runtime.createInputs[0]?.location).toBeUndefined();
+    expect(runtime.prompts[0]?.text).toContain("Shared workspace: yes");
+  });
+
   test("rejects primary-only agents and duplicate names", async () => {
     const { service } = setup();
     await expect(
@@ -306,6 +343,48 @@ describe("team service", () => {
     }
     expect(error).toBeInstanceOf(TeamError);
     expect((error as TeamError).code).toBe("SESSION_CREATE_FAILED");
+    expect((await store.get("ses_lead"))?.members).toEqual([]);
+  });
+
+  test("removes the worktree when child session creation fails", async () => {
+    const { runtime, store, service } = setup();
+    runtime.failNextCreate = true;
+    let error: TeamError | undefined;
+    try {
+      await service.spawn("ses_lead", {
+        name: "reviewer",
+        task: "Review",
+        worktree: true,
+      });
+    } catch (caught) {
+      error = caught as TeamError;
+    }
+
+    const directory = runtime.createdWorktrees[0]?.directory;
+    expect(directory).toBeDefined();
+    expect(error?.code).toBe("SESSION_CREATE_FAILED");
+    expect(error?.details?.worktree).toBe(directory);
+    expect(runtime.removedWorktrees).toEqual([directory!]);
+    expect((await store.get("ses_lead"))?.members).toEqual([]);
+  });
+
+  test("reports a worktree creation failure without creating a child", async () => {
+    const { runtime, store, service } = setup();
+    runtime.failNextWorktreeCreate = true;
+    let error: TeamError | undefined;
+    try {
+      await service.spawn("ses_lead", {
+        name: "reviewer",
+        task: "Review",
+        worktree: true,
+      });
+    } catch (caught) {
+      error = caught as TeamError;
+    }
+
+    expect(error?.code).toBe("WORKTREE_CREATE_FAILED");
+    expect(runtime.createdWorktrees).toEqual([]);
+    expect(runtime.createInputs).toEqual([]);
     expect((await store.get("ses_lead"))?.members).toEqual([]);
   });
 
@@ -851,6 +930,39 @@ describe("team service", () => {
     expect(error).toBeInstanceOf(TeamError);
     expect((error as TeamError).code).toBe("SPAWN_STORE_FAILED");
     expect(runtime.removedSessions).toEqual(["ses_child_2"]);
+    expect((await store.get("ses_lead"))?.members).toHaveLength(1);
+  });
+
+  test("removes the session and worktree when persistence fails", async () => {
+    const runtime = new FakeRuntime();
+    const store = new FailingPutStore();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+    await service.spawn("ses_lead", { name: "one", task: "One" });
+    store.failNextPut = true;
+
+    let error: TeamError | undefined;
+    try {
+      await service.spawn("ses_lead", {
+        name: "two",
+        task: "Two",
+        worktree: true,
+      });
+    } catch (caught) {
+      error = caught as TeamError;
+    }
+
+    const directory = runtime.createdWorktrees[0]?.directory;
+    expect(directory).toBeDefined();
+    expect(error?.code).toBe("SPAWN_STORE_FAILED");
+    expect(error?.details?.worktree).toBe(directory);
+    expect(runtime.removedSessions).toEqual(["ses_child_2"]);
+    expect(runtime.removedWorktrees).toEqual([directory!]);
     expect((await store.get("ses_lead"))?.members).toHaveLength(1);
   });
 

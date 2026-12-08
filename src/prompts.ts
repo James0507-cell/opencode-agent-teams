@@ -1,12 +1,20 @@
 import type { TeamMember, TeamRecord } from "./types";
 
-export const TEAM_POLICY = `Agent Teams is available in this session.
+function teamPolicy(worktree?: string): string {
+  const workspace = worktree
+    ? `You are working in an isolated Git worktree at ${worktree}. The lead and other teammates use a different checkout: your uncommitted files and edits are not visible to them, and their edits are not visible here. Commit your work before reporting completion, and include the worktree path and branch in your result.`
+    : `The lead and all teammates share one working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.`;
 
-The lead and all teammates share one working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
+  return `Agent Teams is available in this session.
+
+${workspace}
 
 Use the names returned by team_spawn or team_list as owner values. The lead can reassign tasks; other members claim ready tasks themselves. The shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The lead must wait for required teammates before giving the final answer.
 
 Task changes do not wake agents. Use team_send when another agent needs to act on an update.`;
+}
+
+export const TEAM_POLICY = teamPolicy();
 
 export function memberPrompt(
   team: TeamRecord,
@@ -18,9 +26,15 @@ export function memberPrompt(
 Team ID: ${team.id}
 Lead session: ${team.leadSessionID}
 Your session: ${member.sessionID}
-Shared workspace: yes
+${
+  member.worktree
+    ? `Workspace: isolated Git worktree
+Your worktree: ${member.worktree}
+The lead and other teammates work in a different checkout${team.location ? ` (${team.location})` : ""}; uncommitted changes are not shared. Commit your work before reporting completion.`
+    : "Shared workspace: yes"
+}
 
-${TEAM_POLICY}
+${teamPolicy(member.worktree)}
 
 Your assignment:
 ${task.trim()}
