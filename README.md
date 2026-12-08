@@ -173,9 +173,11 @@ See [Tool contracts](docs/05-tool-contracts.md) for full semantics and schemas.
 
 ## TUI panel
 
-The package also exports a read-only TUI part (`./tui`). It registers a session panel named **Agent Teams** and a palette command **Agent Teams** with no default keybinding. The panel shows the roster, capacity, task/message counts, member cost and budget flags, tasks with owners/blockers, and write-scope warnings.
+The package also exports a read-only TUI part (`./tui`). It registers a session panel named **Agent Teams**, a palette command **Agent Teams**, and slash commands `/agent-teams` (alias `/teams`). There is no default keybinding. The panel shows the roster, capacity, task/message counts, member cost and budget flags, tasks with owners/blockers, and write-scope warnings.
 
 The panel asks the server part for a compact, bounded DTO over RPC (`team.state`). It polls every two seconds and refreshes on session events; it never reads plugin storage directly and never mutates a team. Actions stay in the model tools.
+
+Open it with `/agent-teams` (alias `/teams`) or `Ctrl+P` → **Agent Teams**.
 
 Peer dependencies (`@opentui/core`, `@opentui/solid`, `solid-js`, `effect`) are provided by the host. See [RPC and TUI](docs/12-rpc-and-tui.md).
 

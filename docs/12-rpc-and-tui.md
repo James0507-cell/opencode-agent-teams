@@ -36,7 +36,7 @@ const result = await context.client.rpc(TeamRpc).state(
 `src/tui.tsx` registers:
 
 - a `session.panel` contribution named `agent-teams`;
-- a global palette command **Agent Teams** (`agent-teams.open`) that opens the panel;
+- a global palette command **Agent Teams** (`agent-teams.open`) and slash commands `/agent-teams` (alias `/teams`);
 - no default keybinding, so it cannot conflict with existing shortcuts.
 
 The panel:

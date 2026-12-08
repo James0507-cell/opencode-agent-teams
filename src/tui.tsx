@@ -494,6 +494,7 @@ export default Plugin.define({
             "Inspect the current session's Agent Teams members and tasks.",
           group: "Agent Teams",
           palette: true,
+          slash: { name: "agent-teams", aliases: ["teams"] },
           run: () => {
             if (!context.ui.panel.open(PANEL_NAME)) {
               context.ui.toast.show({
