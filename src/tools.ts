@@ -79,6 +79,11 @@ const SPAWN_INPUT: Record<string, unknown> = {
         "Optional JSON Schema for the teammate's final result. team_result validates the last reply against it.",
       additionalProperties: true,
     },
+    seed_context: {
+      type: "boolean",
+      description:
+        "Prepend a truncated, text-only excerpt of the lead's recent conversation. Not a fork: tool calls, files, and reasoning are not copied. Defaults to false.",
+    },
   },
   required: ["task"],
   additionalProperties: false,
@@ -391,7 +396,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_spawn",
     description:
-      "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation.",
+      "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation. Set seed_context to prepend a text-only excerpt of the lead's recent conversation (not a fork).",
     input: SPAWN_INPUT,
     execute: async (input, context) => {
       const requestedAgent =
@@ -410,6 +415,7 @@ export function registerTeamTools(
           description: input.description,
           model: input.model,
           resultSchema: input.result_schema,
+          seedContext: input.seed_context,
         }, context.signal);
         return {
           ok: true,

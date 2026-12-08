@@ -48,6 +48,7 @@ All options are optional. Invalid types fall back to defaults; numeric values ar
 | `defaultAgent` | string | `"general"` | — | Agent when `team_spawn` omits `agent`. |
 | `defaultDelivery` | `"steer"` \| `"queue"` | `"queue"` | — | Default `team_send` delivery. |
 | `waitTimeoutMs` | number | `30000` | 1000–300000 | Default `team_wait` timeout. |
+| `maxSeedContextChars` | number | `20000` | 1000–100000 | Character cap for a `team_spawn({ seed_context: true })` parent-context excerpt. |
 
 ---
 
@@ -91,6 +92,7 @@ Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`
 - **Team creation:** `team_spawn` or `team_task_create` from a root session creates the team record on demand. `team_list` and `team_task_list` are read-only and do not write storage.
 - **Team identity:** the lead session ID is the team ID.
 - **Active members:** `maxMembers` counts non-removed members. Removed names stay reserved.
+- **Context handoff:** `team_spawn({ seed_context: true })` reads the lead's recent user/assistant text, caps it at `maxSeedContextChars`, and prepends it to the assignment as a labeled excerpt. It is text-only, not a fork; tool calls, files, snapshots, reasoning, and revert state are not copied. The excerpt is not stored in plugin storage. See [ADR 0007](adr/0007-fork-via-context-handoff.md).
 - **Removal:** `team_remove` attempts an interrupt, releases in-progress tasks, fails queued mail, and leaves the child session intact by default. Pass `delete_session: true` to delete the session.
 - **Disband:** `team_disband` attempts to interrupt every non-removed member and deletes the team record. Pass `delete_sessions: true` to delete all child sessions.
 - **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.
@@ -123,6 +125,7 @@ Reads never resume work. After a restart, surviving members are marked inactive,
 | Spawn persistence failed | `SPAWN_STORE_FAILED` | The child session could not be recorded; the plugin attempted to remove it. Retry after checking storage. |
 | Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed`. Inspect it with `team_message_list` and resend if needed. |
 | Wait returns immediately | — | `team_wait` wakes on the next event, including `running`; call it again for the next status. |
+| Seeded context is missing or short | — | `seed_context` only copies user/assistant text within `maxSeedContextChars`; earlier messages are dropped and marked. Tool calls, files, and reasoning are never copied. |
 | Status looks stale | — | Status is event-driven. Durable sequences prevent regressions, not delivery lag. |
 | Duplicate reports | — | Each child turn auto-reports its last reply to the lead. Ask for concise final reports. |
 | Two servers race | — | The mutex is in-process. Do not run two servers against the same team. |
@@ -140,6 +143,6 @@ team/<leadSessionID>
 
 The record contains the roster, tasks, and retained messages. `team_disband` removes the key and clears the in-memory index. Deleting the lead session also removes the key. Removing an individual member keeps a tombstone; it does not delete the team key.
 
-Storage values are not encrypted. Do not store secrets in task descriptions or messages. Message history is capped by `maxMessages`; queued messages are never pruned.
+Storage values are not encrypted. Do not store secrets in task descriptions or messages. Message history is capped by `maxMessages`; queued messages are never pruned. A seeded parent-context excerpt is sent to the child's model but is not written to plugin storage; only `seededContext` and `contextSeedChars` metadata are kept.
 
 There is no migration command. `normalizeTeam` validates nested records, drops invalid entries, fills defaults, and recomputes ID counters. `schemaVersion` remains `1`; a future incompatible change needs an explicit migration.

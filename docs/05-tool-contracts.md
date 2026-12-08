@@ -23,6 +23,8 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 | `task` | string | yes | Complete assignment: context, expected output, completion criteria. |
 | `description` | string | no | Short roster/task-board description, max 500 chars. Defaults to the first 160 chars of `task`. |
 | `model` | object | no | `{ providerID, id, variant? }` model override. |
+| `result_schema` | object | no | JSON Schema used by `team_result` to validate the teammate's last reply. |
+| `seed_context` | boolean | no | Prepend a truncated, text-only excerpt of the lead's recent conversation. Defaults to `false`. |
 
 ### Result
 
@@ -36,7 +38,9 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
     "description": "Review the diff",
     "status": "running",
     "createdAt": 1796664000000,
-    "updatedAt": 1796664000000
+    "updatedAt": 1796664000000,
+    "seededContext": true,
+    "contextSeedChars": 4096
   },
   "team": {
     "teamID": "ses_...",
@@ -56,7 +60,9 @@ The plugin registers 12 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 
 - Creates a child session with `parentID = lead session ID`.
 - The child's last reply is automatically delivered to the lead by OpenCode.
-- The assignment is the first prompt. The child does not see the lead's conversation.
+- The assignment is the first prompt. The child does not inherit the lead's conversation.
+- `seed_context: true` reads the lead's recent user/assistant text before creating the child and prepends it under the label `Parent context excerpt (not a fork; text only)`. The prompt warns that tool calls, files, and reasoning are not copied. The excerpt is capped by `maxSeedContextChars`; earlier messages are dropped and marked as truncated.
+- Only `seededContext: true` and `contextSeedChars` are stored on the member and returned in the team summary. The excerpt itself is not written to plugin storage. Seeding is best-effort: if no text can be read, the teammate is spawned without it. See [ADR 0007](adr/0007-fork-via-context-handoff.md).
 - A child-session creation failure does not persist a member.
 - A prompt failure leaves the member persisted as `failed` so the session can be inspected.
 
@@ -520,6 +526,7 @@ The teammate assignment prompt includes:
 - the task board workflow (`list → get → claim → work → complete`);
 - the rule that task changes do not wake agents; use `team_send`;
 - the lead-only spawn/interrupt/remove/disband rules;
+- when `seed_context` is used, a labeled parent-context excerpt and a warning that tool calls, files, and reasoning are not copied;
 - "do not poll; end your turn and wait for a follow-up";
 - the automatic final-report behavior.
 

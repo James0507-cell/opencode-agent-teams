@@ -8,10 +8,17 @@ Use the names returned by team_spawn or team_list as owner values. The lead can 
 
 Task changes do not wake agents. Use team_send when another agent needs to act on an update.`;
 
+export const PARENT_CONTEXT_LABEL =
+  "Parent context excerpt (not a fork; text only)";
+
+export const PARENT_CONTEXT_WARNING =
+  "This is recent text from the lead's conversation. Tool calls, files, and reasoning are not copied; verify important details yourself.";
+
 export function memberPrompt(
   team: TeamRecord,
   member: TeamMember,
   task: string,
+  parentContext?: string,
 ): string {
   return `You are teammate "${member.name}" on an OpenCode Agent Team.
 
@@ -21,7 +28,18 @@ Your session: ${member.sessionID}
 Shared workspace: yes
 
 ${TEAM_POLICY}
+${
+  parentContext
+    ? `
+${PARENT_CONTEXT_LABEL}
+${PARENT_CONTEXT_WARNING}
 
+${parentContext.trim()}
+
+---
+`
+    : ""
+}
 Your assignment:
 ${task.trim()}
 ${

@@ -1,9 +1,10 @@
-import type {
-  CreateChildInput,
-  PromptInput,
-  RuntimeAgent,
-  RuntimeSession,
-  TeamRuntime,
+import {
+  CONVERSATION_TRUNCATION_MARKER,
+  type CreateChildInput,
+  type PromptInput,
+  type RuntimeAgent,
+  type RuntimeSession,
+  type TeamRuntime,
 } from "../../src/runtime";
 import type { ToolContextLike } from "../../src/tools";
 
@@ -14,6 +15,14 @@ export class FakeRuntime implements TeamRuntime {
   readonly interrupts: string[] = [];
   readonly removedSessions: string[] = [];
   readonly lastReplies = new Map<string, string>();
+  /** Per-session conversation text used by getConversationText. */
+  readonly conversations = new Map<string, string>();
+  /** Fallback conversation text for any session without a map entry. */
+  conversation?: string;
+  readonly conversationRequests: Array<{
+    sessionID: string;
+    maxChars: number;
+  }> = [];
   failNextPrompt = false;
   failNextCreate = false;
   failNextInterrupt = false;
@@ -100,6 +109,23 @@ export class FakeRuntime implements TeamRuntime {
 
   async getLastAssistantText(sessionID: string): Promise<string | undefined> {
     return this.lastReplies.get(sessionID);
+  }
+
+  async getConversationText(
+    sessionID: string,
+    maxChars: number,
+  ): Promise<string | undefined> {
+    this.conversationRequests.push({ sessionID, maxChars });
+    const text = this.conversations.get(sessionID) ?? this.conversation;
+    if (!text) return undefined;
+    const budget = Math.max(0, Math.floor(maxChars));
+    if (text.length <= budget) return text;
+    const contentBudget =
+      budget - CONVERSATION_TRUNCATION_MARKER.length - 2;
+    if (contentBudget <= 0) {
+      return CONVERSATION_TRUNCATION_MARKER.slice(0, budget);
+    }
+    return `${CONVERSATION_TRUNCATION_MARKER}\n\n${text.slice(-contentBudget)}`;
   }
 
   async removeSession(sessionID: string): Promise<void> {

@@ -80,6 +80,96 @@ describe("team service", () => {
     expect(result.summary.members).toHaveLength(1);
   });
 
+  test("seeds a teammate with parent conversation text when requested", async () => {
+    const { runtime, store, service } = setup();
+    const excerpt =
+      "user: We are adding OAuth.\n\nassistant: Use PKCE and rotate tokens.";
+    runtime.conversations.set("ses_lead", excerpt);
+
+    const result = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review the OAuth changes",
+      seedContext: true,
+    });
+
+    const prompt = runtime.prompts[0]?.text ?? "";
+    expect(prompt).toContain(
+      "Parent context excerpt (not a fork; text only)",
+    );
+    expect(prompt).toContain(
+      "Tool calls, files, and reasoning are not copied",
+    );
+    expect(prompt).toContain(excerpt);
+    expect(prompt).toContain("Review the OAuth changes");
+    const labelIndex = prompt.indexOf("Parent context excerpt");
+    const taskIndex = prompt.indexOf("Review the OAuth changes");
+    expect(labelIndex).toBeGreaterThan(-1);
+    expect(labelIndex).toBeLessThan(taskIndex);
+
+    expect(result.member.seededContext).toBe(true);
+    expect(result.member.contextSeedChars).toBe(excerpt.length);
+    expect(result.summary.members[0]?.seededContext).toBe(true);
+    expect(result.summary.members[0]?.contextSeedChars).toBe(excerpt.length);
+    expect(runtime.conversationRequests[0]).toMatchObject({
+      sessionID: "ses_lead",
+      maxChars: DEFAULT_CONFIG.maxSeedContextChars,
+    });
+
+    const stored = await store.get("ses_lead");
+    expect(stored?.members[0]?.seededContext).toBe(true);
+    expect(stored?.members[0]?.contextSeedChars).toBe(excerpt.length);
+    // Only metadata is persisted; the excerpt stays in the child prompt.
+    expect(JSON.stringify(stored)).not.toContain("We are adding OAuth");
+  });
+
+  test("does not seed parent context by default", async () => {
+    const { runtime, service } = setup();
+    runtime.conversation = "user: Private parent context";
+
+    const result = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review the diff",
+    });
+
+    expect(runtime.prompts[0]?.text).not.toContain("Parent context excerpt");
+    expect(result.member.seededContext).toBeUndefined();
+    expect(result.member.contextSeedChars).toBeUndefined();
+    expect(runtime.conversationRequests).toHaveLength(0);
+  });
+
+  test("continues without a seed when the parent conversation is empty", async () => {
+    const { runtime, service } = setup();
+
+    const result = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review the diff",
+      seedContext: true,
+    });
+
+    expect(runtime.conversationRequests).toHaveLength(1);
+    expect(runtime.prompts[0]?.text).not.toContain("Parent context excerpt");
+    expect(result.member.seededContext).toBeUndefined();
+    expect(result.member.contextSeedChars).toBeUndefined();
+  });
+
+  test("caps seeded context at maxSeedContextChars", async () => {
+    const { runtime, service } = setup(3, { maxSeedContextChars: 1_000 });
+    runtime.conversation = `user: ${"x".repeat(2_000)}`;
+
+    const result = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review the diff",
+      seedContext: true,
+    });
+
+    const prompt = runtime.prompts[0]?.text ?? "";
+    expect(runtime.conversationRequests[0]?.maxChars).toBe(1_000);
+    expect(result.member.seededContext).toBe(true);
+    expect(result.member.contextSeedChars).toBeLessThanOrEqual(1_000);
+    expect(prompt).toContain("earlier conversation truncated");
+    expect(prompt).toContain("x".repeat(100));
+  });
+
   test("rejects primary-only agents and duplicate names", async () => {
     const { service } = setup();
     await expect(

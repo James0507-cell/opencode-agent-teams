@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+
+- `team_spawn({ seed_context: true })` for an explicit, opt-in parent-context handoff. It prepends a clearly labeled, truncated excerpt of the lead's recent user/assistant text to the teammate assignment. This is text-only and not a fork: tool calls, files, and reasoning are not copied. See [ADR 0007](docs/adr/0007-fork-via-context-handoff.md).
+- `maxSeedContextChars` setting (default 20,000; clamped 1,000–100,000) capping the seeded excerpt.
+- Runtime `getConversationText()` seam that formats recent user/assistant text and marks truncation, with fake-runtime support for tests.
+- Members and team summaries expose only `seededContext` and `contextSeedChars`; the excerpt itself is never written to plugin storage.
+
 ## [0.2.0] — 2026-12-08
 
 ### Added

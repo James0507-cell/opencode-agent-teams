@@ -32,7 +32,7 @@ It does **not** provide a named roster, sibling messaging, a shared task board, 
 
 ## What works now
 
-- `team_spawn` — create a named teammate in a child session, with an agent/model and an assignment.
+- `team_spawn` — create a named teammate in a child session, with an agent/model and an assignment; `seed_context: true` optionally prepends a text-only excerpt of the lead's recent conversation.
 - `team_list` — roster, status, capacity, task counts, message counts, write-scope warnings.
 - `team_send` — durable message to the lead or another teammate, with `steer`/`queue` delivery.
 - `team_wait` — event-driven wait for the next team activity; no polling.
@@ -69,6 +69,7 @@ bun install
         "maxMembers": 8,
         "maxTasks": 256,
         "maxMessages": 200,
+        "maxSeedContextChars": 20000,
         "defaultAgent": "general"
       }
     }
@@ -103,6 +104,7 @@ All options are optional. Numeric values are clamped into safe ranges; invalid t
 | `defaultAgent` | `general` | Agent used when `team_spawn` omits `agent`. |
 | `defaultDelivery` | `queue` | Default `team_send` delivery. |
 | `waitTimeoutMs` | `30000` | Default `team_wait` timeout, 1–300 seconds. |
+| `maxSeedContextChars` | `20000` | Character cap for `team_spawn({ seed_context: true })`, 1,000–100,000. |
 
 ### Permissions
 
@@ -131,7 +133,7 @@ OpenCode's default agent policy allows every action (`*`/`*`). Custom `team` act
 
 | Tool | Who | Purpose |
 |---|---|---|
-| `team_spawn` | Lead | Start a named teammate with an assignment. |
+| `team_spawn` | Lead | Start a named teammate with an assignment; optional `seed_context` adds a text-only parent-context excerpt. |
 | `team_list` | All members | Roster, capacity, task/message counts, warnings. |
 | `team_send` | All members | Message the lead or a peer; stored before delivery. |
 | `team_wait` | All members | Wait for the next team event or timeout. |
@@ -189,6 +191,7 @@ Lead:
 
 - The **lead session ID is the team ID**. A per-team generation distinguishes a re-created team so stale task/message IDs are rejected.
 - A teammate is created with `session.create({ parentID: leadSessionID, agent, model })`.
+- `seed_context: true` reads the lead's recent user/assistant text before the child is created, caps it at `maxSeedContextChars`, and prepends it to the assignment as a labeled excerpt. It is not a fork: tool calls, files, and reasoning are not copied, and only `seededContext`/`contextSeedChars` metadata is stored.
 - OpenCode automatically sends the child's last reply to the lead as a `<background-result kind="subagent">` message and wakes the lead.
 - `team_send` stores a message in plugin storage, then prompts the target session with sender framing. The message is marked `delivered` when the inbox accepts it, not when the model reads it.
 - `team_wait` is event-driven. The event router watches `session.status`, `session.idle`, `session.execution.*`, and `session.deleted`; durable event sequences keep stale events from regressing member status.
@@ -207,6 +210,7 @@ Lead:
 - `team_remove` and `team_disband` are lead-only and permission-gated. `team_disband` deletes shared roster, task, and message state; it does not delete child sessions unless `delete_sessions: true` is passed. `team_remove` has the equivalent `delete_session` option. Both are destructive when deletion is enabled.
 - All members share one working directory. `write_scopes` is advisory, not a filesystem lock or a security boundary. Use disjoint scopes or separate worktrees for write-heavy work.
 - Message text and task descriptions are stored as plain JSON in plugin storage and are visible to team members through tools. Do not put secrets in messages or teammate final replies.
+- A seeded parent-context excerpt becomes part of the child's prompt and may contain sensitive conversation text. Seeding is opt-in and capped; the excerpt itself is not persisted in plugin storage, but it is sent to the teammate's model.
 - Plugin storage and the per-team mutex are local to one OpenCode server process. Multiple servers on the same project are not coordinated.
 
 ---
@@ -223,7 +227,7 @@ Lead:
 - **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.
 - **No UI panel yet.** Tool results work; a TUI/GUI task board is planned.
-- **Fresh children only.** Fork-context teammates are a later phase.
+- **No true fork.** Teammates start as fresh child sessions. `seed_context: true` copies a truncated, text-only excerpt of the lead's recent conversation; it does not copy tool calls, files, snapshots, reasoning, or revert state. See [ADR 0007](docs/adr/0007-fork-via-context-handoff.md).
 - **Experimental API.** OpenCode V2 plugin APIs can change; pin the OpenCode version you test.
 
 ---
@@ -278,6 +282,7 @@ examples/         Example OpenCode config
 - [Configuration and operations](docs/08-configuration-and-operations.md)
 - [Compatibility](docs/09-compatibility.md)
 - [Development log](docs/10-development-log.md)
+- [ADR 0007: no true fork; context handoff](docs/adr/0007-fork-via-context-handoff.md)
 - [ADRs](docs/adr/)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)

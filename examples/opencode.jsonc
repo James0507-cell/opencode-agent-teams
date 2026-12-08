@@ -11,7 +11,8 @@
         "maxMessages": 200,
         "defaultAgent": "general",
         "defaultDelivery": "queue",
-        "waitTimeoutMs": 30000
+        "waitTimeoutMs": 30000,
+        "maxSeedContextChars": 20000
       }
     }
   ],

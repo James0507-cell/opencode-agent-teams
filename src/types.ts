@@ -42,6 +42,8 @@ export interface TeamConfig {
   defaultDelivery: Delivery;
   /** Default `team_wait` timeout. */
   waitTimeoutMs: number;
+  /** Character budget for `team_spawn({ seed_context: true })`. */
+  maxSeedContextChars: number;
 }
 
 export type MemberStatus =
@@ -80,6 +82,10 @@ export interface TeamMember {
   budgetExceeded?: boolean;
   /** Optional JSON Schema for the member's final result. */
   resultSchema?: Record<string, unknown>;
+  /** True when the assignment included an excerpt of the lead's conversation. */
+  seededContext?: boolean;
+  /** Characters of parent conversation text included in the assignment. */
+  contextSeedChars?: number;
 }
 
 export interface TaskOwner {
@@ -147,6 +153,8 @@ export interface SpawnInput {
   description?: string;
   model?: ModelRef;
   resultSchema?: Record<string, unknown>;
+  /** Prepend a text-only excerpt of the lead's recent conversation. */
+  seedContext?: boolean;
 }
 
 export interface SendInput {
@@ -199,6 +207,8 @@ export interface TeamSummary {
     tokens?: TokenUsage;
     budgetExceeded?: boolean;
     hasResultSchema?: boolean;
+    seededContext?: boolean;
+    contextSeedChars?: number;
   }>;
   capacity: {
     running: number;
