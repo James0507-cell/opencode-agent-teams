@@ -16,12 +16,13 @@ Include the affected version, a minimal reproduction, the impact, and any sugges
 - Teammates are ordinary child sessions. Each one runs under the target agent's permission rules plus the session-scoped rules in effect when the child was created. The plugin adds no grants and passes no per-teammate permissions override.
 - `team_spawn` checks the caller's `subagent` permission for the target agent. `team_send`, `team_interrupt`, `team_remove`, `team_disband`, and task mutations check the custom `team` action with coarse resources (`send`, `interrupt`, `remove`, `disband`, `task:create`, `task:update`, `task:delete`). Read-only tools do not prompt.
 - OpenCode's base agent policy allows every action, so `team` actions are allowed unless the operator adds explicit `ask` or `deny` rules. Recommended: gate `remove`, `disband`, and `task:delete`.
+- RPC/TUI path: the RPC host exposes no caller identity, and `teamID` is the lead session ID, which team summaries broadcast. Production wiring injects the host permission handler into the RPC actions, so configured `team` deny/ask policies gate `interrupt`/`remove`/`disband`/`send` exactly like the model tools (asserted against the lead session). Under the default allow policy that adds no protection: anyone with server RPC access who knows a `teamID` can perform lead actions for that team. Treat server access itself as the authorization boundary for the RPC surface; do not expose the server to untrusted clients.
 - `team_remove` preserves the member tombstone and team record; it releases tasks and fails queued mail. `team_disband` deletes the team record. Both can optionally delete child sessions (`delete_session` / `delete_sessions`); without those options, sessions and transcripts remain, and an already-admitted inbox item may still run later.
 
 ## Shared workspace
 
-- All members share one working directory. `writeScopes` is advisory and is **not** a filesystem lock, sandbox, or security boundary.
-- There is no worktree isolation, merge automation, or filesystem lock in this release.
+- By default all members share one working directory. `writeScopes` is advisory and is **not** a filesystem lock, sandbox, or security boundary.
+- `team_spawn({ worktree: true })` opts a teammate into an isolated Git worktree (separate checkout and branch); that is workload separation, not a security boundary — the child session still runs with the server's OS permissions. There is no merge automation or filesystem lock; branches are recorded on the member but never deleted by the plugin.
 - A teammate can read and write any path its agent permissions allow. Review diffs and use disjoint scopes for write-heavy work.
 
 ## Data stored

@@ -75,6 +75,8 @@ bun install
         "maxMembers": 8,
         "maxTasks": 256,
         "maxMessages": 200,
+        "maxMemberCostUsd": 0,
+        "wakeOnTaskReady": true,
         "maxSeedContextChars": 20000,
         "defaultAgent": "general"
       }
@@ -82,6 +84,8 @@ bun install
   ]
 }
 ```
+
+Register with an options object as above: the bare-string form (`"plugins": ["/path/to/opencode-agent-teams"]`) cannot pass options, so defaults apply (the startup log prints the effective config and any ignored/coerced options).
 
 2. Reload OpenCode (`/reload`) or let the config watcher pick it up.
 
@@ -153,7 +157,7 @@ OpenCode's default agent policy allows every action (`*`/`*`). Custom `team` act
 | `team_task_list` | All members | List/filter tasks; long descriptions are truncated. |
 | `team_task_get` | All members | Read one task at its current revision. |
 | `team_task_update` | Claim: any member; others: owner/lead; reassign: lead | Claim, complete, release, reopen, edit, reassign, delete. |
-| `team_result` | All members | Read a teammate's last reply; validate it when the member has a `result_schema`. |
+| `team_result` | All members | Read a teammate's stored completion payload when present, otherwise its last reply; validated when the member has a `result_schema`. |
 
 Tool inputs use `snake_case` (for example `blocked_by`, `write_scopes`, `timeout_ms`). The nested `model` object follows OpenCode's `Model.Ref` shape (`providerID`, `id`, `variant`). Results use a compact JSON envelope:
 
@@ -240,7 +244,7 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 - `team_send` stores a message in plugin storage, then prompts the target session with sender framing. The message is marked `delivered` when the inbox accepts it, not when the model reads it.
 - `team_wait` is event-driven. The event router watches `session.status`, `session.idle`, `session.execution.*`, and `session.deleted`; durable event sequences keep stale events from regressing member status.
 - Tasks are stored in plugin storage and updated under a per-team in-process mutex with a revision check.
-- Message history is capped by `maxMessages`. Queued messages are never pruned, so a crash between storage and delivery remains visible through `team_message_list`.
+- Terminal message history is capped by `maxMessages`; queued messages are never pruned (effective retention is the larger of the queued count and the cap), so a crash between storage and delivery remains visible through `team_message_list`.
 - On restart, members whose sessions are confirmed missing are marked removed and their in-progress tasks are released. A transient session lookup failure does not delete roster state, and work is never auto-resumed.
 - Removing a member attempts an interrupt, releases its in-progress tasks, and marks queued mail as failed. Removed names stay reserved so historical task owners remain unambiguous.
 

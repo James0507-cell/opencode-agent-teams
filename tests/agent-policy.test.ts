@@ -34,6 +34,8 @@ describe("agent tool policy", () => {
     expect(missingTeamTools(explore)).toEqual([
       "team_list",
       "team_send",
+      "team_message_list",
+      "team_task_create",
       "team_task_list",
       "team_task_get",
       "team_task_update",
@@ -72,12 +74,14 @@ describe("agent tool policy", () => {
     expect(isActionAvailable("team", "send", coarseDeny)).toBe(false);
     expect(missingTeamTools(coarseDeny)).toEqual([
       "team_send",
+      "team_task_create",
       "team_task_update",
     ]);
     expect(
       missingTeamTools([
         ...coarseDeny,
         { action: "team", resource: "send", effect: "allow" },
+        { action: "team", resource: "task:create", effect: "allow" },
         { action: "team", resource: "task:update", effect: "allow" },
       ]),
     ).toEqual([]);
@@ -92,6 +96,8 @@ describe("agent tool policy", () => {
     ).toEqual([
       "team_list",
       "team_send",
+      "team_message_list",
+      "team_task_create",
       "team_task_list",
       "team_task_get",
       "team_task_update",
@@ -102,6 +108,29 @@ describe("agent tool policy", () => {
         { action: "team", resource: "task:*", effect: "deny" },
       ]),
     ).toBe(false);
+  });
+
+  test("denying message-list or task-create alone fails the gate", () => {
+    expect(
+      missingTeamTools([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "team_message_list", resource: "*", effect: "deny" },
+      ]),
+    ).toEqual(["team_message_list"]);
+    expect(
+      missingTeamTools([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "team", resource: "task:create", effect: "deny" },
+      ]),
+    ).toEqual(["team_task_create"]);
+    // Lead-oriented tools are not required of teammates.
+    expect(
+      missingTeamTools([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "team_wait", resource: "*", effect: "deny" },
+        { action: "team_result", resource: "*", effect: "deny" },
+      ]),
+    ).toEqual([]);
   });
 
   test("undefined or empty rulesets are allowed for compatibility", () => {

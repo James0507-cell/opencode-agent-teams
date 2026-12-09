@@ -12,6 +12,7 @@ import type { ResolvedTheme } from "@opencode/theme/tui";
 import {
   For,
   Show,
+  createEffect,
   createSignal,
   onCleanup,
   onMount,
@@ -158,6 +159,11 @@ interface PanelDialog {
     description?: string;
     placeholder?: string;
   }): Promise<string | undefined>;
+  confirm(options: {
+    title: string;
+    message: string;
+    label?: { confirm?: string; cancel?: string };
+  }): Promise<boolean | undefined>;
 }
 
 interface PanelToast {
@@ -260,6 +266,7 @@ function MemberRow(props: {
   const cost = () => costLabel(member().cost);
   return (
     <box
+      id={`member-${member().sessionID}`}
       flexDirection="row"
       width="100%"
       paddingLeft={1}
@@ -400,11 +407,29 @@ function TeamBody(props: {
     Math.max(0, state().memberCount - state().members.length);
   const hiddenTasks = () =>
     Math.max(0, state().taskCounts.total - state().tasks.length);
-  const limit = () =>
-    state().capacity.limit === null
-      ? String(state().capacity.running)
-      : `${state().capacity.running}/${state().capacity.limit}`;
+  const limit = () => {
+    const capacity = state().capacity;
+    const occupied = capacity.occupied ?? capacity.running;
+    return capacity.limit === null
+      ? `${occupied} occupied · ${capacity.running} running`
+      : `${occupied}/${capacity.limit} occupied · ${capacity.running} running`;
+  };
   const updated = () => formatUpdatedTime(props.refreshedAt);
+  let scrollBox:
+    | {
+        scrollChildIntoView: (
+          child: string,
+          options?: { align?: "nearest" | "start" | "end" },
+        ) => void;
+      }
+    | undefined;
+  // Keep the selected row visible when navigating a long roster.
+  createEffect(() => {
+    const id = props.selectedSessionID;
+    if (id) {
+      scrollBox?.scrollChildIntoView(`member-${id}`, { align: "nearest" });
+    }
+  });
   // The host dialog sizes to content; bound the scroll area so long
   // rosters/boards stay on screen instead of stretching the dialog.
   const scrollHeight = () => {
@@ -444,7 +469,7 @@ function TeamBody(props: {
       <box flexDirection="row" width="100%" gap={0}>
         <text fg={props.theme.text.muted}>{"MEMBERS  "}</text>
         <text fg={props.theme.text.feedback.success.base}>{limit()}</text>
-        <text fg={props.theme.text.muted}>{" running    "}</text>
+        <text fg={props.theme.text.muted}>{"    "}</text>
         <text fg={props.theme.text.muted}>{"TASKS  "}</text>
         <text fg={props.theme.text.feedback.info.base}>
           {String(state().taskCounts.in_progress)}
@@ -474,6 +499,9 @@ function TeamBody(props: {
       </box>
 
       <scrollbox
+        ref={(el) => {
+          scrollBox = el;
+        }}
         height={scrollHeight()}
         width="100%"
         stickyScroll={true}
@@ -671,12 +699,22 @@ function TeamDialog(props: {
   dialog: PanelDialog;
   toast: PanelToast;
   actions: TeamDialogActions;
+  /** Selection preserved across nested-dialog remounts. */
+  initialSelectedSessionID?: string;
+  onSelectedSessionIDChange?: (sessionID: string | undefined) => void;
 }) {
   const [result, setResult] = createSignal<LoadResult>({ status: "loading" });
   const [refreshedAt, setRefreshedAt] = createSignal<number>();
   const [selectedSessionID, setSelectedSessionID] =
-    createSignal<string | undefined>(undefined);
+    createSignal<string | undefined>(props.initialSelectedSessionID);
   const [busy, setBusy] = createSignal(false);
+  // Set when the user closes explicitly while a nested flow is in flight:
+  // the flow's finally-reopen must not resurrect the dialog.
+  let suppressReopen = false;
+  const closeNow = () => {
+    suppressReopen = true;
+    props.close();
+  };
 
   let disposed = false;
   let requestSeq = 0;
@@ -740,7 +778,9 @@ function TeamDialog(props: {
   const move = (delta: number) => {
     const list = members();
     if (list.length === 0) return;
-    setSelectedSessionID(nextAnchoredSessionID(list, selectedSessionID(), delta));
+    const next = nextAnchoredSessionID(list, selectedSessionID(), delta);
+    setSelectedSessionID(next);
+    props.onSelectedSessionIDChange?.(next);
   };
 
   const run = async (label: string, work: () => Promise<void>) => {
@@ -772,18 +812,31 @@ function TeamDialog(props: {
         if (!member) toast("Select an active teammate.", "warning");
         return;
       }
-      const output = await props.actions.interrupt(
-        props.sessionID,
-        member.name,
-        team.generation,
-      );
-      await refresh();
-      toast(
-        output.interrupted
-          ? `Interrupted ${member.name}.`
-          : `${member.name} had no active turn.`,
-        output.interrupted ? "success" : "info",
-      );
+      // Interrupt is destructive-action-adjacent (it kills the current
+      // turn), so it confirms like remove/disband. Nested dialogs replace
+      // this one; always reopen afterwards unless the user closed.
+      props.close();
+      try {
+        const confirmed = await props.dialog.confirm({
+          title: `Interrupt ${member.name}`,
+          message: `Interrupt ${member.name}'s current turn?`,
+          label: { confirm: "Interrupt" },
+        });
+        if (!confirmed) return;
+        const output = await props.actions.interrupt(
+          props.sessionID,
+          member.name,
+          team.generation,
+        );
+        toast(
+          output.interrupted
+            ? `Interrupted ${member.name}.`
+            : `${member.name} had no active turn.`,
+          output.interrupted ? "success" : "info",
+        );
+      } finally {
+        if (!suppressReopen) props.reopen();
+      }
     });
 
   const removeSelected = () =>
@@ -825,49 +878,50 @@ function TeamDialog(props: {
           },
         );
       }
-      // Nested dialogs replace this one; close first, reopen (remount +
-      // refresh) when the choice flow finishes or is cancelled.
+      // Nested dialogs replace this one; close first, and always reopen
+      // (remount + refresh) when the flow finishes — including when the
+      // RPC action throws, so the user is never stranded on a toast.
       props.close();
-      const choice = await props.dialog.select<Choice>({
-        title: `Remove ${member.name}`,
-        placeholder: "Choose cleanup",
-        options,
-      });
-      if (!choice) {
-        props.reopen();
-        return;
+      try {
+        const choice = await props.dialog.select<Choice>({
+          title: `Remove ${member.name}`,
+          placeholder: "Choose cleanup",
+          options,
+        });
+        if (!choice) return;
+        await props.actions.remove(props.sessionID, member.name, team.generation, {
+          deleteSession: choice === "delete" || choice === "deleteWorktree",
+          removeWorktree:
+            choice === "removeWorktree" || choice === "deleteWorktree",
+        });
+        toast(`Removed ${member.name}.`, "success");
+      } finally {
+        if (!suppressReopen) props.reopen();
       }
-      await props.actions.remove(props.sessionID, member.name, team.generation, {
-        deleteSession: choice === "delete" || choice === "deleteWorktree",
-        removeWorktree:
-          choice === "removeWorktree" || choice === "deleteWorktree",
-      });
-      props.reopen();
-      toast(`Removed ${member.name}.`, "success");
     });
 
   const sendTo = (target: string) =>
     run("Send", async () => {
       props.close();
-      const text = await props.dialog.prompt({
-        title: `Message ${target}`,
-        description: "Stored durably before delivery.",
-        placeholder: "Message",
-      });
-      if (!text?.trim()) {
-        props.reopen();
-        return;
+      try {
+        const text = await props.dialog.prompt({
+          title: `Message ${target}`,
+          description: "Stored durably before delivery.",
+          placeholder: "Message",
+        });
+        if (!text?.trim()) return;
+        const output = await props.actions.send(
+          props.sessionID,
+          target,
+          text.trim(),
+        );
+        toast(
+          `Message to ${target} delivered${output.messageID ? ` (${output.messageID})` : ""}.`,
+          "success",
+        );
+      } finally {
+        if (!suppressReopen) props.reopen();
       }
-      const output = await props.actions.send(
-        props.sessionID,
-        target,
-        text.trim(),
-      );
-      props.reopen();
-      toast(
-        `Message to ${target} delivered${output.messageID ? ` (${output.messageID})` : ""}.`,
-        "success",
-      );
     });
 
   const sendSelected = () => {
@@ -885,47 +939,47 @@ function TeamDialog(props: {
       if (!team) return;
       type Choice = "keep" | "sessions" | "all";
       props.close();
-      const choice = await props.dialog.select<Choice>({
-        title: "Disband team",
-        placeholder: "Choose cleanup",
-        options: [
+      try {
+        const choice = await props.dialog.select<Choice>({
+          title: "Disband team",
+          placeholder: "Choose cleanup",
+          options: [
+            {
+              title: "Disband, keep sessions and worktrees",
+              value: "keep",
+              description: "Deletes shared team state only.",
+            },
+            {
+              title: "Disband and delete child sessions",
+              value: "sessions",
+              description: "Keeps recorded worktrees.",
+            },
+            {
+              title: "Disband, delete sessions and worktrees",
+              value: "all",
+              description: "Non-forced; dirty worktrees are kept and reported.",
+            },
+          ],
+        });
+        if (!choice) return;
+        const output = await props.actions.disband(
+          props.sessionID,
+          team.generation,
           {
-            title: "Disband, keep sessions and worktrees",
-            value: "keep",
-            description: "Deletes shared team state only.",
+            deleteSessions: choice !== "keep",
+            removeWorktrees: choice === "all",
           },
-          {
-            title: "Disband and delete child sessions",
-            value: "sessions",
-            description: "Keeps recorded worktrees.",
-          },
-          {
-            title: "Disband, delete sessions and worktrees",
-            value: "all",
-            description: "Non-forced; dirty worktrees are kept and reported.",
-          },
-        ],
-      });
-      if (!choice) {
-        props.reopen();
-        return;
+        );
+        const errors = output.errors ?? [];
+        toast(
+          errors.length > 0
+            ? `Team disbanded with ${errors.length} cleanup error(s).`
+            : "Team disbanded.",
+          errors.length > 0 ? "warning" : "success",
+        );
+      } finally {
+        if (!suppressReopen) props.reopen();
       }
-      const output = await props.actions.disband(
-        props.sessionID,
-        team.generation,
-        {
-          deleteSessions: choice !== "keep",
-          removeWorktrees: choice === "all",
-        },
-      );
-      props.reopen();
-      const errors = output.errors ?? [];
-      toast(
-        errors.length > 0
-          ? `Team disbanded with ${errors.length} cleanup error(s).`
-          : "Team disbanded.",
-        errors.length > 0 ? "warning" : "success",
-      );
     });
 
   props.keymap.layer(() => ({
@@ -981,12 +1035,27 @@ function TeamDialog(props: {
         bind: "r",
         run: refresh,
       },
+    ],
+  }));
+
+  // Close stays available while an action is busy (and suppresses the
+  // in-flight flow's reopen so the dialog stays closed).
+  props.keymap.layer(() => ({
+    mode: "global",
+    commands: [
       {
         id: "agent-teams.close",
         title: "Close dialog",
         group: "Agent Teams",
         bind: "q",
-        run: () => props.close(),
+        run: closeNow,
+      },
+      {
+        id: "agent-teams.close-escape",
+        title: "Close dialog",
+        group: "Agent Teams",
+        bind: "escape",
+        run: closeNow,
       },
     ],
   }));
@@ -1038,6 +1107,14 @@ function TeamDialog(props: {
 export default Plugin.define({
   id: "opencode-agent-teams.tui",
   async setup(context) {
+    // A disabled install gets no TUI entry points either — when the host
+    // propagates plugin options to this part. (If it does not, the server
+    // part is still fully disabled and the dialog reports RPC unavailable.)
+    if (
+      (context.options as { enabled?: unknown } | undefined)?.enabled === false
+    ) {
+      return;
+    }
     const resolve = (sessionID: string) => {
       const teamID = context.data.session.root(sessionID);
       if (!teamID) throw new Error("Could not resolve this dialog's root session.");
@@ -1102,6 +1179,9 @@ export default Plugin.define({
         }
       });
 
+    // Selection survives nested-dialog remounts (per session).
+    const preservedSelection = new Map<string, string | undefined>();
+
     // Centered dialog over the session. show() resets the presentation to
     // medium/not-centered, so set the size/centering right after showing.
     const openDialog = (sessionID: string) => {
@@ -1111,6 +1191,10 @@ export default Plugin.define({
           theme={context.theme}
           load={load}
           subscribe={subscribe}
+          initialSelectedSessionID={preservedSelection.get(sessionID)}
+          onSelectedSessionIDChange={(id) =>
+            preservedSelection.set(sessionID, id)
+          }
           close={() => context.ui.dialog.clear()}
           reopen={() => openDialog(sessionID)}
           keymap={context.keymap}

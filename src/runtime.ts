@@ -75,7 +75,10 @@ export interface TeamRuntime {
   ): Promise<string | undefined>;
   interrupt(sessionID: string, signal?: AbortSignal): Promise<{ interrupted: boolean }>;
   removeSession(sessionID: string, signal?: AbortSignal): Promise<void>;
-  createWorktree(name: string, signal?: AbortSignal): Promise<{ directory: string }>;
+  createWorktree(
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<{ directory: string; branch?: string }>;
   removeWorktree(directory: string, signal?: AbortSignal): Promise<void>;
 }
 
@@ -271,10 +274,16 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
     },
 
     async removeSession(sessionID, signal) {
-      await ctx.session.remove(
-        { sessionID: sessionID as Session.ID },
-        signal ? { signal } : undefined,
-      );
+      try {
+        await ctx.session.remove(
+          { sessionID: sessionID as Session.ID },
+          signal ? { signal } : undefined,
+        );
+      } catch (error) {
+        // Already gone is success: cleanup retries must be idempotent.
+        if (isNotFoundError(error)) return;
+        throw error;
+      }
     },
 
     async createWorktree(name, signal) {
@@ -289,7 +298,23 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           },
           signal ? { signal } : undefined,
         );
-        return { directory: worktree.directory };
+        // The host create call returns only the directory; read the branch
+        // best-effort so the team record can audit it. Failure to read it
+        // never fails the spawn.
+        let branch: string | undefined;
+        try {
+          const vcs = await ctx.vcs.get(
+            { location: { directory: worktree.directory } },
+            signal ? { signal } : undefined,
+          );
+          branch = vcs.data.branch?.current;
+        } catch {
+          branch = undefined;
+        }
+        return {
+          directory: worktree.directory,
+          ...(branch ? { branch } : {}),
+        };
       } catch (error) {
         if (signal?.aborted) {
           throw new TeamError("ABORTED", "Worktree creation was aborted.");

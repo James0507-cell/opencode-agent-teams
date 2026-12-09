@@ -56,7 +56,7 @@ The plugin registers 13 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
 
 ### Errors
 
-`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `AGENT_MISSING_TEAM_TOOLS`, `TEAM_FULL`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `INVALID_RESULT_SCHEMA`, `WORKTREE_CREATE_FAILED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
+`TEAM_DISABLED`, `AGENT_NOT_FOUND`, `AGENT_NOT_SUBAGENT`, `AGENT_MISSING_TEAM_TOOLS`, `TEAM_FULL`, `NAME_EXHAUSTED`, `MEMBER_NAME_TAKEN`, `INVALID_MEMBER_NAME`, `TASK_REQUIRED`, `INVALID_RESULT_SCHEMA`, `WORKTREE_CREATE_FAILED`, `SESSION_CREATE_FAILED`, `SPAWN_STORE_FAILED`, `SPAWN_PROMPT_FAILED`, `TEAM_LEAD_ONLY`, `TEAM_NOT_ROOT`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ### Semantics
 
@@ -116,7 +116,7 @@ Empty object.
         "contextSeedChars": 4096
       }
     ],
-    "capacity": { "running": 1, "limit": 8 },
+    "capacity": { "running": 1, "occupied": 3, "limit": 8 },
     "tasks": { "total": 3, "pending": 1, "in_progress": 1, "completed": 1 },
     "messages": { "queued": 0, "delivered": 2, "failed": 0 },
     "warnings": []
@@ -126,8 +126,8 @@ Empty object.
 
 ### Notes
 
-- `capacity.running` counts `starting` and `running` members.
-- Removed members remain in `members` with `status: "removed"` for auditability; they do not count against active capacity.
+- `capacity.running` counts `starting` and `running` members; `capacity.occupied` counts every non-removed member — the population the spawn quota enforces (`maxMembers`). Finished (`inactive`) and `failed` members keep occupying a slot (and their name) until removed with `team_remove`; `TEAM_FULL` errors carry `{occupied, limit}` details.
+- Removed members remain in `members` with `status: "removed"` for auditability; they do not count against active capacity, and their names stay reserved.
 - `messages` counts retained messages only. Terminal history is capped by `maxMessages`; queued messages are never pruned (effective retention is max(queued, cap)).
 - Member descriptions are capped at 500 characters in summaries.
 - `worktree` appears only for members spawned with isolation and is their recorded directory. The plugin does not merge that branch.
@@ -150,9 +150,10 @@ Empty object.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `to` | string | yes | Teammate name or `lead`. Removed members are rejected. |
-| `message` | string | yes | Self-contained message. Max `maxMessageBytes` (default 64 KiB). |
+| `to` | string | yes* | Teammate name or `lead`. Removed members are rejected. (Not required when `retry_id` is set.) |
+| `message` | string | yes* | Self-contained message. Max `maxMessageBytes` (default 64 KiB). (Not required when `retry_id` is set.) |
 | `delivery` | `"steer"` \| `"queue"` | no | Defaults to config `defaultDelivery` (`queue`). |
+| `retry_id` | string | no | Resend a stored `failed`/`queued` message by ID under its original stable prompt ID (original sender or lead only); `to`/`message` are ignored. Delivered messages fail `MESSAGE_ALREADY_DELIVERED`. |
 
 ### Result
 
@@ -173,11 +174,11 @@ Empty object.
 4. Mark `failed` if the prompt throws; return `MESSAGE_DELIVERY_FAILED` with the stored message ID.
 5. Never transition a message that is already `delivered` or `failed`. If removal races with delivery, the send reports `MESSAGE_DELIVERY_FAILED`.
 
-Delivery is **acceptance-based**, not exactly-once. The target sees a user-role message, not a native agent-message event. The sender name is in the text and metadata. A crash after storage but before delivery leaves the message `queued`; inspect it with `team_message_list` and resend if needed.
+Delivery is **acceptance-based**, not exactly-once: `delivered` means the host accepted the prompt into the target's inbox, not that it was read or acted on. Idle (or not-yet-running) targets and the lead are prompted with `resume`, so idle sessions wake. The target sees a user-role message, not a native agent-message event. The sender name is in the text and metadata. A crash after storage but before delivery leaves the message `queued`; a prompt that is accepted and then errors leaves it `failed` — either way, inspect it with `team_message_list` and retry with `team_send({retry_id})`, which reuses the same stable prompt ID so host dedup can collapse the duplicate. A fresh send of the same text is a new message and may duplicate an accepted-then-errored original (at-least-once). If `MESSAGE_DELIVERY_FAILED` carries `storedStatus: "queued"`, the record could not be marked failed (e.g. generation changed); it remains retryable by `retry_id`. Pre-storage validation failures store nothing.
 
 ### Errors
 
-`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `MEMBER_BUDGET_EXCEEDED`, `NOT_A_TEAM_MEMBER`, `INVALID_ARGUMENT`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
+`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `MESSAGE_NOT_FOUND`, `MESSAGE_FORBIDDEN`, `MESSAGE_ALREADY_DELIVERED`, `MEMBER_BUDGET_EXCEEDED`, `NOT_A_TEAM_MEMBER`, `INVALID_ARGUMENT`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ---
 
@@ -206,7 +207,7 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 
 - Event-driven; no polling.
 - With `until: "any"` (default), wakes on the next member status change, message delivery, or task mutation.
-- With a predicate `until`, unrelated events do not end the call; it returns with `satisfied: true` only when the condition held (`member_idle`: member `inactive`/`failed`/`removed`; `all_idle`: no member `starting`/`running`; `task_completed`: task `completed` or terminal `deleted`; `all_tasks_completed`: every visible task `completed`). If the condition already holds, it returns immediately.
+- With a predicate `until`, unrelated events do not end the call; it returns with `satisfied: true` only when the exact condition held (`member_idle`: member `inactive` only — `failed`/`removed` do not count; `all_idle`: roster non-empty and every non-removed member `inactive`, so `failed` blocks and an empty roster never satisfies (a tombstone-only roster does satisfy — nobody is working), and it says nothing about task completion; `task_completed`: task `completed` only, a deleted task times out instead; `all_tasks_completed`: at least one visible task and every visible task `completed`). If the condition already holds, it returns immediately. With `until: "any"`, `satisfied` means the wait was signaled by team activity.
 - Resolves on timeout with `timedOut: true`, `satisfied: false`. The tool description directs the lead to recover instead of blindly re-waiting: inspect `team_task_list` for the incomplete task and owner (a deliverable can be written while its task was never marked complete, frequently with the owner idle), nudge the owner to complete it, complete/reassign it as lead, or synthesize from the artifacts.
 - Honors the tool context's abort signal; an abort resolves with `timedOut: false`, `aborted: true`.
 - Returns a fresh team summary either way.
@@ -340,9 +341,9 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 - Always attempts to interrupt the member; an interrupt failure is reported in `interruptError` and removal still proceeds.
 - Sets `status: "removed"` and `removedAt`.
-- Releases the member's in-progress tasks to `pending`, clears the owner, and increments each task revision.
+- Releases the member's owned tasks to `pending` (in-progress work and pending pre-assignments alike), clears the owner, and increments each task revision.
 - Marks queued messages addressed to the member as `failed`.
-- Leaves the child session intact unless `delete_session: true`; a deletion failure is reported in `sessionDeleteError`.
+- Leaves the child session intact unless `delete_session: true`; a deletion failure is reported in `sessionDeleteError` and recorded as pending (`sessionDeletePending`) on the tombstone. Repeating `team_remove` for an already-removed member retries owed cleanup (pending session deletion, a session deletion requested now, or worktree removal) and fails `MEMBER_NOT_FOUND` once nothing is owed; successful deletion sets `sessionDeleted`.
 - Leaves the recorded worktree intact unless `remove_worktree: true`. On success the path is reported in `worktreeRemoved` and cleared from the member record. Removal is non-forced: a dirty worktree fails and the failure is reported in `worktreeRemoveError`; member removal still succeeds.
 - Without session deletion, an inbox item already admitted by the host may still run later; the plugin cannot cancel parked inbox items. Use `delete_session: true` when that matters.
 - The removed session fails every team tool with `NOT_A_TEAM_MEMBER`.
@@ -385,9 +386,9 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 ### Semantics
 
 - Attempts to interrupt every non-removed member; interrupt failures are collected in `errors`.
-- Deletes the team record: roster, tasks, and messages.
-- With `delete_sessions: true`, removes every child session and reports the names in `deletedSessions`; deletion failures go into `errors`.
-- With `remove_worktrees: true`, removes every recorded worktree once (including one left by an earlier `team_remove`), reports successes in `removedWorktrees`, and reports failures in `errors`. Removal is non-forced, so a dirty worktree is left in place. The team record is deleted after cleanup; a failed path is only in `errors` and must be removed manually, and cleanup is skipped if the signal aborts first.
+- Deletes the team record: roster, tasks, and messages — only after requested cleanup has run. Cleanup happens before the record is deleted, so an abort or cleanup failure leaves the record (and its session/worktree inventory) intact and the disband retryable; session deletion is idempotent (already-gone sessions count as deleted).
+- With `delete_sessions: true`, removes every child session not already deleted — including sessions of previously removed members that were kept — and reports the names in `deletedSessions`; deletion failures go into `errors`.
+- With `remove_worktrees: true`, removes every recorded worktree once (including one left by an earlier `team_remove`), reports successes in `removedWorktrees`, and reports failures in `errors`. Removal is non-forced, so a dirty worktree is left in place: when any session/worktree cleanup fails, the team record is kept and the call can be retried (after manually removing a permanently dirty worktree, or retrying disband without `remove_worktrees` to drop the worktree request). Aborting before the record delete likewise keeps the whole disband retryable.
 - Without session deletion, already-admitted inbox items may still run later; the plugin cannot cancel parked inbox items.
 - A later `team_list` from the lead returns an empty team; members lose access until spawned again.
 
@@ -411,6 +412,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 | `description` | string | no | Details, expected result, completion criteria, max 20k chars. |
 | `blocked_by` | string[] | no | Task IDs that must be completed before claim. |
 | `write_scopes` | string[] | no | Workspace-relative path prefixes; advisory. Max 50 scopes, 512 chars each. |
+| `owner` | string | no | Initial owner: a teammate name or `lead`. Assigning someone else is lead-only. The task starts `pending` either way; a ready owned task wakes its owner, a blocked owned task wakes on unblock. |
 
 ### Result
 
@@ -421,7 +423,7 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 ### Semantics
 
 - Allocates `task-<n>` from `nextTaskNumber`.
-- New tasks start `pending`, unowned, revision 1.
+- New tasks start `pending`, revision 1. With `owner`, the owner is recorded immediately (pre-assignment); the task becomes claimable only once dependencies complete. The creator is recorded (`createdBy`).
 - Dependencies must exist, must not be deleted, and must not create a cycle.
 - `writeScopes` are normalized: no absolute paths, no `..`, no empty entries.
 - `maxTasks` counts non-deleted tasks.
@@ -505,6 +507,7 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 | `blocked_by` | string[] | no | For `edit`. |
 | `write_scopes` | string[] | no | For `edit`. |
 | `owner` | string | no | For `reassign`: teammate name or `lead`. |
+| `result` | any JSON value | no (`complete` only) | Structured result for `complete`: required when a schema-bearing member completes its own task (validated against its `result_schema` and stored as its latest result); optional for lead/member completions otherwise. Explicit `null` counts as supplied. Serialized size ≤ 64 KiB. Rejected with `INVALID_ARGUMENT` on any other action. |
 
 ### Result
 
@@ -521,24 +524,26 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 | `release` | `in_progress` | owner or lead | `pending`, owner cleared |
 | `reopen` | `completed` | owner or lead | `pending`, owner cleared |
 | `edit` | any live task | owner or lead | fields updated; revision + 1 |
-| `reassign` | `pending`/`in_progress` | lead only | owner set, `in_progress` |
+| `reassign` | `pending`/`in_progress` | lead only | owner set; `in_progress` when dependencies are satisfied, otherwise stays `pending` (pre-assigned) |
 | `delete` | any live task | owner or lead | `deleted` tombstone, owner cleared |
 
 Every mutation increments `revision` by one. A stale revision or generation fails before mutation. `complete` and `reassign` re-check dependencies. Deleting a blocker with any non-deleted dependent is rejected; reopening is rejected while a dependent is in progress or completed. A completed task cannot be edited to add an incomplete dependency.
 
-When `wakeOnTaskReady` is enabled (default), a successful `reassign` to a teammate and a `complete` that unblocks an owned dependent deliver a durable `team_send` wake-up to that owner after the mutation commits; the result then includes `notified: ["<name>", ...]`. Delivery failures are logged and do not roll back the mutation. The acting member is never sent a self-message.
+When `wakeOnTaskReady` is enabled (default), creating or reassigning a ready task to a teammate and a `complete` that unblocks an owned dependent deliver a durable `team_send` wake-up to that owner after the mutation commits; the result then includes `notified: ["<name>", ...]`. Delivery failures are logged and do not roll back the mutation. The acting member is never sent a self-message. Pre-assigning a blocked task (via `team_task_create` `owner` or `reassign`) records the owner while the task stays `pending`; only the owner (or lead) may claim it, and blocked reassignment does not wake anyone until unblock.
 
-**Completion gate:** when the acting member was spawned with a `result_schema`, `complete` validates the member's latest assistant reply against that schema — but only for the exact task being completed: the gate runs when the snapshot shows that member owning an `in_progress`, dependency-satisfied task at the supplied revision, and the premises (task, revision, owner, schema) are revalidated on the committing snapshot inside the lock. Otherwise the authoritative task-board error wins (`TASK_NOT_FOUND`, `TASK_STALE_REVISION`, `TASK_FORBIDDEN`, `TASK_NOT_IN_PROGRESS`, …) and no reply is validated. A missing or invalid reply on an eligible completion fails with `RESULT_INVALID` (including `details.errors`) and leaves the task `in_progress` at the same revision. The gate is per-member ("latest reply"), not per-task payloads: the same latest reply can validate sequential completions of tasks the member owns. The lead completing another member's task is an explicit override and is not gated.
+Other board semantics: a failed `edit` changes nothing (all fields validate before any assignment); reopening a deleted task fails `TASK_DELETED`; the creator may edit/delete their own still-unowned pending task; `reassign` targets must be live members (`starting`/`running`/`inactive` — removed and failed members are rejected); completions record `completedBy`/`completedAt` (cleared on reopen); mutation results carry write-scope `warnings` in the brief team view, and overlap warnings consider pending as well as in-progress pairs. Task lists truncate only `description` (flagged); `blockedBy`/`writeScopes` arrays are returned in full so list output is safe to feed back into edits. The `generation` CAS is required by the tool layer on every update; direct service/board callers are internal and may omit it (the board then checks revision/ownership only).
+
+**Completion gate:** a member spawned with a `result_schema` completes its own task by supplying the structured result in the `result` field of the same `complete` call — validated against its schema inside the lock on the committing snapshot (task exists, generation/revision match, `in_progress`, dependencies satisfied, caller is owner). A missing or invalid payload on an eligible completion fails with `RESULT_INVALID` (including `details.errors`) and leaves the task `in_progress` at the same revision, so the member can retry with a corrected `result`. A valid payload is stored on the member (`storedResult{value, taskID, completedAt}`) in the same write as the task transition and is what `team_result` returns (`source: "completion_payload"`); reopening or deleting that task clears a matching stored result. Ineligible completions validate nothing and surface the authoritative task-board error (`TASK_NOT_FOUND`, `TASK_STALE_REVISION`, `TASK_FORBIDDEN`, `TASK_NOT_IN_PROGRESS`, …). The lead completing another member's task without a payload is the unconditional override; a lead-supplied payload is validated against the owner's schema and stored on the owner.
 
 ### Errors
 
-`TASK_NOT_FOUND`, `TASK_GENERATION_MISMATCH`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_HAS_DEPENDENTS`, `TASK_HAS_ACTIVE_DEPENDENTS`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`.
+`TASK_NOT_FOUND`, `TASK_GENERATION_MISMATCH`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_HAS_DEPENDENTS`, `TASK_HAS_ACTIVE_DEPENDENTS`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `INVALID_ARGUMENT`, `RESULT_INVALID`, `INVALID_RESULT_SCHEMA`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`.
 
 ---
 
 ## 13. `team_result`
 
-Read a teammate's last assistant reply. Read-only.
+Read a teammate's result: the payload stored from its latest task completion when present, otherwise its last assistant reply. Read-only.
 
 ### Input
 
@@ -561,9 +566,9 @@ Read a teammate's last assistant reply. Read-only.
 }
 ```
 
-- Without a `result_schema`, `json` is included only when the text parses as JSON.
-- With a schema, the reply is parsed (including fenced ```json blocks) and validated with Ajv; invalid replies return `valid: false` and `errors: [{ path, message }]`.
-- The result is not persisted in team storage; it is read from session context on demand.
+- With a stored completion payload, `json` is that payload (present even when null), `text` is its JSON serialization, `source` is `"completion_payload"`, and `taskID` identifies the completed task. The payload was validated at completion time and is revalidated here; later final replies do not replace it. A later payload completion overwrites it.
+- Without a stored payload, the last assistant reply is read from session context (`source: "last_reply"`): without a `result_schema`, `json` is included only when the text parses as JSON; with a schema, the reply is parsed (including fenced ```json blocks) and validated with Ajv; invalid replies return `valid: false` and `errors: [{ path, message }]`.
+- Reply texts are not persisted in team storage; only bounded (≤ 64 KiB) completion payloads are stored, on the member record.
 
 ### Errors
 

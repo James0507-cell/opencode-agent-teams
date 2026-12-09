@@ -11,7 +11,10 @@ import { MemoryTeamStore, createTeamRecord } from "../src/store";
 import { TeamError, type TeamMember } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
 
-function member(name: string): TeamMember {
+function member(
+  name: string,
+  overrides: Partial<TeamMember> = {},
+): TeamMember {
   return {
     name,
     sessionID: `ses_${name}`,
@@ -20,10 +23,40 @@ function member(name: string): TeamMember {
     status: "running",
     createdAt: 1_000,
     updatedAt: 1_000,
+    ...overrides,
   };
 }
 
 describe("team state RPC handler", () => {
+  test("threads the cost cap into live budget computation", async () => {
+    const store = new MemoryTeamStore();
+    const team = createTeamRecord("ses_lead", "Alpha team", 1_000, "gen1");
+    team.members = [
+      {
+        name: "worker",
+        sessionID: "ses_worker",
+        agent: "general",
+        description: "worker",
+        status: "running",
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        cost: 0.05,
+      },
+    ];
+    await store.put(team);
+
+    const capped = createTeamStateHandler(store, {
+      maxMembers: 8,
+      maxMemberCostUsd: 0.01,
+    });
+    const withCap = await capped({ teamID: "ses_lead" });
+    expect(withCap.state?.members[0]?.budgetExceeded).toBe(true);
+
+    const uncapped = createTeamStateHandler(store, { maxMembers: 8 });
+    const withoutCap = await uncapped({ teamID: "ses_lead" });
+    expect(withoutCap.state?.members[0]?.budgetExceeded).toBeUndefined();
+  });
+
   test("returns a versioned projection for an existing team", async () => {
     const store = new MemoryTeamStore();
     const team = createTeamRecord(
@@ -33,7 +66,10 @@ describe("team state RPC handler", () => {
       "gen1",
       "/tmp/project",
     );
-    team.members = [member("worker"), member("reviewer")];
+    team.members = [
+      member("worker", { model: { providerID: "prov", id: "model-1" } }),
+      member("reviewer"),
+    ];
     team.tasks.push({
       id: "task-1",
       generation: "gen1",
@@ -61,7 +97,12 @@ describe("team state RPC handler", () => {
       "worker",
       "reviewer",
     ]);
-    expect(result.state!.capacity).toEqual({ running: 2, limit: 8 });
+    expect(result.state!.capacity).toEqual({ running: 2, occupied: 2, limit: 8 });
+    expect(result.state!.members[0]?.model).toEqual({
+      providerID: "prov",
+      id: "model-1",
+    });
+    expect(result.state!.members[1]?.model).toBeUndefined();
     expect(result.state!.taskCounts).toEqual({
       total: 1,
       pending: 0,
@@ -179,6 +220,68 @@ describe("team control RPC handlers", () => {
     expect(result.found).toBe(true);
     expect(result.state?.members[0]?.status).toBe("inactive");
     expect(runtime.interrupts).toContain("ses_child_1");
+  });
+
+  test("destructive RPC actions assert team permissions when provided", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+
+    const calls: Array<{
+      sessionID: string;
+      action: string;
+      resources: string[];
+      metadata?: Record<string, unknown>;
+    }> = [];
+    const denying = {
+      assert: async (input: (typeof calls)[number]) => {
+        calls.push(input);
+        throw new Error("denied by policy");
+      },
+    };
+    const guarded = createTeamRpcHandlers(store, service, {
+      maxMembers: 4,
+      permission: denying as never,
+    });
+
+    await expect(
+      guarded.interrupt({ teamID: "ses_lead", name: "worker", generation: "gen-1" }),
+    ).rejects.toThrow("denied by policy");
+    expect(runtime.interrupts).toEqual([]);
+    await expect(
+      guarded.remove({ teamID: "ses_lead", name: "worker", generation: "gen-1" }),
+    ).rejects.toThrow("denied by policy");
+    await expect(
+      guarded.disband({ teamID: "ses_lead", generation: "gen-1" }),
+    ).rejects.toThrow("denied by policy");
+    await expect(
+      guarded.send({ teamID: "ses_lead", to: "worker", message: "hi" }),
+    ).rejects.toThrow("denied by policy");
+    expect(calls.map((c) => c.resources[0])).toEqual([
+      "interrupt",
+      "remove",
+      "disband",
+      "send",
+    ]);
+    expect(calls.every((c) => c.sessionID === "ses_lead" && c.action === "team")).toBe(
+      true,
+    );
+
+    // State reads stay assert-free.
+    const state = await guarded.state({ teamID: "ses_lead" });
+    expect(state.found).toBe(true);
+    expect(calls).toHaveLength(4);
+
+    // An allowing permission lets actions through unchanged.
+    const allowed = createTeamRpcHandlers(store, service, {
+      maxMembers: 4,
+      permission: { assert: async () => {} } as never,
+    });
+    const result = await allowed.interrupt({
+      teamID: "ses_lead",
+      name: "worker",
+      generation: "gen-1",
+    });
+    expect(result.interrupted).toBe(true);
   });
 
   test("sends a message from the panel", async () => {

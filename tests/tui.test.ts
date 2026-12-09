@@ -152,6 +152,20 @@ describe("TUI part", () => {
     expect(calls).toEqual(["show", "set:xlarge:true"]);
   });
 
+  test("registers no commands when the plugin is disabled via options", async () => {
+    const layers: Array<() => { commands?: Array<{ id?: string }> }> = [];
+    const ctx = {
+      options: { enabled: false },
+      keymap: {
+        layer: (factory: () => unknown) => {
+          layers.push(factory as never);
+        },
+      },
+    };
+    await tui.setup(ctx as any);
+    expect(layers).toEqual([]);
+  });
+
   test("agent-teams command warns instead of opening without a session", async () => {
     const calls: string[] = [];
     const layers: Array<() => { commands?: Array<{ id?: string; run?: () => void }> }> =

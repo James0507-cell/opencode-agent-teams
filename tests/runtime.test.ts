@@ -25,10 +25,28 @@ function makeContext(conversation?: FakeContextMessage[]) {
     worktreeCreateOptions: [] as unknown[],
     worktreeRemove: [] as unknown[],
     worktreeRemoveOptions: [] as unknown[],
+    vcsGet: [] as unknown[],
+    vcsGetOptions: [] as unknown[],
   };
 
   const ctx = {
     location: { directory: "/project", project: { id: "prj_1" } },
+    vcs: {
+      get: async (input: unknown, options: unknown) => {
+        calls.vcsGet.push(input);
+        calls.vcsGetOptions.push(options);
+        const directory = (input as { location?: { directory?: string } })
+          .location?.directory;
+        if (directory?.includes("nobranch")) {
+          return { location: {}, data: {} };
+        }
+        const base = directory?.split("/").pop() ?? "worktree";
+        return {
+          location: { directory },
+          data: { branch: { current: `br/${base}` } },
+        };
+      },
+    },
     worktree: {
       create: async (input: unknown, options: unknown) => {
         calls.worktreeCreate.push(input);
@@ -110,6 +128,9 @@ function makeContext(conversation?: FakeContextMessage[]) {
       remove: async (input: unknown, options: unknown) => {
         calls.remove.push(input);
         calls.removeOptions.push(options);
+        if ((input as { sessionID: string }).sessionID === "missing") {
+          throw { _tag: "SessionNotFoundError" };
+        }
       },
     },
   };
@@ -188,7 +209,13 @@ describe("OpenCode runtime adapter", () => {
     const controller = new AbortController();
 
     const created = await runtime.createWorktree("agent-teams-reviewer", controller.signal);
-    expect(created).toEqual({ directory: "/worktrees/agent-teams-reviewer" });
+    expect(created).toEqual({
+      directory: "/worktrees/agent-teams-reviewer",
+      branch: "br/agent-teams-reviewer",
+    });
+    expect(calls.vcsGet[0]).toEqual({
+      location: { directory: "/worktrees/agent-teams-reviewer" },
+    });
     expect(calls.worktreeCreate[0]).toEqual({
       projectID: "prj_1",
       name: "agent-teams-reviewer",
@@ -338,6 +365,8 @@ describe("OpenCode runtime adapter", () => {
 
     await runtime.interrupt("ses_child", controller.signal);
     await runtime.removeSession("ses_child", controller.signal);
+    // Already-gone sessions are success for idempotent cleanup retries.
+    await expect(runtime.removeSession("missing")).resolves.toBeUndefined();
     expect(calls.interrupt[0]).toMatchObject({ sessionID: "ses_child" });
     expect(calls.interruptOptions[0]).toMatchObject({ signal: controller.signal });
     expect(calls.remove[0]).toMatchObject({ sessionID: "ses_child" });

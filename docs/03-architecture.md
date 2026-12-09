@@ -120,7 +120,7 @@ Unit tests use `FakeRuntime`; production uses `createOpenCodeRuntime(ctx)`.
 team/<leadSessionID>
 ```
 
-Each value is a `TeamRecord` with `schemaVersion: 1`. `normalizeTeam` fills missing optional fields so older records do not break the plugin. Message history is capped by `maxMessages` (default 200): queued messages are always retained, and terminal messages are kept newest-first. `team_message_list` exposes retained messages for recovery and diagnostics.
+Each value is a `TeamRecord` with `schemaVersion: 1`. `normalizeTeam` fills missing optional fields so older records do not break the plugin. Terminal message history is capped by `maxMessages` (default 200) with queued messages always retained (effective retention is max(queued, cap)), and terminal messages are kept newest-first. `team_message_list` exposes retained messages for recovery and diagnostics.
 
 ### 2.6 Usage and structured results
 

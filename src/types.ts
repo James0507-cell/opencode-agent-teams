@@ -32,7 +32,11 @@ export interface TeamConfig {
   maxTasks: number;
   /** Maximum UTF-8 bytes in one peer message. */
   maxMessageBytes: number;
-  /** Maximum retained messages per team. Queued messages are never dropped. */
+  /**
+   * Retained terminal messages per team. Queued messages are never
+   * dropped, so effective retention is max(queued count, maxMessages);
+   * deleted tasks and removed members are likewise retained until disband.
+   */
   maxMessages: number;
   /** Per-member cost cap in USD; 0 disables the guard. */
   maxMemberCostUsd: number;
@@ -58,6 +62,14 @@ export type MemberStatus =
   | "inactive"
   | "failed"
   | "removed";
+
+/** The one budget test used by every enforcement path and surface. */
+export function memberOverBudget(
+  cost: number | undefined,
+  cap: number,
+): boolean {
+  return cap > 0 && (cost ?? 0) >= cap;
+}
 
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
 
@@ -88,8 +100,25 @@ export interface TeamMember {
   budgetExceeded?: boolean;
   /** Optional JSON Schema for the member's final result. */
   resultSchema?: Record<string, unknown>;
+  /**
+   * Latest structured result supplied with a `complete` task update,
+   * validated against `resultSchema` when one is set. `value` may be any
+   * JSON value (including null); the envelope distinguishes an explicit
+   * null payload from no payload at all.
+   */
+  storedResult?: {
+    value: unknown;
+    taskID: string;
+    completedAt: number;
+  };
   /** Directory of the isolated Git worktree, when spawned with `worktree: true`. */
   worktree?: string;
+  /** Git branch of the isolated worktree, when the host reports one at creation. */
+  worktreeBranch?: string;
+  /** True once a requested child-session deletion has succeeded. */
+  sessionDeleted?: boolean;
+  /** A requested child-session deletion is still owed (retryable via team_remove/disband). */
+  sessionDeletePending?: boolean;
   /** True when the assignment included an excerpt of the lead's conversation. */
   seededContext?: boolean;
   /** Characters of parent conversation text included in the assignment. */
@@ -110,6 +139,11 @@ export interface TeamTask {
   description: string;
   status: TaskStatus;
   owner?: TaskOwner;
+  /** Who created the task (creator may edit/delete an unowned pending task). */
+  createdBy?: TaskOwner;
+  /** Who completed the task, and when; cleared on reopen. */
+  completedBy?: TaskOwner;
+  completedAt?: number;
   blockedBy: string[];
   writeScopes: string[];
   createdAt: number;
@@ -126,6 +160,8 @@ export interface TeamMessage {
   status: MessageStatus;
   createdAt: number;
   deliveredAt?: number;
+  /** Prompt delivery mode recorded at send time (used again on resend). */
+  delivery?: Delivery;
 }
 
 export interface TeamRecord {
@@ -178,6 +214,12 @@ export interface CreateTaskInput {
   description?: string;
   blockedBy?: string[];
   writeScopes?: string[];
+  /**
+   * Initial owner: a teammate name or "lead". The task starts pending;
+   * ownership becomes actionable (claim) only once dependencies complete.
+   * Setting another member as owner is lead-only (enforced by the service).
+   */
+  owner?: string;
 }
 
 export type TaskUpdateAction =
@@ -199,6 +241,13 @@ export interface UpdateTaskInput {
   blockedBy?: string[];
   writeScopes?: string[];
   owner?: string;
+  /**
+   * Structured result for `action: "complete"` (any JSON value). Required
+   * when a schema-bearing member completes its own task; validated against
+   * the member's result schema and stored as the member's latest result.
+   * `undefined` means absent; explicit null is a present payload.
+   */
+  result?: unknown;
 }
 
 export interface TeamSummary {
@@ -210,6 +259,7 @@ export interface TeamSummary {
     name: string;
     sessionID: string;
     agent: string;
+    model?: ModelRef;
     status: MemberStatus;
     description: string;
     lastError?: string;
@@ -217,12 +267,17 @@ export interface TeamSummary {
     tokens?: TokenUsage;
     budgetExceeded?: boolean;
     hasResultSchema?: boolean;
+    hasStoredResult?: boolean;
     worktree?: string;
+    worktreeBranch?: string;
     seededContext?: boolean;
     contextSeedChars?: number;
   }>;
   capacity: {
+    /** Members in `starting` or `running`. */
     running: number;
+    /** Members occupying quota slots (all non-removed members). */
+    occupied: number;
     limit: number;
   };
   tasks: {
@@ -250,6 +305,10 @@ export type WaitUntil =
   | "task_completed"
   | "all_tasks_completed";
 
+/** Single source of truth for wait-timeout bounds across tool/service/RPC layers. */
+export const WAIT_TIMEOUT_MIN_MS = 1_000;
+export const WAIT_TIMEOUT_MAX_MS = 300_000;
+
 export interface WaitOptions {
   timeoutMs?: number;
   /** Condition that ends the wait. Defaults to `"any"` (first team activity). */
@@ -275,6 +334,10 @@ export interface TeamResult {
   json?: unknown;
   valid: boolean;
   errors?: Array<{ path: string; message: string }>;
+  /** Where the result came from: a completion payload, or the last reply. */
+  source?: "completion_payload" | "last_reply";
+  /** Task whose completion supplied a `completion_payload` result. */
+  taskID?: string;
 }
 
 export class TeamError extends Error {

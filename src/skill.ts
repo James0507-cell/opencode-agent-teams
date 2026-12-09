@@ -13,7 +13,7 @@ Use this skill when work benefits from a **named, durable team** rather than a o
 - Use OpenCode's native \`subagent\` tool for a single one-shot delegation whose result you only need once.
 - Use \`team_spawn\` when you need a named teammate, follow-up messages, sibling coordination, a shared task board, usage tracking, a structured final result, or an isolated worktree.
 - The lead session is the team. Do not try to spawn a teammate from a child session.
-- Use \`general\` (or another agent whose policy allows \`team_list\`, \`team_send\`, \`team_task_list\`, \`team_task_get\`, and \`team_task_update\`). \`explore\` denies team tools and is rejected at spawn.
+- Use \`general\` (or another agent whose policy allows the teammate workflow: \`team_list\`, \`team_send\`, \`team_message_list\`, \`team_task_create\`, \`team_task_list\`, \`team_task_get\`, and \`team_task_update\`). \`explore\` denies team tools and is rejected at spawn.
 
 ## Team sizing and decomposition
 
@@ -32,7 +32,7 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 3. Spawn each teammate with a self-contained assignment: context, expected output, completion criteria, and the task-board workflow.
 4. Let teammates claim ready tasks themselves. The lead can reassign tasks when needed.
 5. Use \`team_wait\` instead of polling. Prefer a predicate, e.g. \`team_wait({ until: "all_tasks_completed" })\` or \`{ until: "member_idle", member: "reviewer" }\`, which blocks inside the one call until the condition holds. Plain \`team_wait\` is any-event: it may return on a start, status, or usage event, so repeat it or check the task board until required work is complete.
-6. Read final structured replies with \`team_result\`. Use \`team_list\`, \`team_message_list\`, and \`team_task_list\` to verify state.
+6. Read final structured results with \`team_result\` (the payload stored at completion, or the last reply when none was stored). Use \`team_list\`, \`team_message_list\`, and \`team_task_list\` to verify state.
 7. Interrupt, message, remove, or disband when the user asks or when work must stop.
 8. Remove teammates and disband the team when the user is done, unless they asked to keep sessions/worktrees.
 
@@ -45,15 +45,15 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 - \`task\`: complete assignment with an objective, expected output format, tool/source guidance, clear boundaries (what is out of scope), and completion criteria. Vague briefs cause duplicated work and gaps. State that the teammate must check \`team_task_list\`, claim with the current revision, and complete the task.
 - \`description\`: short roster label; defaults to the assignment prefix.
 - \`model\`: optional \`{ providerID, id, variant }\`.
-- \`result_schema\`: optional JSON Schema. Tell the teammate to return only JSON matching it; then call \`team_result\`.
+- \`result_schema\`: optional JSON Schema. Tell the teammate to pass its structured result as the \`result\` value on each \`team_task_update(action:"complete")\` call (not as a stringified final reply); then call \`team_result\` to read the stored payload.
 - \`worktree: true\`: isolated Git worktree. Tell the teammate to commit before reporting, and clean up explicitly.
 - \`seed_context: true\`: capped text-only parent excerpt. Not a fork; do not rely on tool calls or files being copied.
 
 ## Task board
 
-- Workflow: \`team_task_list\` -> \`team_task_get\` -> \`team_task_update(action:"claim", revision)\` -> work -> \`team_task_update(action:"complete", revision)\`.
+- Workflow: \`team_task_list\` -> \`team_task_get\` -> \`team_task_update(action:"claim", revision)\` -> work -> \`team_task_update(action:"complete", revision)\` (schema-bearing members also pass \`result\`).
 - Every mutation needs the task \`generation\` and current \`revision\`.
-- Assigning a task with \`reassign\` wakes the new owner (and a completion wakes the owner of a newly-ready task) when \`wakeOnTaskReady\` is enabled, which is the default. For unowned ready tasks, send a message when a teammate should act on them.
+- Assigning a ready task (create with \`owner\`, or \`reassign\`) wakes the new owner, and a completion wakes the owner of a newly-ready dependent, when \`wakeOnTaskReady\` is enabled (the default). Blocked tasks can be pre-assigned: they stay pending with an owner, wake on unblock, and only that owner (or the lead) may claim them. For unowned ready tasks, send a message when a teammate should act on them.
 - Write scopes are advisory, not locks. Split write work into disjoint scopes.
 
 ## Messaging and waiting
@@ -61,7 +61,7 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 - \`team_send\` stores before delivery and supports \`queue\` or \`steer\`.
 - Messages are user-role prompts, not a native agent-message channel. Delivery is acceptance-based.
 - Task changes generally do not wake agents, except owner notifications on assignment/unblock. Use \`team_send\` when another member must act.
-- \`team_wait\` with a predicate (\`until\`) blocks until that condition holds and reports \`satisfied\`. Plain \`team_wait\` is not a completion guarantee; re-read the roster/tasks or wait again.
+- \`team_wait\` with a predicate (\`until\`) blocks until that exact condition holds and reports \`satisfied\` (\`member_idle\` = inactive only; \`all_idle\` = every non-removed member inactive, failed/empty never satisfies; \`task_completed\` = completed only; \`all_tasks_completed\` needs a non-empty board; timeout always means \`satisfied: false\`). Plain \`team_wait\` is not a completion guarantee; re-read the roster/tasks or wait again.
 - On a predicate timeout, do not blindly re-wait: call \`team_task_list\`, find the incomplete task and its owner (check the owner's roster status and the task's \`updatedAt\` — a frequent failure is a finished artifact whose task was never marked complete, often with the owner already idle), then nudge the owner with \`team_send\` to complete it, complete/reassign it yourself as lead, or synthesize from the artifacts that exist.
 - Do not poll in a loop from a teammate; end the turn and let a follow-up wake it.
 
@@ -73,10 +73,10 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 
 ## Results and usage
 
-- \`team_result\` reads the last assistant reply and validates it against \`result_schema\`.
-- A member with a \`result_schema\` cannot complete its task until its latest reply validates; the lead completing on its behalf is the override.
+- \`team_result\` returns the structured payload stored from the member's latest completion (\`source: "completion_payload"\`, validated when supplied); if none was stored, it reads and validates the last assistant reply (\`source: "last_reply"\`).
+- A member with a \`result_schema\` completes its own task by passing a matching \`result\` value in the \`complete\` call itself — completing without it fails \`RESULT_INVALID\` with the task unchanged, so retry with a corrected result at the same revision. The lead completing on its behalf without a payload remains the unconditional override; a lead-supplied payload is validated against the owner's schema and stored on the owner.
 - Without a schema, it still returns text and parses JSON when possible.
-- \`team_list\` exposes cached \`cost\`, \`tokens\`, \`budgetExceeded\`, and \`hasResultSchema\`.
+- \`team_list\` exposes cached \`cost\`, \`tokens\`, \`budgetExceeded\`, \`hasResultSchema\`, and \`hasStoredResult\`.
 - \`maxMemberCostUsd\` can fail/interrupt an over-budget member and refuse new sends. Usage is a cache, not billing.
 
 ## Worktrees
@@ -94,7 +94,7 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 
 ## Safety and cleanup
 
-- Destructive actions are lead-only and permission-gated through the model tools.
+- Destructive actions are lead-only and permission-gated through the model tools. The RPC/TUI path asserts the same configured \`team\` permissions, but the RPC host has no caller identity: anyone with server access who knows a teamID (the lead session ID, shown in summaries) can act as lead under the default allow policy — treat server access as the boundary there.
 - \`team_remove\` keeps child sessions/worktrees unless explicitly told to delete them.
 - \`team_disband\` deletes shared team state; sessions and worktrees are opt-in cleanup.
 - Removed names stay reserved. Inspect retained messages before resending after a crash.

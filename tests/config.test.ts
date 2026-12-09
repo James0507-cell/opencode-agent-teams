@@ -82,6 +82,39 @@ describe("configuration", () => {
     expect(config.defaultDelivery).toBe("steer");
   });
 
+  test("reports unknown keys, coercions, clamps, and invalid values once each", () => {
+    const warnings: string[] = [];
+    const config = readConfig(
+      {
+        typoKey: 1,
+        maxMembers: 99999,
+        waitTimeoutMs: "soon",
+        maxTasks: "12",
+        enabled: "yes" as unknown,
+        defaultDelivery: "pigeon" as unknown,
+      },
+      (warning) => warnings.push(warning),
+    );
+    expect(config.maxMembers).toBe(32);
+    expect(config.waitTimeoutMs).toBe(DEFAULT_CONFIG.waitTimeoutMs);
+    expect(config.maxTasks).toBe(12);
+    expect(config.enabled).toBe(true);
+    expect(config.defaultDelivery).toBe(DEFAULT_CONFIG.defaultDelivery);
+    expect(warnings).toEqual([
+      'unknown option "typoKey" ignored',
+      '"enabled" must be a boolean; using default true',
+      '"maxMembers" adjusted from 99999 to 32 (allowed 1-32)',
+      '"maxTasks" coerced from string to 12',
+      '"defaultDelivery" must be "steer" or "queue"; using "queue"',
+      '"waitTimeoutMs" is not finite; using default 30000',
+    ]);
+
+    // Clean options produce no warnings.
+    const clean: string[] = [];
+    readConfig({ maxMembers: 4, enabled: true }, (w) => clean.push(w));
+    expect(clean).toEqual([]);
+  });
+
   test("assertEnabled rejects a disabled configuration", () => {
     expect(() =>
       assertEnabled({ ...DEFAULT_CONFIG, enabled: false } as TeamConfig),

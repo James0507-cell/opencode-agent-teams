@@ -24,7 +24,7 @@ send({ teamID, to, message }): { found, state?, messageID? }
 - `found: false` is a normal result for reads and after disband; the RPC never creates a team.
 - The DTO has `schemaVersion: 1`, bounded members (50, active first), tasks (100, active first), warnings (20), truncated descriptions/subjects (160 chars), and no message bodies or task descriptions.
 - Input/output use Standard Schemas derived from Effect Schema; the server validates both.
-- `state` is read-only. The action methods wrap the same `TeamService` operations as the model tools and do not assert tool permissions; the TUI shows confirmation dialogs. Anyone with server access can call them, so treat server access as the authorization boundary.
+- `state` is read-only. The action methods wrap the same `TeamService` operations as the model tools and, when a permission handler is injected (production wiring passes the host permission service), assert the same `team` resources (`interrupt`/`remove`/`disband`/`send`) against the lead session before acting — configured deny/ask policies therefore gate RPC like tools. The RPC host exposes no caller identity, however: `teamID` is the lead session ID and is broadcast in summaries, so under the default allow policy anyone with server access who knows a `teamID` can act as lead. Treat server access as the authorization boundary; the TUI confirmations are a UI safeguard, not authentication.
 
 Clients can call them through the generated client:
 
@@ -52,7 +52,7 @@ The dialog:
 - resolves the current session from `ui.router.current()` (falling back to the active tab), then computes the root session with `context.data.session.root(sessionID)`;
 - requests the compact state over RPC;
 - polls every 2 seconds and refreshes on `session.status`/`session.idle` events, but skips the re-render entirely when the polled payload is identical to what is on screen (and the header clock, in fixed-width `HH:MM:SS`, only advances when the payload changes) — an idle dialog does not repaint on poll;
-- shows a header (title/generation, refresh time), a stats strip (running capacity, task doing/todo/done counts, message count with queued highlighted), member rows with status glyphs/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings, in a height-bounded scroll area;
+- shows a header (title/generation, refresh time), a stats strip (occupied/limit capacity with running count, task doing/todo/done counts, message count with queued highlighted), member rows with status glyphs/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings, in a height-bounded scroll area;
 - provides keyboard controls while open:
 
 | Key | Action |
@@ -110,4 +110,6 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 - No live event stream for the dialog: it polls plus event-triggered refresh.
 - The TUI shows retained message counts only.
 - A remote server may host multiple locations; the dialog passes the root session's location with every RPC call.
-- The control RPC methods are not permission-gated; confirmations are a UI safeguard, and server access is the authorization boundary.
+- The control RPC methods assert configured `team` permissions when the host permission handler is injected, but the RPC host has no caller identity: under the default allow policy, anyone with server access who knows a `teamID` (the lead session ID, broadcast in summaries) can act as lead. Confirmations are a UI safeguard, and server access remains the authorization boundary.
+- Interrupt, remove, disband, and message flows close the dialog for their nested host dialogs and reopen it in a `finally` (including on RPC failure, with the error toast shown over the reopened dialog); selection is preserved across the remount. Closing with `q`/`esc` works even while an action is busy and suppresses the reopen. The selected member row is scrolled into view on navigation. Nested-flow reopen/confirm/scroll behavior needs live-terminal QA (no Solid render harness in tests).
+- Suppressing TUI entry points when `enabled: false` depends on the host propagating plugin options to the TUI part (`context.options`); the server part is disabled regardless, so worst case the dialog opens and reports RPC unavailable.

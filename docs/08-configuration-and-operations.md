@@ -23,7 +23,9 @@ Add the plugin to a project or global `opencode.jsonc`:
       "options": {
         "maxMembers": 8,
         "maxTasks": 256,
-        "maxMessages": 200
+        "maxMessages": 200,
+        "maxMemberCostUsd": 0,
+        "wakeOnTaskReady": true
       }
     }
   ]
@@ -36,7 +38,7 @@ Reload OpenCode (`/reload`) or let the config watcher pick it up. The plugin dir
 
 ## 2. Options
 
-All options are optional. Invalid types fall back to defaults; numeric values are clamped.
+All options are optional. Invalid types fall back to defaults; numeric values are clamped. Unknown keys, coercions, clamps, and invalid values are reported once at startup (config warnings plus an effective-config line), and a bare-string plugin registration (no options object) silently gets defaults — register with an options object to configure. State and locks are single-process: do not run two OpenCode servers against the same project expecting coordinated writes (whole-record writes are last-writer-wins across processes); there is no cross-process CAS or storage etag in the host storage API.
 
 | Option | Type | Default | Range | Meaning |
 |---|---|---|---|---|
@@ -101,7 +103,7 @@ Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`
 - **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.
 - **No transfer:** a team cannot be transferred to another lead. Disband and create a new team.
 
-Reads never resume work. After a restart, surviving members are reconciled from session evidence (busy members stay `running`), confirmed-missing sessions are removed, and queued messages are not replayed. Inspect queued messages with `team_message_list` and resend with `team_send`.
+Reads never resume work. After a restart, surviving members are reconciled from session evidence (busy members stay `running`), confirmed-missing sessions are removed, and queued messages are not replayed. Inspect queued messages with `team_message_list` and retry them with `team_send({ retry_id })` (same stable prompt ID).
 
 ---
 
@@ -116,7 +118,8 @@ Reads never resume work. After a restart, surviving members are reconciled from 
 | Lead-only action rejected | `TEAM_LEAD_ONLY` | A teammate called spawn/interrupt/remove/disband/reassign. Use the lead session. |
 | Removed session denied | `NOT_A_TEAM_MEMBER` | The member was removed or the session is not in the team. Spawn a new teammate. |
 | Agent rejected | `AGENT_NOT_SUBAGENT` | The chosen agent is primary-only. Use mode `subagent` or `all`. |
-| Team is full | `TEAM_FULL` | `maxMembers` active members. Remove a member or raise the cap. |
+| Agent cannot use team tools | `AGENT_MISSING_TEAM_TOOLS` | The agent's ruleset denies part of the required teammate workflow (`team_list`, `team_send`, `team_message_list`, `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` and their `team` actions). Empty/`ask` rulesets pass (host prompts at call time). |
+| Team is full | `TEAM_FULL` (with `{occupied, limit}` details) | `maxMembers` occupied slots (every non-removed member, including finished/failed). Remove a member or raise the cap. `NAME_EXHAUSTED` is a different failure: no default `agent-N` name is free. |
 | Name rejected | `MEMBER_NAME_TAKEN` | Names are unique, including removed members. Choose another name. |
 | Stale task update | `TASK_STALE_REVISION` | Re-read the task and pass its current generation and revision; details include `currentRevision`. |
 | Stale generation | `TEAM_GENERATION_CHANGED` / `TASK_GENERATION_MISMATCH` | The team was disbanded/re-created or the task belongs to an old incarnation. Re-read the roster/task. |
@@ -126,7 +129,7 @@ Reads never resume work. After a restart, surviving members are reconciled from 
 | Empty description rejected | `INVALID_ARGUMENT` | Optional descriptions may be empty; required text, names, and IDs may not. |
 | Task cannot be claimed | `TASK_BLOCKED` | A `blocked_by` dependency is not completed. Wait for the owner to complete it. |
 | Spawn persistence failed | `SPAWN_STORE_FAILED` | The child session could not be recorded; the plugin attempted to remove it. Retry after checking storage. |
-| Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed`. Inspect it with `team_message_list` and resend if needed. |
+| Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed` (or stays `queued` with `storedStatus` in details). Inspect it with `team_message_list` and retry with `team_send({ retry_id })`. |
 | Wait returns immediately | — | `team_wait` wakes on the next event, including `running`; call it again for the next status. |
 | Seeded context is missing or short | — | `seed_context` only copies user/assistant text within `maxSeedContextChars`; earlier messages are dropped and marked. Tool calls, files, and reasoning are never copied. |
 | Status looks stale | — | Status is event-driven. Durable sequences prevent regressions, not delivery lag. |
@@ -146,6 +149,6 @@ team/<leadSessionID>
 
 The record contains the roster, tasks, and retained messages. `team_disband` removes the key and clears the in-memory index. Deleting the lead session also removes the key. Removing an individual member keeps a tombstone; it does not delete the team key.
 
-Storage values are not encrypted. Do not store secrets in task descriptions or messages. Message history is capped by `maxMessages`; queued messages are never pruned. A seeded parent-context excerpt is sent to the child's model but is not written to plugin storage; only `seededContext` and `contextSeedChars` metadata are kept.
+Storage values are not encrypted. Do not store secrets in task descriptions or messages. Terminal message history is capped by `maxMessages`; queued messages are never pruned (effective retention is max(queued, cap)), and deleted tasks/removed members are retained until disband. A seeded parent-context excerpt is sent to the child's model but is not written to plugin storage; only `seededContext` and `contextSeedChars` metadata are kept.
 
 There is no migration command. `normalizeTeam` validates nested records, drops invalid entries, fills defaults, and recomputes ID counters. `schemaVersion` remains `1`; a future incompatible change needs an explicit migration.

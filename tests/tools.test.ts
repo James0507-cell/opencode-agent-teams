@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config";
 import { TeamService } from "../src/service";
 import { MemoryTeamStore } from "../src/store";
@@ -128,7 +128,9 @@ describe("team tools", () => {
     });
     expect(spawned.team.members).toBeUndefined();
     expect(spawned.team.lead).toBeUndefined();
-    expect(spawned.team.warnings).toBeUndefined();
+    // Warnings ride along on mutation results so the actor causing an
+    // overlap sees it without a follow-up team_list.
+    expect(spawned.team.warnings).toEqual([]);
 
     const created = parse(
       await call("team_task_create", { subject: "Review diff" }),
@@ -347,6 +349,117 @@ describe("team tools", () => {
     expect(completed.task.status).toBe("completed");
   });
 
+  test("unexpected errors are wrapped in the INTERNAL envelope", async () => {
+    class ThrowingStore extends MemoryTeamStore {
+      override async list(): Promise<never> {
+        throw new Error("storage exploded");
+      }
+    }
+    const runtime = new FakeRuntime();
+    const store = new ThrowingStore();
+    const config = { ...DEFAULT_CONFIG };
+    const service = new TeamService({ store, runtime, config, now: () => 100 });
+    const tools = new Map<string, ToolDefinition>();
+    registerTeamTools(
+      { add: (tool) => tools.set(tool.name, tool) },
+      service,
+      config,
+      { assert: async () => {} } as never,
+    );
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = parse(
+        await tools.get("team_list")!.execute({}, toolContext("ses_lead")),
+      );
+      expect(result.ok).toBe(false);
+      expect(result.error.code).toBe("INTERNAL");
+      expect(result.error.details.cause).toContain("storage exploded");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("passes a completion result payload through and reads it back", async () => {
+    const { tools, call } = setup();
+
+    // The payload accepts any JSON value (no object-only restriction).
+    const updateInput = tools.get("team_task_update")?.input as {
+      properties: Record<string, { type?: string }>;
+    };
+    expect(updateInput.properties.result).toBeDefined();
+    expect(updateInput.properties.result?.type).toBeUndefined();
+
+    const spawned = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Return a summary",
+        result_schema: {
+          type: "object",
+          required: ["summary"],
+          properties: { summary: { type: "string" } },
+        },
+      }),
+    );
+    expect(spawned.ok).toBe(true);
+    const memberID = spawned.member.sessionID as string;
+
+    const created = parse(
+      await call("team_task_create", { subject: "Summarize" }),
+    );
+    const claimed = parse(
+      await call(
+        "team_task_update",
+        {
+          id: "task-1",
+          generation: created.task.generation,
+          revision: 1,
+          action: "claim",
+        },
+        memberID,
+      ),
+    );
+    expect(claimed.ok).toBe(true);
+
+    const invalid = parse(
+      await call(
+        "team_task_update",
+        {
+          id: "task-1",
+          generation: created.task.generation,
+          revision: 2,
+          action: "complete",
+          result: { summary: 42 },
+        },
+        memberID,
+      ),
+    );
+    expect(invalid.ok).toBe(false);
+    expect(invalid.error.code).toBe("RESULT_INVALID");
+
+    const completed = parse(
+      await call(
+        "team_task_update",
+        {
+          id: "task-1",
+          generation: created.task.generation,
+          revision: 2,
+          action: "complete",
+          result: { summary: "done" },
+        },
+        memberID,
+      ),
+    );
+    expect(completed.ok).toBe(true);
+    expect(completed.task.status).toBe("completed");
+
+    const result = parse(await call("team_result", { name: "reviewer" }));
+    expect(result.ok).toBe(true);
+    expect(result.valid).toBe(true);
+    expect(result.json).toEqual({ summary: "done" });
+    expect(result.source).toBe("completion_payload");
+    expect(result.taskID).toBe("task-1");
+  });
+
   test("lists and reads stored messages, including queued ones", async () => {
     const { store, service, call } = setup();
     const reviewer = parse(
@@ -471,7 +584,7 @@ describe("team tools", () => {
     expect(runtime.removedSessions).toContain(second.member.sessionID);
   });
 
-  test("bounds list payloads while preserving full reads", async () => {
+  test("bounds list descriptions while preserving full arrays and reads", async () => {
     const { call } = setup();
     const description = "x".repeat(400);
     const scopes = Array.from({ length: 12 }, (_, index) => `src/${index}`);
@@ -489,14 +602,42 @@ describe("team tools", () => {
     );
     expect(brief.description).toHaveLength(240);
     expect(brief.descriptionTruncated).toBe(true);
-    expect(brief.writeScopes).toHaveLength(10);
-    expect(brief.writeScopesTruncated).toBe(true);
+    // Dependency/scope arrays are returned in full so list output can be
+    // fed back into edits without silently dropping entries.
+    expect(brief.writeScopes).toHaveLength(12);
+    expect(brief.writeScopesTruncated).toBeUndefined();
+    expect(brief.blockedByTruncated).toBeUndefined();
 
     const read = parse(
       await call("team_task_get", { id: created.task.id }),
     );
     expect(read.task.description).toBe(description);
     expect(read.task.writeScopes).toHaveLength(12);
+  });
+
+  test("team_send retry_id resends under the same stable prompt id", async () => {
+    const { runtime, call } = setup();
+    const reviewer = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    runtime.prompts.length = 0;
+    runtime.acceptThenThrowNextPrompt = true;
+
+    const first = parse(
+      await call("team_send", { to: "reviewer", message: "check this" }),
+    );
+    expect(first.ok).toBe(false);
+    expect(first.error.code).toBe("MESSAGE_DELIVERY_FAILED");
+    const firstPromptID = runtime.prompts[0]?.id;
+
+    const retried = parse(
+      await call("team_send", { retry_id: first.error.details.messageID }),
+    );
+    expect(retried.ok).toBe(true);
+    expect(retried.retried).toBe(true);
+    expect(retried.to).toBe("reviewer");
+    expect(runtime.prompts).toHaveLength(2);
+    expect(runtime.prompts[1]?.id).toBe(firstPromptID);
   });
 
   test("truncates long message text in list mode but not by ID", async () => {
