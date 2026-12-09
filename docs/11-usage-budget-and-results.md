@@ -33,14 +33,14 @@ Configuration:
 |---|---|---|---|
 | `maxMemberCostUsd` | `0` | 0–1,000,000 | Per-member cost cap. `0` disables the guard. |
 
-Behavior when a usage event reports `cost >= maxMemberCostUsd`:
+One consequence applies on every discovery path (live usage event, hydrate, resync) — enforcement is centralized in a single `enforceBudget` step:
 
-1. Mark the member `budgetExceeded` and record a `lastError`.
-2. If the member is `starting`/`running`, set it to `failed` and interrupt the session (outside the team lock).
+1. Mark the member `budgetExceeded` and record a `lastError` cap message.
+2. If the member is `starting`/`running`, set it to `failed` and interrupt the session (outside the team lock). An `inactive` member keeps its status (flag + error only). A failed interrupt is appended to the cap error (`Interrupt failed: ...`) so it is visible in summaries, not just logged.
 3. Refuse future `team_send` work with `MEMBER_BUDGET_EXCEEDED`.
 4. The lead can still inspect tasks/messages/results, raise the cap, or remove/disband.
 
-The cap is recomputed from persisted cost and the current cap on hydrate/resync: raising the cap clears a stale flag, and lowering it re-arms the guard. A budget-failed member stays `failed` with its cap error through the interrupt event. The cap is checked on usage events and reconciliation, not before every model token; a single in-flight turn can slightly exceed the cap before the interrupt lands.
+Usage merges are monotonic: stale usage events/snapshots never lower a member's cached cost or token counters, so a late low reading cannot un-trip the guard. Raising the cap (or disabling it) clears a stale flag through the same reconciliation on the next refresh; lowering it re-arms and enforces immediately. `team_list` and the RPC/TUI state DTO compute `budgetExceeded` live from cached cost against the configured cap (when the cap is known to the projection), so surfaces agree. A budget-failed member stays `failed` with its cap error through the interrupt event. The cap is checked on usage events and reconciliation, not before every model token; a single in-flight turn can slightly exceed the cap before the interrupt lands.
 
 ---
 

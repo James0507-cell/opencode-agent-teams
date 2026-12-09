@@ -6,11 +6,12 @@
  * `TeamRecord` and returns a compact JSON DTO with a stable schema version.
  */
 import { writeScopeWarnings } from "./task-board";
-import type {
-  MemberStatus,
-  ModelRef,
-  TaskStatus,
-  TeamRecord,
+import {
+  memberOverBudget,
+  type MemberStatus,
+  type ModelRef,
+  type TaskStatus,
+  type TeamRecord,
 } from "./types";
 
 /** Bump only together with a documented DTO migration. */
@@ -117,6 +118,12 @@ export interface TeamState {
 export interface TeamStateOptions {
   /** Config `maxMembers`; omitted by callers that only have the record. */
   maxMembers?: number;
+  /**
+   * Config `maxMemberCostUsd`. When provided, `budgetExceeded` is computed
+   * live from cached cost (matching `team_list`); when omitted, the
+   * persisted flag is projected as-is.
+   */
+  maxMemberCostUsd?: number;
 }
 
 const TASK_STATUS_ORDER: Readonly<Record<TaskStatus, number>> = {
@@ -182,7 +189,13 @@ export function projectTeamState(
         ...(member.worktreeBranch
           ? { worktreeBranch: member.worktreeBranch }
           : {}),
-        ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
+        ...(options.maxMemberCostUsd !== undefined
+          ? memberOverBudget(member.cost, options.maxMemberCostUsd)
+            ? { budgetExceeded: true }
+            : {}
+          : member.budgetExceeded
+            ? { budgetExceeded: true }
+            : {}),
       };
     });
 

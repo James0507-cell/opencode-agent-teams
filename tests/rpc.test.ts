@@ -28,6 +28,35 @@ function member(
 }
 
 describe("team state RPC handler", () => {
+  test("threads the cost cap into live budget computation", async () => {
+    const store = new MemoryTeamStore();
+    const team = createTeamRecord("ses_lead", "Alpha team", 1_000, "gen1");
+    team.members = [
+      {
+        name: "worker",
+        sessionID: "ses_worker",
+        agent: "general",
+        description: "worker",
+        status: "running",
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        cost: 0.05,
+      },
+    ];
+    await store.put(team);
+
+    const capped = createTeamStateHandler(store, {
+      maxMembers: 8,
+      maxMemberCostUsd: 0.01,
+    });
+    const withCap = await capped({ teamID: "ses_lead" });
+    expect(withCap.state?.members[0]?.budgetExceeded).toBe(true);
+
+    const uncapped = createTeamStateHandler(store, { maxMembers: 8 });
+    const withoutCap = await uncapped({ teamID: "ses_lead" });
+    expect(withoutCap.state?.members[0]?.budgetExceeded).toBeUndefined();
+  });
+
   test("returns a versioned projection for an existing team", async () => {
     const store = new MemoryTeamStore();
     const team = createTeamRecord(
