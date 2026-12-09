@@ -237,9 +237,28 @@ export interface TeamSummary {
   }>;
 }
 
+export type WaitUntil =
+  | "any"
+  | "all_idle"
+  | "member_idle"
+  | "task_completed"
+  | "all_tasks_completed";
+
+export interface WaitOptions {
+  timeoutMs?: number;
+  /** Condition that ends the wait. Defaults to `"any"` (first team activity). */
+  until?: WaitUntil;
+  /** Teammate name for `until: "member_idle"`. */
+  member?: string;
+  /** Task ID for `until: "task_completed"`. */
+  taskId?: string;
+}
+
 export interface WaitResult {
   timedOut: boolean;
   aborted: boolean;
+  /** True when the requested `until` condition held when the wait returned. */
+  satisfied?: boolean;
   team: TeamSummary;
 }
 

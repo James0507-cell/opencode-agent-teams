@@ -49,7 +49,9 @@ import {
   type TeamTask,
   type TokenUsage,
   type UpdateTaskInput,
+  type WaitOptions,
   type WaitResult,
+  type WaitUntil,
 } from "./types";
 
 const MAX_ASSIGNMENT_LENGTH = 100_000;
@@ -641,13 +643,32 @@ export class TeamService {
 
   async wait(
     actorSessionID: string,
-    timeoutMs: number | undefined,
+    timeoutMsOrOptions: number | WaitOptions | undefined,
     signal?: AbortSignal,
   ): Promise<WaitResult> {
-    const requestedTimeout = optionalInteger(timeoutMs, "timeoutMs", {
+    const options: WaitOptions =
+      typeof timeoutMsOrOptions === "object" && timeoutMsOrOptions !== null
+        ? timeoutMsOrOptions
+        : { timeoutMs: timeoutMsOrOptions };
+    const requestedTimeout = optionalInteger(options.timeoutMs, "timeoutMs", {
       min: 1,
       max: 300_000,
     });
+    const until: WaitUntil =
+      optionalEnum(
+        options.until,
+        ["any", "all_idle", "member_idle", "task_completed", "all_tasks_completed"] as const,
+        "until",
+      ) ?? "any";
+    const memberName =
+      until === "member_idle"
+        ? requireString(options.member, "member", { maxLength: 32 })
+        : undefined;
+    const taskID =
+      until === "task_completed"
+        ? requireString(options.taskId, "taskId", { maxLength: 128 })
+        : undefined;
+
     const knownTeamID = this.sessionIndex.get(actorSessionID);
     const initialVersion =
       knownTeamID !== undefined
@@ -658,11 +679,80 @@ export class TeamService {
       300_000,
       Math.max(1_000, requestedTimeout ?? this.config.waitTimeoutMs),
     );
-    const version =
-      initialVersion !== undefined && knownTeamID === team.id
-        ? initialVersion
-        : this.notifier.version(team.id);
-    const outcome = await this.notifier.wait(team.id, timeout, signal, version);
+
+    // Validate predicate targets up front so a typo fails immediately
+    // instead of burning the whole timeout.
+    if (memberName !== undefined && !team.members.some((m) => m.name === memberName)) {
+      throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${memberName}".`);
+    }
+    if (taskID !== undefined && !findTask(team, taskID)) {
+      throw new TeamError("TASK_NOT_FOUND", `Task "${taskID}" not found.`);
+    }
+
+    if (until === "any") {
+      const version =
+        initialVersion !== undefined && knownTeamID === team.id
+          ? initialVersion
+          : this.notifier.version(team.id);
+      const outcome = await this.notifier.wait(team.id, timeout, signal, version);
+      const current = await this.reloadWaitTeam(team, actorSessionID);
+      return {
+        timedOut: outcome === "timeout",
+        aborted: outcome === "aborted",
+        satisfied: outcome === "signaled",
+        team: this.summary(current),
+      };
+    }
+
+    // Predicate wait: loop on notifier wakes inside this call until the
+    // condition holds, the deadline passes, or the caller aborts. Elapsed
+    // time uses the real clock (the injected domain clock may be frozen).
+    const startedAt = Date.now();
+    let current = team;
+    for (;;) {
+      if (this.waitSatisfied(current, until, memberName, taskID)) {
+        return {
+          timedOut: false,
+          aborted: false,
+          satisfied: true,
+          team: this.summary(current),
+        };
+      }
+      const remaining = timeout - (Date.now() - startedAt);
+      if (remaining <= 0) {
+        return {
+          timedOut: true,
+          aborted: false,
+          satisfied: false,
+          team: this.summary(current),
+        };
+      }
+      const version = this.notifier.version(team.id);
+      const outcome = await this.notifier.wait(team.id, remaining, signal, version);
+      current = await this.reloadWaitTeam(team, actorSessionID);
+      if (outcome === "aborted") {
+        return {
+          timedOut: false,
+          aborted: true,
+          satisfied: false,
+          team: this.summary(current),
+        };
+      }
+      if (outcome === "timeout") {
+        return {
+          timedOut: true,
+          aborted: false,
+          satisfied: this.waitSatisfied(current, until, memberName, taskID),
+          team: this.summary(current),
+        };
+      }
+    }
+  }
+
+  private async reloadWaitTeam(
+    team: TeamRecord,
+    actorSessionID: string,
+  ): Promise<TeamRecord> {
     const current = await this.store.get(team.id);
     if (!current) {
       throw new TeamError("TEAM_NOT_FOUND", `Team "${team.id}" no longer exists.`);
@@ -674,11 +764,39 @@ export class TeamService {
       );
     }
     this.assertTeamActor(current, actorSessionID);
-    return {
-      timedOut: outcome === "timeout",
-      aborted: outcome === "aborted",
-      team: this.summary(current),
-    };
+    return current;
+  }
+
+  private waitSatisfied(
+    team: TeamRecord,
+    until: WaitUntil,
+    memberName: string | undefined,
+    taskID: string | undefined,
+  ): boolean {
+    switch (until) {
+      case "member_idle": {
+        const member = team.members.find((m) => m.name === memberName);
+        return (
+          member !== undefined &&
+          (member.status === "inactive" ||
+            member.status === "failed" ||
+            member.status === "removed")
+        );
+      }
+      case "all_idle":
+        return team.members.every(
+          (m) => m.status !== "starting" && m.status !== "running",
+        );
+      case "task_completed": {
+        const task = findTask(team, taskID ?? "");
+        // Deleted is terminal: the task can never complete, so stop waiting.
+        return task?.status === "completed" || task?.status === "deleted";
+      }
+      case "all_tasks_completed":
+        return visibleTasks(team).every((t) => t.status === "completed");
+      default:
+        return false;
+    }
   }
 
   async listMessages(

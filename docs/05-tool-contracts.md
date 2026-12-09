@@ -192,18 +192,22 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `timeout_ms` | integer | no | 1,000–300,000 ms. Defaults to config `waitTimeoutMs`. |
+| `until` | enum | no | `any` (default), `all_idle`, `member_idle`, `task_completed`, or `all_tasks_completed`. Predicate waits loop internally until the condition holds, the deadline passes, or the call is aborted. |
+| `member` | string | for `member_idle` | Teammate name to watch. Unknown names fail immediately with `MEMBER_NOT_FOUND`. |
+| `task_id` | string | for `task_completed` | Task to watch. Unknown IDs fail immediately with `TASK_NOT_FOUND`. |
 
 ### Result
 
 ```json
-{ "ok": true, "timedOut": false, "aborted": false, "team": { "...": "..." } }
+{ "ok": true, "timedOut": false, "aborted": false, "satisfied": true, "team": { "...": "..." } }
 ```
 
 ### Semantics
 
 - Event-driven; no polling.
-- Wakes on member status change, message delivery, or task mutation.
-- Resolves on timeout with `timedOut: true`.
+- With `until: "any"` (default), wakes on the next member status change, message delivery, or task mutation.
+- With a predicate `until`, unrelated events do not end the call; it returns with `satisfied: true` only when the condition held (`member_idle`: member `inactive`/`failed`/`removed`; `all_idle`: no member `starting`/`running`; `task_completed`: task `completed` or terminal `deleted`; `all_tasks_completed`: every visible task `completed`). If the condition already holds, it returns immediately.
+- Resolves on timeout with `timedOut: true`, `satisfied: false`.
 - Honors the tool context's abort signal; an abort resolves with `timedOut: false`, `aborted: true`.
 - Returns a fresh team summary either way.
 - If the team is disbanded while waiting, returns `TEAM_NOT_FOUND`.
@@ -211,7 +215,7 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 
 ### Notes
 
-The current implementation waits on any team event, not only the caller's inbox. A teammate may wake on another member's event. A future version can add per-member inbox filtering.
+The current implementation waits on team-wide activity, not only the caller's inbox. A teammate may wake on another member's event. A future version can add per-member inbox filtering.
 
 ### Errors
 

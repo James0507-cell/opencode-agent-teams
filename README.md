@@ -220,11 +220,11 @@ Researcher:
   team_send({ to: "lead", message: "Auth inventory complete; 7 entry points." })
 
 Lead:
-  team_wait({ timeout_ms: 60000 })   // wakes on the next event; repeat as needed
+  team_wait({ until: "all_tasks_completed", timeout_ms: 300000 })  // blocks in one call until done
   team_list({})
 ```
 
-`team_wait` is any-event: a single call may return when a teammate starts running. Repeat the wait (or check the task board) until the work is complete.
+By default `team_wait` is any-event: a single call may return when a teammate starts running. Pass `until` (`member_idle`, `all_idle`, `task_completed`, `all_tasks_completed`) to block inside that one call until the condition holds; the result's `satisfied` flag says whether it did. Prefer a predicate wait when the lead's next step depends on completion.
 
 For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The child runs in its own branch/worktree, `team_list` shows the path, and the teammate is told to commit before reporting. Merge whatever you want from that branch manually; cleanup stays explicit.
 

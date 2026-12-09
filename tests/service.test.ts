@@ -400,6 +400,128 @@ describe("team service", () => {
     expect(result.team.members[0]?.status).toBe("inactive");
   });
 
+  test("predicate wait for a member loops past unrelated events", async () => {
+    const { service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+
+    let resolved = false;
+    const waiting = service
+      .wait("ses_lead", {
+        timeoutMs: 1000,
+        until: "member_idle",
+        member: "reviewer",
+      })
+      .then((result) => {
+        resolved = true;
+        return result;
+      });
+
+    // An unrelated member going idle wakes the notifier but must not end
+    // the predicate wait.
+    await service.handleEvent({
+      type: "session.idle",
+      data: { sessionID: writer.member.sessionID },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(resolved).toBe(false);
+
+    await service.handleEvent({
+      type: "session.idle",
+      data: { sessionID: reviewer.member.sessionID },
+    });
+    const result = await waiting;
+    expect(resolved).toBe(true);
+    expect(result.satisfied).toBe(true);
+    expect(result.timedOut).toBe(false);
+    expect(
+      result.team.members.find((m) => m.name === "reviewer")?.status,
+    ).toBe("inactive");
+  });
+
+  test("predicate wait returns immediately when already satisfied", async () => {
+    const { service } = setup();
+    const spawned = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    await service.interrupt("ses_lead", "reviewer");
+
+    const result = await service.wait("ses_lead", {
+      timeoutMs: 1000,
+      until: "member_idle",
+      member: "reviewer",
+    });
+    expect(result.satisfied).toBe(true);
+    expect(result.timedOut).toBe(false);
+    expect(spawned.member.name).toBe("reviewer");
+  });
+
+  test("predicate wait for all_tasks_completed resolves after the last completion", async () => {
+    const { service } = setup();
+    const member = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const first = await service.createTask("ses_lead", { subject: "One" });
+    const second = await service.createTask("ses_lead", { subject: "Two" });
+    const claimed = await service.updateTask(member.member.sessionID, {
+      id: first.task.id,
+      revision: first.task.revision,
+      action: "claim",
+    });
+    await service.updateTask(member.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+    });
+
+    const waiting = service.wait("ses_lead", {
+      timeoutMs: 1000,
+      until: "all_tasks_completed",
+    });
+    const claimedSecond = await service.updateTask(member.member.sessionID, {
+      id: second.task.id,
+      revision: second.task.revision,
+      action: "claim",
+    });
+    await service.updateTask(member.member.sessionID, {
+      id: claimedSecond.task.id,
+      revision: claimedSecond.task.revision,
+      action: "complete",
+    });
+
+    const result = await waiting;
+    expect(result.satisfied).toBe(true);
+    expect(result.timedOut).toBe(false);
+    expect(result.team.tasks).toMatchObject({ total: 2, completed: 2 });
+  });
+
+  test("predicate wait validates targets and times out cleanly", async () => {
+    const { service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+
+    await expect(
+      service.wait("ses_lead", { until: "member_idle", member: "ghost" }),
+    ).rejects.toMatchObject({ code: "MEMBER_NOT_FOUND" });
+    await expect(
+      service.wait("ses_lead", { until: "task_completed", taskId: "task-99" }),
+    ).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+
+    const timedOut = await service.wait("ses_lead", {
+      timeoutMs: 1000,
+      until: "all_idle",
+    });
+    expect(timedOut.timedOut).toBe(true);
+    expect(timedOut.satisfied).toBe(false);
+  });
+
   test("interrupts a teammate as lead", async () => {
     const { runtime, service } = setup();
     const spawned = await service.spawn("ses_lead", {

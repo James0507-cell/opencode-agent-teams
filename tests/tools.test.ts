@@ -549,6 +549,29 @@ describe("team tools", () => {
     expect(read.task.description).toBe(description);
   });
 
+  test("team_wait accepts an until predicate and reports satisfaction", async () => {
+    const { call } = setup();
+    const spawned = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    await call(
+      "team_interrupt",
+      { to: "reviewer", generation: spawned.team.generation },
+    );
+
+    const waited = parse(
+      await call("team_wait", {
+        until: "member_idle",
+        member: "reviewer",
+        timeout_ms: 1000,
+      }),
+    );
+    expect(waited.ok).toBe(true);
+    expect(waited.satisfied).toBe(true);
+    expect(waited.timedOut).toBe(false);
+    expect(waited.team.members[0].status).toBe("inactive");
+  });
+
   test("disbands through the tool and interrupts active members", async () => {
     const { runtime, store, permissions, call } = setup();
     const spawned = parse(

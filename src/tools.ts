@@ -128,7 +128,21 @@ const WAIT_INPUT: Record<string, unknown> = {
       type: "integer",
       minimum: 1000,
       maximum: 300000,
-      description: "How long to wait for the next team activity. Defaults to the configured timeout.",
+      description: "How long to wait before returning timedOut. Defaults to the configured timeout.",
+    },
+    until: {
+      type: "string",
+      enum: ["any", "all_idle", "member_idle", "task_completed", "all_tasks_completed"],
+      description:
+        "Condition that ends the wait. 'any' (default) returns on the next team activity; the others loop internally until the condition holds or the timeout passes, returning satisfied=true only when it held.",
+    },
+    member: {
+      type: "string",
+      description: "Teammate name for until='member_idle'.",
+    },
+    task_id: {
+      type: "string",
+      description: "Task ID for until='task_completed'.",
     },
   },
   additionalProperties: false,
@@ -500,19 +514,26 @@ export function registerTeamTools(
   editor.add({
     name: "team_wait",
     description:
-      "Wait for the next team event (member status change, message, or task mutation) or a timeout. Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted.",
+      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that condition holds. Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied.",
     input: WAIT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
         const result = await service.wait(
           context.sessionID,
-          typeof input.timeout_ms === "number" ? input.timeout_ms : undefined,
+          {
+            timeoutMs:
+              typeof input.timeout_ms === "number" ? input.timeout_ms : undefined,
+            until: input.until,
+            member: input.member,
+            taskId: input.task_id,
+          },
           context.signal,
         );
         return {
           ok: true,
           timedOut: result.timedOut,
           aborted: result.aborted,
+          satisfied: result.satisfied ?? false,
           team: result.team,
         };
       }),
