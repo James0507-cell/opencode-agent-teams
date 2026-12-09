@@ -90,6 +90,15 @@ export interface TeamServiceOptions {
   newGeneration?: () => string;
 }
 
+/** Premises of a result-schema completion gate, captured pre-lock. */
+interface CompletionGateToken {
+  readonly taskID: string;
+  readonly revision: number;
+  readonly generation: string;
+  readonly memberSessionID: string;
+  readonly resultSchema: Record<string, unknown>;
+}
+
 export class TeamService {
   private readonly store: TeamStore;
   private readonly runtime: TeamRuntime;
@@ -1428,18 +1437,93 @@ export class TeamService {
   }
 
   /**
-   * Completion gate: a member with a `result_schema` may only complete a
-   * task when its latest reply validates. The lead completing someone
-   * else's task is an explicit override and is not gated.
+   * Completion gate premises captured on the pre-lock snapshot: the exact
+   * task/revision/owner/schema the outside-lock reply validation ran
+   * against. `undefined` means the completion is not gated on this snapshot
+   * (lead override, no schema, or a premise the task board will reject
+   * authoritatively under the lock), so no reply validation runs at all.
    */
-  private async assertCompletableResult(
+  private completionGateToken(
     team: TeamRecord,
     actorSessionID: string,
-  ): Promise<void> {
+    taskID: string,
+    revision: number,
+    generation: string | undefined,
+  ): CompletionGateToken | undefined {
     const member = team.members.find(
       (item) => item.sessionID === actorSessionID && item.status !== "removed",
     );
-    if (!member?.resultSchema) return;
+    if (!member?.resultSchema) return undefined;
+    const task = findTask(team, taskID);
+    if (!task) return undefined;
+    if (task.generation !== team.generation) return undefined;
+    if (generation !== undefined && generation !== task.generation) {
+      return undefined;
+    }
+    if (
+      task.revision !== revision ||
+      task.status !== "in_progress" ||
+      task.owner?.sessionID !== actorSessionID ||
+      !dependenciesSatisfied(task, team.tasks)
+    ) {
+      return undefined;
+    }
+    return {
+      taskID,
+      revision,
+      generation: task.generation,
+      memberSessionID: actorSessionID,
+      resultSchema: member.resultSchema,
+    };
+  }
+
+  /**
+   * Revalidate gate premises on the committing snapshot inside the lock. A
+   * task/owner/revision mismatch simply falls through so the task board
+   * throws its authoritative CAS/owner error; a changed result schema
+   * blocks completion outright. The validated reply text itself is fetched
+   * outside the lock (see `assertCompletableResult`); it cannot change
+   * while this member's own tool call is in flight.
+   */
+  private assertCompletionGateStillValid(
+    current: TeamRecord,
+    token: CompletionGateToken,
+  ): void {
+    const task = findTask(current, token.taskID);
+    if (
+      !task ||
+      task.revision !== token.revision ||
+      task.generation !== token.generation ||
+      task.status !== "in_progress" ||
+      task.owner?.sessionID !== token.memberSessionID
+    ) {
+      return;
+    }
+    const member = current.members.find(
+      (item) => item.sessionID === token.memberSessionID && item.status !== "removed",
+    );
+    if (!member) return;
+    if (
+      !member.resultSchema ||
+      JSON.stringify(member.resultSchema) !== JSON.stringify(token.resultSchema)
+    ) {
+      throw new TeamError(
+        "RESULT_INVALID",
+        `Teammate "${member.name}"'s result schema changed since its reply was validated; the task remains in progress.`,
+        { errors: [{ path: "", message: "Result schema changed since validation." }] },
+      );
+    }
+  }
+
+  /**
+   * Completion gate: a member with a `result_schema` may only complete a
+   * task when its latest reply validates. The lead completing someone
+   * else's task is an explicit override and is not gated. Runs outside the
+   * team lock against a snapshot member; `updateTask` couples it to the
+   * specific task/revision via `completionGateToken`.
+   */
+  private async assertCompletableResult(member: TeamMember): Promise<void> {
+    if (!member.resultSchema) return;
     const text = await this.runtime.getLastAssistantText(member.sessionID);
     if (!text) {
       throw new TeamError(
@@ -1497,13 +1581,27 @@ export class TeamService {
 
     const team = await this.resolveTeam(actorSessionID, false);
     const expectedGeneration = team.generation;
-    if (action === "complete") {
-      await this.assertCompletableResult(team, actorSessionID);
+    // Couple the gate to this exact task: the reply is only fetched and
+    // validated when the snapshot already shows this actor owning the task
+    // at this revision; otherwise the locked task board below produces the
+    // authoritative error (not found / stale revision / forbidden / ...).
+    const gateToken =
+      action === "complete"
+        ? this.completionGateToken(team, actorSessionID, id, revision, generation)
+        : undefined;
+    if (gateToken) {
+      const member = team.members.find(
+        (item) => item.sessionID === gateToken.memberSessionID,
+      );
+      if (member) await this.assertCompletableResult(member);
     }
     const result = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
+      if (gateToken) {
+        this.assertCompletionGateStillValid(current, gateToken);
+      }
       const task = updateTask(
         current,
         {

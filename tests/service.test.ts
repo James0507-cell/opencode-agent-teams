@@ -1885,6 +1885,136 @@ describe("team service", () => {
     expect(completed.task.status).toBe("completed");
   });
 
+  test("completion gate defers to authoritative task errors", async () => {
+    const { runtime, service } = setup();
+    const schema = {
+      type: "object",
+      required: ["summary"],
+      properties: { summary: { type: "string" } },
+    };
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: schema,
+    });
+    const other = await service.spawn("ses_lead", {
+      name: "other",
+      task: "Other work",
+    });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    const pending = await service.createTask("ses_lead", { subject: "Later" });
+    // No valid reply anywhere below: previously RESULT_INVALID masked the
+    // real task errors; the gate must not run for these calls at all.
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: 42 }),
+    );
+
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: "task-999",
+        revision: 1,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    // Another member completing the reviewer's task is forbidden (the other
+    // member has no schema, so this also proves the gate did not run).
+    await expect(
+      service.updateTask(other.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_FORBIDDEN" });
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: pending.task.id,
+        revision: pending.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_NOT_IN_PROGRESS" });
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision - 1,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_STALE_REVISION" });
+
+    // The eligible completion is still gated by the invalid reply.
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+  });
+
+  test("completion gate revalidates task premises under the lock", async () => {
+    const { runtime, service } = setup();
+    const schema = {
+      type: "object",
+      required: ["summary"],
+      properties: { summary: { type: "string" } },
+    };
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: schema,
+    });
+    await service.spawn("ses_lead", { name: "other", task: "Other work" });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "done" }),
+    );
+
+    let release!: () => void;
+    runtime.lastReplyGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const completing = service.updateTask(reviewer.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.lastReplyRequests >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.lastReplyRequests).toBe(1);
+
+    // The reply fetch runs outside the lock: lead operations still proceed,
+    // and reassigning the task invalidates the gate's revision premise.
+    await service.createTask("ses_lead", { subject: "Meanwhile" });
+    await service.updateTask("ses_lead", {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "reassign",
+      owner: "other",
+    });
+
+    runtime.lastReplyGate = undefined;
+    release();
+    await expect(completing).rejects.toMatchObject({
+      code: "TASK_STALE_REVISION",
+    });
+    const after = await service.getTask("ses_lead", claimed.task.id);
+    expect(after.task.status).toBe("in_progress");
+    expect(after.task.owner?.name).toBe("other");
+  });
+
   test("validates schemas with $id and rejects async schemas", async () => {
     const { runtime, store, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
