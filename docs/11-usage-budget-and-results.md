@@ -70,6 +70,8 @@ The cap is recomputed from persisted cost and the current cap on hydrate/resync:
 
 `team_list` member entries expose `hasResultSchema` so the lead knows whether to expect validated JSON.
 
+The same validation gates task completion: when a schema-bearing member calls `team_task_update({ action: "complete" })`, its latest reply is validated first. A missing/invalid reply fails with `RESULT_INVALID` (with `details.errors`) and the task stays `in_progress`. The lead completing on the member's behalf is an explicit override and is not gated.
+
 ---
 
 ## 4. What is intentionally not stored

@@ -1685,6 +1685,93 @@ describe("team service", () => {
     expect(unparseable.errors?.[0]?.message).toContain("not valid JSON");
   });
 
+  test("completion gate blocks a schema member whose reply is invalid", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+        additionalProperties: false,
+      },
+    });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+
+    // No reply yet: gated.
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+
+    // Invalid reply: gated, task stays in progress at the same revision.
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: 42 }),
+    );
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({
+      code: "RESULT_INVALID",
+      details: { errors: [{ path: "/summary" }] },
+    });
+    const afterGate = await service.getTask("ses_lead", created.task.id);
+    expect(afterGate.task.status).toBe("in_progress");
+    expect(afterGate.task.revision).toBe(claimed.task.revision);
+
+    // The lead may still complete on the member's behalf (explicit override).
+    const leadCompleted = await service.updateTask("ses_lead", {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+    });
+    expect(leadCompleted.task.status).toBe("completed");
+  });
+
+  test("completion gate passes once the reply validates", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+        additionalProperties: false,
+      },
+    });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "done" }),
+    );
+
+    const completed = await service.updateTask(reviewer.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+    });
+    expect(completed.task.status).toBe("completed");
+  });
+
   test("validates schemas with $id and rejects async schemas", async () => {
     const { runtime, store, service } = setup();
     const reviewer = await service.spawn("ses_lead", {

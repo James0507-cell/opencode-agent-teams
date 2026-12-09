@@ -528,6 +528,8 @@ Every mutation increments `revision` by one. A stale revision or generation fail
 
 When `wakeOnTaskReady` is enabled (default), a successful `reassign` to a teammate and a `complete` that unblocks an owned dependent deliver a durable `team_send` wake-up to that owner after the mutation commits; the result then includes `notified: ["<name>", ...]`. Delivery failures are logged and do not roll back the mutation. The acting member is never sent a self-message.
 
+**Completion gate:** when the acting member was spawned with a `result_schema`, `complete` first validates the member's latest assistant reply against that schema. A missing or invalid reply fails with `RESULT_INVALID` (including `details.errors`) and leaves the task `in_progress` at the same revision. The lead completing another member's task is an explicit override and is not gated.
+
 ### Errors
 
 `TASK_NOT_FOUND`, `TASK_GENERATION_MISMATCH`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_HAS_DEPENDENTS`, `TASK_HAS_ACTIVE_DEPENDENTS`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`.

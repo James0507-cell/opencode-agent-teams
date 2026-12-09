@@ -1245,35 +1245,56 @@ export class TeamService {
       };
     }
 
+    const validation = this.validateStructuredText(member, text);
+    return {
+      name: member.name,
+      sessionID: member.sessionID,
+      text,
+      ...(validation.parsed !== undefined ? { json: validation.parsed } : {}),
+      valid: validation.valid,
+      ...(validation.errors ? { errors: validation.errors } : {}),
+    };
+  }
+
+  /**
+   * Validate a teammate's last reply against its spawn-time JSON Schema.
+   * Shared by `team_result` reporting and the completion gate in
+   * `updateTask`, so both agree on what "valid" means.
+   */
+  private validateStructuredText(
+    member: TeamMember,
+    text: string,
+  ): {
+    parsed: unknown | undefined;
+    valid: boolean;
+    errors?: TeamResult["errors"];
+  } {
+    const schema = member.resultSchema;
+    if (!schema) return { parsed: parseJsonText(text), valid: true };
+    const parsed = parseJsonText(text);
     if (parsed === undefined) {
       return {
-        name: member.name,
-        sessionID: member.sessionID,
-        text,
+        parsed: undefined,
         valid: false,
         errors: [{ path: "", message: "Result is not valid JSON." }],
       };
     }
-
     let validate;
     try {
-      if (member.resultSchema.$async === true) {
+      if (schema.$async === true) {
         throw new Error("async schemas are not supported");
       }
-      validate = ajv.compile(member.resultSchema);
+      validate = ajv.compile(schema);
     } catch (error) {
       throw new TeamError(
         "INVALID_RESULT_SCHEMA",
-        `Teammate "${name}" has an invalid result schema.`,
+        `Teammate "${member.name}" has an invalid result schema.`,
         { cause: String(error) },
       );
     }
     const valid = validate(parsed) === true;
     return {
-      name: member.name,
-      sessionID: member.sessionID,
-      text,
-      json: parsed,
+      parsed,
       valid,
       ...(valid
         ? {}
@@ -1284,6 +1305,37 @@ export class TeamService {
             })),
           }),
     };
+  }
+
+  /**
+   * Completion gate: a member with a `result_schema` may only complete a
+   * task when its latest reply validates. The lead completing someone
+   * else's task is an explicit override and is not gated.
+   */
+  private async assertCompletableResult(
+    team: TeamRecord,
+    actorSessionID: string,
+  ): Promise<void> {
+    const member = team.members.find(
+      (item) => item.sessionID === actorSessionID && item.status !== "removed",
+    );
+    if (!member?.resultSchema) return;
+    const text = await this.runtime.getLastAssistantText(member.sessionID);
+    if (!text) {
+      throw new TeamError(
+        "RESULT_INVALID",
+        `Teammate "${member.name}" has no assistant reply to validate against its result schema; the task remains in progress.`,
+        { errors: [{ path: "", message: "No assistant reply yet." }] },
+      );
+    }
+    const validation = this.validateStructuredText(member, text);
+    if (!validation.valid) {
+      throw new TeamError(
+        "RESULT_INVALID",
+        `Teammate "${member.name}"'s latest reply does not match its result schema; the task remains in progress. Fix the reply and try completing again.`,
+        { errors: validation.errors ?? [] },
+      );
+    }
   }
 
   async updateTask(
@@ -1325,6 +1377,9 @@ export class TeamService {
 
     const team = await this.resolveTeam(actorSessionID, false);
     const expectedGeneration = team.generation;
+    if (action === "complete") {
+      await this.assertCompletableResult(team, actorSessionID);
+    }
     const result = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
