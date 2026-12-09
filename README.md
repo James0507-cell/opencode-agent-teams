@@ -153,7 +153,7 @@ OpenCode's default agent policy allows every action (`*`/`*`). Custom `team` act
 | `team_task_list` | All members | List/filter tasks; long descriptions are truncated. |
 | `team_task_get` | All members | Read one task at its current revision. |
 | `team_task_update` | Claim: any member; others: owner/lead; reassign: lead | Claim, complete, release, reopen, edit, reassign, delete. |
-| `team_result` | All members | Read a teammate's last reply; validate it when the member has a `result_schema`. |
+| `team_result` | All members | Read a teammate's stored completion payload when present, otherwise its last reply; validated when the member has a `result_schema`. |
 
 Tool inputs use `snake_case` (for example `blocked_by`, `write_scopes`, `timeout_ms`). The nested `model` object follows OpenCode's `Model.Ref` shape (`providerID`, `id`, `variant`). Results use a compact JSON envelope:
 

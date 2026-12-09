@@ -57,6 +57,7 @@ export default Plugin.define({
         createTeamRpcHandlers(store, service, {
           maxMembers: config.maxMembers,
           permission: ctx.permission as unknown as PermissionLike,
+          maxMemberCostUsd: config.maxMemberCostUsd,
         }),
       );
       disposeRpc = () => registration.dispose();

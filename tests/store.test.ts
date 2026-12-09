@@ -128,6 +128,47 @@ describe("team store", () => {
     expect(normalized?.nextMessageNumber).toBe(8);
   });
 
+  test("normalizes stored completion results and drops malformed envelopes", () => {
+    const memberWith = (storedResult: unknown) => ({
+      id: "ses_lead",
+      leadSessionID: "ses_lead",
+      members: [
+        {
+          name: "reviewer",
+          sessionID: "ses_reviewer",
+          agent: "general",
+          storedResult,
+        },
+      ],
+    });
+
+    // Any JSON value survives, including null/0/false (envelope distinguishes
+    // an explicit payload from an absent one).
+    for (const value of [{ summary: "done" }, ["a"], "text", 0, false, null]) {
+      const normalized = normalizeTeam(
+        memberWith({ value, taskID: "task-1", completedAt: 42 }),
+      );
+      expect(normalized?.members[0]?.storedResult).toEqual({
+        value,
+        taskID: "task-1",
+        completedAt: 42,
+      });
+    }
+
+    // Malformed envelopes drop whole; the member itself is kept.
+    for (const bad of [
+      { taskID: "task-1", completedAt: 42 },
+      { value: { summary: "done" }, completedAt: 42 },
+      { value: { summary: "done" }, taskID: "task-1" },
+      { value: undefined, taskID: "task-1", completedAt: 42 },
+      "not-an-object",
+    ]) {
+      const normalized = normalizeTeam(memberWith(bad));
+      expect(normalized?.members).toHaveLength(1);
+      expect(normalized?.members[0]?.storedResult).toBeUndefined();
+    }
+  });
+
   test("rejects a future schema version and dedupes legacy records", () => {
     expect(
       normalizeTeam({

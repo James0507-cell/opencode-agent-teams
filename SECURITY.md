@@ -21,8 +21,8 @@ Include the affected version, a minimal reproduction, the impact, and any sugges
 
 ## Shared workspace
 
-- All members share one working directory. `writeScopes` is advisory and is **not** a filesystem lock, sandbox, or security boundary.
-- There is no worktree isolation, merge automation, or filesystem lock in this release.
+- By default all members share one working directory. `writeScopes` is advisory and is **not** a filesystem lock, sandbox, or security boundary.
+- `team_spawn({ worktree: true })` opts a teammate into an isolated Git worktree (separate checkout and branch); that is workload separation, not a security boundary — the child session still runs with the server's OS permissions. There is no merge automation or filesystem lock; branches are recorded on the member but never deleted by the plugin.
 - A teammate can read and write any path its agent permissions allow. Review diffs and use disjoint scopes for write-heavy work.
 
 ## Data stored

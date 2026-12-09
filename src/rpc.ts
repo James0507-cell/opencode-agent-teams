@@ -31,11 +31,19 @@ const TeamStateMemberSchema = Schema.Struct({
   name: Schema.String,
   sessionID: Schema.String,
   agent: Schema.String,
+  model: Schema.optionalKey(
+    Schema.Struct({
+      providerID: Schema.String,
+      id: Schema.String,
+      variant: Schema.optionalKey(Schema.String),
+    }),
+  ),
   status: MemberStatus,
   description: Schema.String,
   descriptionTruncated: Schema.optionalKey(Schema.Boolean),
   cost: Schema.optionalKey(Schema.Number),
   worktree: Schema.optionalKey(Schema.String),
+  worktreeBranch: Schema.optionalKey(Schema.String),
   budgetExceeded: Schema.optionalKey(Schema.Boolean),
 });
 
@@ -69,6 +77,7 @@ export const TeamStateSchema = Schema.Struct({
   tasks: Schema.Array(TeamStateTaskSchema),
   capacity: Schema.Struct({
     running: Schema.Number,
+    occupied: Schema.optionalKey(Schema.Number),
     limit: Schema.Union([Schema.Number, Schema.Null]),
   }),
   taskCounts: Schema.Struct({
@@ -199,6 +208,8 @@ export type TeamStateStore = Pick<TeamStore, "get">;
 export interface TeamStateHandlerOptions {
   /** Config `maxMembers`, surfaced as `capacity.limit`. */
   maxMembers?: number;
+  /** Config `maxMemberCostUsd`, used to compute `budgetExceeded` live. */
+  maxMemberCostUsd?: number;
   /**
    * When provided, destructive RPC actions assert the same `team`
    * permissions as the model tools (session = teamID/lead session).
@@ -222,7 +233,10 @@ export function createTeamStateHandler(
     if (!team) return { found: false };
     return {
       found: true,
-      state: projectTeamState(team, { maxMembers: options.maxMembers }),
+      state: projectTeamState(team, {
+        maxMembers: options.maxMembers,
+        maxMemberCostUsd: options.maxMemberCostUsd,
+      }),
     };
   };
 }
