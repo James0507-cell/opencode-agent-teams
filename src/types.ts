@@ -320,8 +320,14 @@ export const WAIT_TIMEOUT_MAX_MS = 300_000;
  * Retention bounds (#30): oldest deleted-task tombstones past this count are
  * evicted entirely (task IDs come from a monotonic counter, so eviction can
  * never recycle an ID), and removed-member tombstones past this count are
- * evicted into `TeamRecord.reservedNames` so their names stay reserved.
- * Queued messages are bounded per target by `maxMessages` at send time.
+ * evicted into `TeamRecord.reservedNames` so their names stay reserved —
+ * but only once their session was actually deleted (no worktree or pending
+ * session deletion owed). Tombstones for deliberately retained sessions are
+ * kept past this bound so the record (and thus the startup orphan sweep)
+ * never treats the kept session as an orphan; they leave only when the user
+ * deletes the session (e.g. a repeat `team_remove` with `delete_session`)
+ * or the team is disbanded. Queued messages are bounded per target by
+ * `maxMessages` at send time.
  */
 export const MAX_DELETED_TASKS_RETAINED = 100;
 export const MAX_REMOVED_MEMBERS_RETAINED = 50;

@@ -3398,23 +3398,42 @@ export class TeamService {
    * moving their names into `reservedNames` so names are never recycled.
    * Members still owing cleanup (pending session deletion or a worktree not
    * yet removed) are never evicted — their record is retry inventory.
+   * Deliberately retained sessions (`sessionDeleted` not true) are likewise
+   * never evicted (#43): eviction discards the `sessionID`, and the next
+   * startup's orphan sweep would then treat the kept session as unrecorded
+   * and delete it. Such tombstones stay until the user deletes the session
+   * (e.g. a repeat `team_remove` with `delete_session`) or the team is
+   * disbanded. Eviction is oldest-`removedAt` first (falling back to
+   * `createdAt`, then original array order for ties).
    */
   private pruneRemovedMembers(team: TeamRecord): boolean {
-    const evictable = team.members.filter(
-      (member) =>
-        member.status === "removed" &&
-        !member.sessionDeletePending &&
-        member.worktree === undefined,
-    );
+    const evictable = team.members
+      .map((member, index) => ({ member, index }))
+      .filter(
+        ({ member }) =>
+          member.status === "removed" &&
+          member.sessionDeleted === true &&
+          !member.sessionDeletePending &&
+          member.worktree === undefined,
+      )
+      .sort((a, b) => {
+        const aRemovedAt = a.member.removedAt ?? a.member.createdAt;
+        const bRemovedAt = b.member.removedAt ?? b.member.createdAt;
+        if (aRemovedAt !== bRemovedAt) return aRemovedAt - bRemovedAt;
+        if (a.member.createdAt !== b.member.createdAt) {
+          return a.member.createdAt - b.member.createdAt;
+        }
+        return a.index - b.index;
+      });
     if (evictable.length <= MAX_REMOVED_MEMBERS_RETAINED) return false;
-    const evictIDs = new Set(
-      evictable
-        .slice(0, evictable.length - MAX_REMOVED_MEMBERS_RETAINED)
-        .map((member) => member.sessionID),
+    const evict = evictable.slice(
+      0,
+      evictable.length - MAX_REMOVED_MEMBERS_RETAINED,
     );
+    const evictIDs = new Set(evict.map(({ member }) => member.sessionID));
     const names = new Set(team.reservedNames ?? []);
-    for (const member of team.members) {
-      if (evictIDs.has(member.sessionID)) names.add(member.name);
+    for (const { member } of evict) {
+      names.add(member.name);
     }
     team.members = team.members.filter(
       (member) => !evictIDs.has(member.sessionID),
