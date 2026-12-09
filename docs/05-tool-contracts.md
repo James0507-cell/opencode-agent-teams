@@ -340,9 +340,9 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 - Always attempts to interrupt the member; an interrupt failure is reported in `interruptError` and removal still proceeds.
 - Sets `status: "removed"` and `removedAt`.
-- Releases the member's in-progress tasks to `pending`, clears the owner, and increments each task revision.
+- Releases the member's owned tasks (in-progress and pending pre-assigned alike) to `pending`, clears the owner, and increments each task revision.
 - Marks queued messages addressed to the member as `failed`.
-- Leaves the child session intact unless `delete_session: true`; a deletion failure is reported in `sessionDeleteError`.
+- Leaves the child session intact unless `delete_session: true`; a deletion failure is reported in `sessionDeleteError` and recorded as pending (`sessionDeletePending`) on the tombstone. Repeating `team_remove` for an already-removed member retries owed cleanup (pending session deletion, a session deletion requested now, or worktree removal) and fails `MEMBER_NOT_FOUND` once nothing is owed; successful deletion sets `sessionDeleted`.
 - Leaves the recorded worktree intact unless `remove_worktree: true`. On success the path is reported in `worktreeRemoved` and cleared from the member record. Removal is non-forced: a dirty worktree fails and the failure is reported in `worktreeRemoveError`; member removal still succeeds.
 - Without session deletion, an inbox item already admitted by the host may still run later; the plugin cannot cancel parked inbox items. Use `delete_session: true` when that matters.
 - The removed session fails every team tool with `NOT_A_TEAM_MEMBER`.
@@ -385,9 +385,9 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 ### Semantics
 
 - Attempts to interrupt every non-removed member; interrupt failures are collected in `errors`.
-- Deletes the team record: roster, tasks, and messages.
-- With `delete_sessions: true`, removes every child session and reports the names in `deletedSessions`; deletion failures go into `errors`.
-- With `remove_worktrees: true`, removes every recorded worktree once (including one left by an earlier `team_remove`), reports successes in `removedWorktrees`, and reports failures in `errors`. Removal is non-forced, so a dirty worktree is left in place. The team record is deleted after cleanup; a failed path is only in `errors` and must be removed manually, and cleanup is skipped if the signal aborts first.
+- Deletes the team record: roster, tasks, and messages — only after requested cleanup has run. Cleanup happens before the record is deleted, so an abort or cleanup failure leaves the record (and its session/worktree inventory) intact and the disband retryable; session deletion is idempotent (already-gone sessions count as deleted).
+- With `delete_sessions: true`, removes every child session not already deleted — including sessions of previously removed members that were kept — and reports the names in `deletedSessions`; deletion failures go into `errors`.
+- With `remove_worktrees: true`, removes every recorded worktree once (including one left by an earlier `team_remove`), reports successes in `removedWorktrees`, and reports failures in `errors`. Removal is non-forced, so a dirty worktree is left in place: when any session/worktree cleanup fails, the team record is kept and the call can be retried (after manually removing a permanently dirty worktree, or retrying disband without `remove_worktrees` to drop the worktree request). Aborting before the record delete likewise keeps the whole disband retryable.
 - Without session deletion, already-admitted inbox items may still run later; the plugin cannot cancel parked inbox items.
 - A later `team_list` from the lead returns an empty team; members lose access until spawned again.
 

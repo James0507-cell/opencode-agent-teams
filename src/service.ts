@@ -12,6 +12,7 @@ import {
   writeScopeWarnings,
 } from "./task-board";
 import { nextMemberName, validateMemberName } from "./names";
+import { canonicalPath, samePath } from "./paths";
 import { memberPrompt } from "./prompts";
 import {
   createTeamRecord,
@@ -118,7 +119,9 @@ export class TeamService {
     this.notifier = options.notifier ?? sharedTeamNotifier;
     this.now = options.now ?? (() => Date.now());
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1_000;
-    this.location = options.location;
+    this.location = options.location
+      ? canonicalPath(options.location)
+      : options.location;
     this.newGeneration = options.newGeneration ?? newGeneration;
   }
 
@@ -129,7 +132,7 @@ export class TeamService {
       if (
         this.location &&
         listed.location &&
-        listed.location !== this.location
+        !samePath(listed.location, this.location)
       ) {
         continue;
       }
@@ -142,7 +145,7 @@ export class TeamService {
   private async hydrateTeam(teamID: string): Promise<void> {
     const team = await this.store.get(teamID);
     if (!team) return;
-    if (this.location && team.location && team.location !== this.location) {
+    if (this.location && team.location && !samePath(team.location, this.location)) {
       return;
     }
     const legacyLocation =
@@ -357,6 +360,7 @@ export class TeamService {
     // block is unchanged from the previous all-in-lock implementation.
     let parentContext: string | undefined;
     let worktree: string | undefined;
+    let worktreeBranch: string | undefined;
     let created: { sessionID: string };
     try {
       // The handoff is optional and text-only. Never fail the spawn because the
@@ -387,6 +391,7 @@ export class TeamService {
             signal,
           );
           worktree = createdWorktree.directory;
+          worktreeBranch = createdWorktree.branch;
         } catch (error) {
           if (signal?.aborted) {
             throw new TeamError(
@@ -462,6 +467,7 @@ export class TeamService {
       },
       usageUpdatedAt: this.now(),
       ...(worktree ? { worktree } : {}),
+      ...(worktreeBranch ? { worktreeBranch } : {}),
       ...(requestedResultSchema
         ? { resultSchema: requestedResultSchema }
         : {}),
@@ -525,7 +531,15 @@ export class TeamService {
         ? await this.removeWorktreeBestEffort(worktree)
         : undefined;
       releaseReservation();
-      if (error instanceof TeamError) throw error;
+      if (error instanceof TeamError) {
+        // Preserve the typed failure, but do not swallow compensation errors.
+        throw new TeamError(error.code, error.message, {
+          ...error.details,
+          ...(worktree ? { worktree } : {}),
+          ...(sessionRemoveError ? { sessionRemoveError } : {}),
+          ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
+        });
+      }
       throw new TeamError(
         "SPAWN_STORE_FAILED",
         `Teammate "${name}" was created but could not be persisted; child-session and worktree cleanup was attempted.`,
@@ -1065,17 +1079,30 @@ export class TeamService {
     }
     const expectedGeneration = team.generation;
     this.requireLead(this.actorFor(team, actorSessionID));
-    const snapshot = this.findActiveMember(team, targetName);
+    const snapshot = team.members.find((item) => item.name === targetName);
     if (!snapshot) {
+      throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
+    }
+    // Re-removing an already-removed member is a cleanup retry: it is only
+    // allowed while cleanup is still owed (pending session deletion, a
+    // not-yet-deleted session requested now, or a worktree requested now).
+    const alreadyRemoved = snapshot.status === "removed";
+    const cleanupOwed =
+      snapshot.sessionDeletePending === true ||
+      (options?.deleteSession === true && !snapshot.sessionDeleted) ||
+      (options?.removeWorktree === true && snapshot.worktree !== undefined);
+    if (alreadyRemoved && !cleanupOwed) {
       throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
     }
 
     let interruptError: string | undefined;
-    try {
-      await this.runtime.interrupt(snapshot.sessionID, options?.signal);
-    } catch (error) {
-      // Removal is still correct when the session is already gone.
-      interruptError = String(error);
+    if (!alreadyRemoved) {
+      try {
+        await this.runtime.interrupt(snapshot.sessionID, options?.signal);
+      } catch (error) {
+        // Removal is still correct when the session is already gone.
+        interruptError = String(error);
+      }
     }
 
     throwIfAborted(options?.signal);
@@ -1089,10 +1116,16 @@ export class TeamService {
       const member = current.members.find(
         (item) => item.sessionID === snapshot.sessionID,
       );
-      if (!member || member.status === "removed") {
+      if (!member) {
         throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
       }
-      const cleanup = this.markMemberRemoved(current, member);
+      const cleanup =
+        member.status === "removed"
+          ? { releasedTasks: [] as string[], failedMessages: 0 }
+          : this.markMemberRemoved(current, member);
+      if (options?.deleteSession && !member.sessionDeleted) {
+        member.sessionDeletePending = true;
+      }
       current.updatedAt = this.now();
       await this.store.put(current);
       this.notifier.notify(current.id);
@@ -1136,10 +1169,34 @@ export class TeamService {
     }
 
     let sessionDeleteError: string | undefined;
-    if (options?.deleteSession && !options.signal?.aborted) {
+    if (
+      (options?.deleteSession || removed.member.sessionDeletePending) &&
+      !options?.signal?.aborted &&
+      !removed.member.sessionDeleted
+    ) {
       try {
-        await this.runtime.removeSession(removed.member.sessionID, options.signal);
+        await this.runtime.removeSession(removed.member.sessionID, options?.signal);
+        removed.member.sessionDeleted = true;
+        removed.member.sessionDeletePending = undefined;
+        const refreshed = await this.locks.run(team.id, async () => {
+          const current = await this.store.get(team.id);
+          if (!current) return undefined;
+          const member = current.members.find(
+            (item) => item.sessionID === removed.member.sessionID,
+          );
+          if (member && !member.sessionDeleted) {
+            member.sessionDeleted = true;
+            member.sessionDeletePending = undefined;
+            member.updatedAt = this.now();
+            current.updatedAt = this.now();
+            await this.store.put(current);
+          }
+          return this.summary(current);
+        });
+        if (refreshed) removed.summary = refreshed;
       } catch (error) {
+        // sessionDeletePending stays set in the tombstone record, so the
+        // deletion can be retried with team_remove or team_disband.
         sessionDeleteError = String(error);
       }
     }
@@ -1183,92 +1240,139 @@ export class TeamService {
     this.requireLead(this.actorFor(team, actorSessionID));
 
     const interrupted: string[] = [];
+    const interruptedNames = new Set<string>();
     const errors: string[] = [];
-
-    for (const member of team.members) {
-      if (member.status === "removed") continue;
-      try {
-        const result = await this.runtime.interrupt(
-          member.sessionID,
-          options?.signal,
-        );
-        if (result.interrupted) interrupted.push(member.name);
-      } catch (error) {
-        errors.push(`${member.name}: ${String(error)}`);
-      }
-    }
-
-    throwIfAborted(options?.signal);
-
-    const removed = await this.locks.run(team.id, async () => {
-      const current = await this.reload(team.id);
-      this.assertGeneration(current, expectedGeneration);
-      this.requireLead(this.actorFor(current, actorSessionID));
-      const members = [...current.members];
-      await this.store.remove(current.id);
-      this.forgetTeam(current);
-      this.notifier.notify(current.id);
-      return { teamID: current.id, members };
-    });
-
     const deletedSessions: string[] = [];
-    const interruptedNames = new Set(interrupted);
-    if (!options?.signal?.aborted) {
-      for (const member of removed.members) {
-        if (member.status === "removed") continue;
-        if (member.status !== "starting" && member.status !== "running") continue;
-        if (interruptedNames.has(member.name)) continue;
-        try {
-          await this.runtime.interrupt(member.sessionID, options?.signal);
-          interrupted.push(member.name);
-          interruptedNames.add(member.name);
-        } catch (error) {
-          errors.push(`${member.name}: ${String(error)}`);
-        }
-      }
-    }
-
-    if (options?.deleteSessions && !options.signal?.aborted) {
-      for (const member of removed.members) {
-        // A removed member's session was already deleted if requested, or is
-        // intentionally kept; disband must not report it as a failure.
-        if (member.status === "removed") continue;
-        try {
-          await this.runtime.removeSession(member.sessionID, options.signal);
-          deletedSessions.push(member.name);
-        } catch (error) {
-          errors.push(`${member.name}: ${String(error)}`);
-        }
-      }
-    }
-
     const removedWorktrees: string[] = [];
-    if (options?.removeWorktrees && !options.signal?.aborted) {
-      const seen = new Set<string>();
-      for (const member of removed.members) {
-        if (!member.worktree || seen.has(member.worktree)) continue;
-        if (options.signal?.aborted) break;
-        seen.add(member.worktree);
+    const seenWorktrees = new Set<string>();
+    const processed = new Set<string>();
+    let cleanupFailed = false;
+
+    const lockedSnapshot = async (): Promise<TeamMember[]> => {
+      return this.locks.run(team.id, async () => {
+        const current = await this.reload(team.id);
+        this.assertGeneration(current, expectedGeneration);
+        this.requireLead(this.actorFor(current, actorSessionID));
+        return [...current.members];
+      });
+    };
+
+    // Cleanup runs BEFORE the team record is deleted, so an abort or a
+    // cleanup failure leaves the record (the only inventory of sessions
+    // and worktrees to clean) intact and the disband retryable. Members
+    // spawned during cleanup are picked up by the delta loop, including
+    // a spawn whose commit lands inside the final locked delete (the
+    // delete re-checks inside the lock and loops back instead); a spawn
+    // committing after the delete fails its own generation revalidation
+    // against the gone record. Session deletion is idempotent (the
+    // runtime adapter treats not-found as success).
+    let pending = await lockedSnapshot();
+    for (;;) {
+      for (const member of pending) {
+        if (processed.has(member.sessionID)) continue;
+        processed.add(member.sessionID);
+        if (member.status === "removed") continue;
         try {
-          await this.runtime.removeWorktree(
-            member.worktree,
-            options.signal,
+          const result = await this.runtime.interrupt(
+            member.sessionID,
+            options?.signal,
           );
-          removedWorktrees.push(member.worktree);
+          if (result.interrupted && !interruptedNames.has(member.name)) {
+            interrupted.push(member.name);
+            interruptedNames.add(member.name);
+          }
         } catch (error) {
-          errors.push(`${member.name} worktree: ${String(error)}`);
+          errors.push(`${member.name}: ${String(error)}`);
         }
       }
-    }
+      throwIfAborted(options?.signal);
 
-    return {
-      teamID: removed.teamID,
-      members: removed.members.length,
-      interrupted,
-      deletedSessions,
-      removedWorktrees,
-      errors,
-    };
+      if (options?.deleteSessions) {
+        for (const member of pending) {
+          // Removed members are included: their sessions were deleted only
+          // if actually requested (sessionDeleted), never by assumption.
+          if (member.sessionDeleted) continue;
+          try {
+            await this.runtime.removeSession(member.sessionID, options.signal);
+            deletedSessions.push(member.name);
+          } catch (error) {
+            cleanupFailed = true;
+            errors.push(`${member.name}: ${String(error)}`);
+          }
+        }
+      }
+
+      if (options?.removeWorktrees) {
+        for (const member of pending) {
+          if (!member.worktree || seenWorktrees.has(member.worktree)) continue;
+          seenWorktrees.add(member.worktree);
+          try {
+            await this.runtime.removeWorktree(
+              member.worktree,
+              options.signal,
+            );
+            removedWorktrees.push(member.worktree);
+          } catch (error) {
+            cleanupFailed = true;
+            errors.push(`${member.name} worktree: ${String(error)}`);
+          }
+        }
+      }
+      throwIfAborted(options?.signal);
+
+      const next = await lockedSnapshot();
+      const delta = next.filter((item) => !processed.has(item.sessionID));
+      if (delta.length > 0) {
+        pending = delta;
+        continue;
+      }
+
+      if (cleanupFailed) {
+        // Session/worktree deletions failed: keep the record (the cleanup
+        // inventory) so the caller can retry disband. Interrupt failures
+        // alone do not block deletion.
+        return {
+          teamID: team.id,
+          members: next.length,
+          interrupted,
+          deletedSessions,
+          removedWorktrees,
+          errors,
+        };
+      }
+
+      // Final locked delete. A spawn whose commit lands between the last
+      // snapshot and this lock would otherwise be deleted uncleaned, so
+      // re-check inside the lock: late members loop back through cleanup
+      // instead of deleting. A spawn committing after the delete fails
+      // its own generation revalidation against the gone record.
+      const outcome = await this.locks.run(team.id, async () => {
+        const current = await this.reload(team.id);
+        this.assertGeneration(current, expectedGeneration);
+        this.requireLead(this.actorFor(current, actorSessionID));
+        const late = current.members.filter(
+          (item) => !processed.has(item.sessionID),
+        );
+        if (late.length > 0) return { deleted: false as const, late };
+        const members = [...current.members];
+        await this.store.remove(current.id);
+        this.forgetTeam(current);
+        this.notifier.notify(current.id);
+        return { deleted: true as const, members };
+      });
+      if (!outcome.deleted) {
+        pending = outcome.late;
+        continue;
+      }
+      return {
+        teamID: team.id,
+        members: outcome.members.length,
+        interrupted,
+        deletedSessions,
+        removedWorktrees,
+        errors,
+      };
+    }
   }
 
   async createTask(
@@ -1751,7 +1855,7 @@ export class TeamService {
       if (
         team.location !== undefined &&
         this.location !== undefined &&
-        team.location !== this.location
+        !samePath(team.location, this.location)
       ) {
         return;
       }
@@ -1860,7 +1964,7 @@ export class TeamService {
     const teams = await this.store.list();
     for (const team of teams) {
       if (signal?.aborted) return;
-      if (this.location && team.location && team.location !== this.location) {
+      if (this.location && team.location && !samePath(team.location, this.location)) {
         continue;
       }
       try {
@@ -2393,7 +2497,7 @@ export class TeamService {
       if (
         team.location !== undefined &&
         this.location !== undefined &&
-        team.location !== this.location
+        !samePath(team.location, this.location)
       ) {
         return;
       }
@@ -2517,7 +2621,8 @@ export class TeamService {
 
   private inLocation(team: TeamRecord): boolean {
     return (
-      this.location === undefined || team.location === this.location
+      this.location === undefined ||
+      (team.location !== undefined && samePath(team.location, this.location))
     );
   }
 
@@ -2532,7 +2637,10 @@ export class TeamService {
       return false;
     }
     const member = team.members.find((item) => item.sessionID === sessionID);
-    return member?.worktree !== undefined && member.worktree === this.location;
+    return (
+      member?.worktree !== undefined &&
+      samePath(member.worktree, this.location)
+    );
   }
 
   private assertGeneration(team: TeamRecord, expected: string): void {
@@ -2609,6 +2717,9 @@ export class TeamService {
         ...(this.isOverBudget(member) ? { budgetExceeded: true } : {}),
         hasResultSchema: member.resultSchema !== undefined,
         ...(member.worktree ? { worktree: member.worktree } : {}),
+        ...(member.worktreeBranch
+          ? { worktreeBranch: member.worktreeBranch }
+          : {}),
         ...(member.seededContext ? { seededContext: true } : {}),
         ...(member.contextSeedChars !== undefined
           ? { contextSeedChars: member.contextSeedChars }
@@ -2679,7 +2790,13 @@ function releaseSpawnReservation(
   if (set.size === 0) spawnReservations.delete(key);
 }
 
-function worktreeName(team: TeamRecord, memberName: string): string {
+/**
+ * Stable worktree directory name for a member. Sanitisation alone is not
+ * injective (`a-b` and `a--b` collapse to the same slug), so a short hash
+ * of the raw identity is appended to guarantee distinct names map to
+ * distinct directories.
+ */
+export function worktreeName(team: TeamRecord, memberName: string): string {
   const parts = [
     memberName,
     team.generation,
@@ -2688,7 +2805,18 @@ function worktreeName(team: TeamRecord, memberName: string): string {
     .map((part) => part.toLowerCase().replace(/[^a-z0-9]+/g, "-"))
     .map((part) => part.replace(/^-+|-+$/g, ""))
     .filter((part) => part.length > 0);
-  return `agent-teams-${parts.join("-") || "member"}`;
+  const hash = stableHash(`${memberName}|${team.generation}|${team.id}`);
+  return `agent-teams-${parts.join("-") || "member"}-h${hash}`;
+}
+
+/** Small deterministic FNV-1a hash, hex-encoded (8 chars). */
+function stableHash(value: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
 }
 
 function parseJsonText(text: string): unknown | undefined {
