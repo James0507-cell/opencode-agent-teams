@@ -739,7 +739,12 @@ export function registerTeamTools(
           writeScopes: input.write_scopes,
           owner: input.owner,
         });
-        return { ok: true, task: result.task, team: briefTeam(result.summary) };
+        return {
+          ok: true,
+          task: result.task,
+          team: briefTeam(result.summary),
+          ...(result.notified ? { notified: result.notified } : {}),
+        };
       });
     },
   });

@@ -8,6 +8,7 @@ All notable changes to this project are documented here.
 
 - Mutation tools (`team_spawn`, `team_send`, `team_interrupt`, `team_remove`, `team_task_create`, `team_task_update`) now return a brief team view (`teamID`, `generation`, `capacity`, task/message counts) instead of the full roster summary, keeping per-operation payloads proportional to the change. `team_list` and `team_wait` still return the full summary. See `docs/13-improvement-research.md`.
 - `team_wait` accepts an `until` predicate (`all_idle`, `member_idle`, `task_completed`, `all_tasks_completed`) that loops internally until the condition holds, instead of returning on the first team event; results now include `satisfied`.
+- New `wakeOnTaskReady` option (default `true`): `team_task_update` messages the owner when a lead assigns/reassigns a task to them or when a completion unblocks a task they own; the result lists `notified` members. Delivery failures are logged, not fatal.
 
 ## [0.3.0] — 2026-12-08
 

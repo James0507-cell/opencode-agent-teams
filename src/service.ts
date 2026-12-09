@@ -4,6 +4,7 @@ import { assertEnabled } from "./config";
 import { missingTeamTools } from "./agent-policy";
 import {
   createTask,
+  dependenciesSatisfied,
   findTask,
   taskSummary,
   updateTask,
@@ -1288,7 +1289,7 @@ export class TeamService {
   async updateTask(
     actorSessionID: string,
     input: UpdateTaskInput,
-  ): Promise<{ task: TeamTask; summary: TeamSummary }> {
+  ): Promise<{ task: TeamTask; summary: TeamSummary; notified?: string[] }> {
     const id = requireString(input.id, "id", { maxLength: 128 });
     const generation = optionalString(input.generation, "generation", {
       maxLength: 64,
@@ -1324,7 +1325,7 @@ export class TeamService {
 
     const team = await this.resolveTeam(actorSessionID, false);
     const expectedGeneration = team.generation;
-    return this.locks.run(team.id, async () => {
+    const result = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
@@ -1348,6 +1349,74 @@ export class TeamService {
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
     });
+    // Wake owners outside the lock (delivery takes the lock itself): the
+    // teammate a lead assigns work to may be idle and would otherwise
+    // never learn about it, and an owner blocked on the completed task
+    // can start as soon as it unblocks.
+    const notified = await this.notifyTaskOwners(
+      actorSessionID,
+      team.id,
+      action,
+      result.task,
+    );
+    return notified.length > 0 ? { ...result, notified } : result;
+  }
+
+  /**
+   * Store-before-deliver a wake-up to task owners affected by an assignment
+   * or an unblocking completion. Failures are logged, never fatal: the task
+   * mutation already committed and remains inspectable on the board.
+   */
+  private async notifyTaskOwners(
+    actorSessionID: string,
+    teamID: string,
+    action: UpdateTaskInput["action"],
+    task: TeamTask,
+  ): Promise<string[]> {
+    if (!this.config.wakeOnTaskReady) return [];
+    const targets = new Map<string, string>();
+    if (action === "reassign" && task.owner && task.owner.name !== "lead") {
+      targets.set(
+        task.owner.name,
+        `Task "${task.id}" (${task.subject}) was assigned to you at revision ${task.revision}. Run team_task_get for details, do the work, then complete it with team_task_update.`,
+      );
+    }
+    if (action === "complete") {
+      const current = await this.store.get(teamID);
+      if (current) {
+        for (const dependent of current.tasks) {
+          if (
+            dependent.blockedBy.includes(task.id) &&
+            dependent.owner &&
+            dependent.owner.name !== "lead" &&
+            dependent.status !== "completed" &&
+            dependent.status !== "deleted" &&
+            dependenciesSatisfied(dependent, current.tasks)
+          ) {
+            targets.set(
+              dependent.owner.name,
+              `Task "${dependent.id}" (${dependent.subject}) is now ready: its blockers are complete. Run team_task_get for details, then claim/complete it with team_task_update.`,
+            );
+          }
+        }
+      }
+    }
+    // A member that just acted (e.g. completed the blocker) already has
+    // the board in hand; team_send also rejects self-messages.
+    const actorName = (await this.store.get(teamID))?.members.find(
+      (m) => m.sessionID === actorSessionID,
+    )?.name;
+    const notified: string[] = [];
+    for (const [name, message] of targets) {
+      if (actorName === name) continue;
+      try {
+        await this.send(actorSessionID, { to: name, message });
+        notified.push(name);
+      } catch (error) {
+        console.error(`[agent-teams] could not notify ${name} about task ${task.id}`, error);
+      }
+    }
+    return notified;
   }
 
   async handleEvent(event: {

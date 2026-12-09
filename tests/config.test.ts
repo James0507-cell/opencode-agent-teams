@@ -14,6 +14,14 @@ describe("configuration", () => {
     expect(readConfig({ enabled: "false" }).enabled).toBe(true);
   });
 
+  test("accepts boolean wakeOnTaskReady and ignores invalid types", () => {
+    expect(readConfig({ wakeOnTaskReady: false }).wakeOnTaskReady).toBe(false);
+    expect(readConfig({ wakeOnTaskReady: true }).wakeOnTaskReady).toBe(true);
+    expect(readConfig({ wakeOnTaskReady: "true" }).wakeOnTaskReady).toBe(
+      DEFAULT_CONFIG.wakeOnTaskReady,
+    );
+  });
+
   test("clamps numeric options into safe ranges", () => {
     const low = readConfig({
       maxMembers: 0,

@@ -11,7 +11,7 @@ ${workspace}
 
 Use the names returned by team_spawn or team_list as owner values. The lead can reassign tasks; other members claim ready tasks themselves. The shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The lead must wait for required teammates before giving the final answer.
 
-Task changes do not wake agents. Use team_send when another agent needs to act on an update.`;
+Task changes generally do not wake agents; the exception is a notification when the lead assigns a task to you or a completion unblocks a task you own. Use team_send when another agent needs to act on an update.`;
 }
 
 export const PARENT_CONTEXT_LABEL =

@@ -11,6 +11,7 @@ export const DEFAULT_CONFIG: TeamConfig = {
   defaultDelivery: "queue",
   waitTimeoutMs: 30_000,
   maxSeedContextChars: 20_000,
+  wakeOnTaskReady: true,
 };
 
 function clampInt(
@@ -106,6 +107,10 @@ export function readConfig(
       1_000,
       100_000,
     ),
+    wakeOnTaskReady:
+      typeof o.wakeOnTaskReady === "boolean"
+        ? o.wakeOnTaskReady
+        : DEFAULT_CONFIG.wakeOnTaskReady,
   };
 }
 

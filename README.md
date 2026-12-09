@@ -112,6 +112,7 @@ All options are optional. Numeric values are clamped into safe ranges; invalid t
 | `waitTimeoutMs` | `30000` | Default `team_wait` timeout, 1–300 seconds. |
 | `maxMemberCostUsd` | `0` | Per-member cost cap in USD, 0–1,000,000. `0` disables the guard. |
 | `maxSeedContextChars` | `20000` | Character cap for `team_spawn({ seed_context: true })`, 1,000–100,000. |
+| `wakeOnTaskReady` | `true` | Message a task's owner when the lead assigns/reassigns it to them, or when a completion unblocks a task they own. Task changes otherwise do not wake agents. |
 
 ### Permissions
 

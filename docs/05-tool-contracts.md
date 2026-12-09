@@ -526,6 +526,8 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 
 Every mutation increments `revision` by one. A stale revision or generation fails before mutation. `complete` and `reassign` re-check dependencies. Deleting a blocker with any non-deleted dependent is rejected; reopening is rejected while a dependent is in progress or completed. A completed task cannot be edited to add an incomplete dependency.
 
+When `wakeOnTaskReady` is enabled (default), a successful `reassign` to a teammate and a `complete` that unblocks an owned dependent deliver a durable `team_send` wake-up to that owner after the mutation commits; the result then includes `notified: ["<name>", ...]`. Delivery failures are logged and do not roll back the mutation. The acting member is never sent a self-message.
+
 ### Errors
 
 `TASK_NOT_FOUND`, `TASK_GENERATION_MISMATCH`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_HAS_DEPENDENTS`, `TASK_HAS_ACTIVE_DEPENDENTS`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`.

@@ -44,6 +44,12 @@ export interface TeamConfig {
   waitTimeoutMs: number;
   /** Character budget for `team_spawn({ seed_context: true })`. */
   maxSeedContextChars: number;
+  /**
+   * Message a task's owner when the lead assigns/reassigns it to them, and
+   * when a completion unblocks a task that already has an owner. Task
+   * changes otherwise do not wake agents.
+   */
+  wakeOnTaskReady: boolean;
 }
 
 export type MemberStatus =
