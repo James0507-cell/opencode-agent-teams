@@ -123,13 +123,7 @@ export class FakeRuntime implements TeamRuntime {
     return { interrupted: this.interruptResult };
   }
 
-  /** Optional gate awaited inside getLastAssistantText (completion-gate tests). */
-  lastReplyGate?: Promise<void>;
-  lastReplyRequests = 0;
-
   async getLastAssistantText(sessionID: string): Promise<string | undefined> {
-    this.lastReplyRequests += 1;
-    if (this.lastReplyGate) await this.lastReplyGate;
     return this.lastReplies.get(sessionID);
   }
 

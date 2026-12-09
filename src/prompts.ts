@@ -58,7 +58,7 @@ ${task.trim()}
 ${
   member.resultSchema
     ? `\nFinal result schema:
-Return your final answer in your last reply as JSON matching this schema:
+When you complete a claimed task, pass your final result as the structured JSON value in the "result" field of the same team_task_update(action:"complete") call — do not stringify it, and do not rely on your final text reply to carry it. Completing without "result" fails while you have a schema; fix the value and retry at the same revision. If you complete no task, return JSON matching this schema as your final reply:
 ${JSON.stringify(member.resultSchema, null, 2)}`
     : ""
 }
@@ -66,7 +66,7 @@ ${JSON.stringify(member.resultSchema, null, 2)}`
 Operating rules:
 - Work only on this assignment and any follow-up messages you receive.
 - Only the lead can spawn, interrupt, remove, or disband. Do not call team_spawn, team_interrupt, team_remove, or team_disband.
-- Use team_task_list / team_task_get / team_task_update to coordinate shared tasks. Mark every task you claimed complete (or release it back to pending) before ending your turn: a written artifact alone does not satisfy the lead's wait, and an idle owner with an in-progress task looks stalled.
+- Use team_task_list / team_task_get / team_task_update to coordinate shared tasks. Mark every task you claimed complete (or release it back to pending) before ending your turn: a written artifact alone does not satisfy the lead's wait, and an idle owner with an in-progress task looks stalled. If you were spawned with a result schema, include the structured "result" value on each complete call.
 - Use team_send to message the lead or another teammate when a finding changes what they should do next.
 - If you are asked to verify or review someone else's work, run the full relevant checks yourself (the full test suite, edge cases, negative tests) and report concrete failures with evidence; do not declare success from a quick skim.
 - When finished, send a concise final result to the lead if it is not already obvious from your last reply. The runtime also delivers your last reply to the lead automatically.

@@ -27,6 +27,7 @@ import {
   optionalEnum,
   optionalInteger,
   optionalJsonObject,
+  optionalJsonValue,
   optionalModel,
   optionalString,
   optionalStringArray,
@@ -36,6 +37,8 @@ import {
 } from "./validation";
 import {
   TeamError,
+  WAIT_TIMEOUT_MAX_MS,
+  WAIT_TIMEOUT_MIN_MS,
   type Actor,
   type CreateTaskInput,
   type MessageStatus,
@@ -89,15 +92,6 @@ export interface TeamServiceOptions {
   location?: string;
   /** Test seam for deterministic team generations. */
   newGeneration?: () => string;
-}
-
-/** Premises of a result-schema completion gate, captured pre-lock. */
-interface CompletionGateToken {
-  readonly taskID: string;
-  readonly revision: number;
-  readonly generation: string;
-  readonly memberSessionID: string;
-  readonly resultSchema: Record<string, unknown>;
 }
 
 export class TeamService {
@@ -333,7 +327,8 @@ export class TeamService {
       if (occupied >= this.config.maxMembers) {
         throw new TeamError(
           "TEAM_FULL",
-          `The team already has ${occupied} members (limit ${this.config.maxMembers}).`,
+          `The team already has ${occupied} members occupying quota slots (limit ${this.config.maxMembers}); finished and failed members keep their slots until removed — remove one or raise maxMembers.`,
+          { occupied, limit: this.config.maxMembers },
         );
       }
       const reservedName = requestedName
@@ -497,7 +492,8 @@ export class TeamService {
         if (occupied >= this.config.maxMembers) {
           throw new TeamError(
             "TEAM_FULL",
-            `The team already has ${occupied} members (limit ${this.config.maxMembers}).`,
+            `The team already has ${occupied} members occupying quota slots (limit ${this.config.maxMembers}); finished and failed members keep their slots until removed — remove one or raise maxMembers.`,
+            { occupied, limit: this.config.maxMembers },
           );
         }
         if (current.members.some((item) => item.name === name)) {
@@ -795,8 +791,8 @@ export class TeamService {
         ? timeoutMsOrOptions
         : { timeoutMs: timeoutMsOrOptions };
     const requestedTimeout = optionalInteger(options.timeoutMs, "timeoutMs", {
-      min: 1,
-      max: 300_000,
+      min: WAIT_TIMEOUT_MIN_MS,
+      max: WAIT_TIMEOUT_MAX_MS,
     });
     const until: WaitUntil =
       optionalEnum(
@@ -819,10 +815,12 @@ export class TeamService {
         ? this.notifier.version(knownTeamID)
         : undefined;
     const team = await this.resolveTeam(actorSessionID, false);
-    const timeout = Math.min(
-      300_000,
-      Math.max(1_000, requestedTimeout ?? this.config.waitTimeoutMs),
-    );
+    const timeout =
+      requestedTimeout ??
+      Math.min(
+        WAIT_TIMEOUT_MAX_MS,
+        Math.max(WAIT_TIMEOUT_MIN_MS, this.config.waitTimeoutMs),
+      );
 
     // Validate predicate targets up front so a typo fails immediately
     // instead of burning the whole timeout.
@@ -854,7 +852,7 @@ export class TeamService {
     const startedAt = Date.now();
     let current = team;
     for (;;) {
-      if (this.waitSatisfied(current, until, memberName, taskID)) {
+      if (waitSatisfied(current, until, memberName, taskID)) {
         return {
           timedOut: false,
           aborted: false,
@@ -883,10 +881,12 @@ export class TeamService {
         };
       }
       if (outcome === "timeout") {
+        // timedOut implies not satisfied, even if the predicate flipped
+        // during the final reload; the caller re-waits to observe it.
         return {
           timedOut: true,
           aborted: false,
-          satisfied: this.waitSatisfied(current, until, memberName, taskID),
+          satisfied: false,
           team: this.summary(current),
         };
       }
@@ -909,38 +909,6 @@ export class TeamService {
     }
     this.assertTeamActor(current, actorSessionID);
     return current;
-  }
-
-  private waitSatisfied(
-    team: TeamRecord,
-    until: WaitUntil,
-    memberName: string | undefined,
-    taskID: string | undefined,
-  ): boolean {
-    switch (until) {
-      case "member_idle": {
-        const member = team.members.find((m) => m.name === memberName);
-        return (
-          member !== undefined &&
-          (member.status === "inactive" ||
-            member.status === "failed" ||
-            member.status === "removed")
-        );
-      }
-      case "all_idle":
-        return team.members.every(
-          (m) => m.status !== "starting" && m.status !== "running",
-        );
-      case "task_completed": {
-        const task = findTask(team, taskID ?? "");
-        // Deleted is terminal: the task can never complete, so stop waiting.
-        return task?.status === "completed" || task?.status === "deleted";
-      }
-      case "all_tasks_completed":
-        return visibleTasks(team).every((t) => t.status === "completed");
-      default:
-        return false;
-    }
   }
 
   async listMessages(
@@ -1378,7 +1346,7 @@ export class TeamService {
   async createTask(
     actorSessionID: string,
     input: CreateTaskInput,
-  ): Promise<{ task: TeamTask; summary: TeamSummary }> {
+  ): Promise<{ task: TeamTask; summary: TeamSummary; notified?: string[] }> {
     const subject = requireString(input.subject, "subject", { maxLength: 200 });
     const description = optionalString(input.description, "description", {
       maxLength: 20_000,
@@ -1392,22 +1360,39 @@ export class TeamService {
       maxItems: 50,
       maxItemLength: 512,
     });
+    const ownerName = optionalString(input.owner, "owner", { maxLength: 32 });
     const team = await this.resolveTeam(actorSessionID, true);
     const expectedGeneration = team.generation;
-    return this.locks.run(team.id, async () => {
+    const created = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
-      this.actorFor(current, actorSessionID);
+      const actor = this.actorFor(current, actorSessionID);
+      // Anyone may create tasks for themselves; assigning someone else
+      // (including the lead) at creation is lead-only, like reassign.
+      if (ownerName && ownerName !== actor.name && !actor.isLead) {
+        throw new TeamError(
+          "TASK_FORBIDDEN",
+          "Only the lead may create a task owned by someone else.",
+        );
+      }
       const task = createTask(
         current,
-        { subject, description, blockedBy, writeScopes },
+        { subject, description, blockedBy, writeScopes, owner: ownerName },
         this.now(),
         this.config.maxTasks,
+        actor,
       );
       await this.store.put(current);
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
     });
+    const notified = await this.notifyTaskOwners(
+      actorSessionID,
+      team.id,
+      "create",
+      created.task,
+    );
+    return notified.length > 0 ? { ...created, notified } : created;
   }
 
   async listTasks(
@@ -1456,6 +1441,25 @@ export class TeamService {
     if (!member) {
       throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${name}".`);
     }
+    // A result supplied with a completion is the validated artifact bound
+    // to that task; it takes precedence over whatever the member's later
+    // final reply says.
+    if (member.storedResult && member.storedResult.value !== undefined) {
+      const validation = this.validateStructuredValue(
+        member,
+        member.storedResult.value,
+      );
+      return {
+        name: member.name,
+        sessionID: member.sessionID,
+        text: JSON.stringify(member.storedResult.value),
+        json: member.storedResult.value,
+        valid: validation.valid,
+        ...(validation.errors ? { errors: validation.errors } : {}),
+        source: "completion_payload",
+        taskID: member.storedResult.taskID,
+      };
+    }
     const text = await this.runtime.getLastAssistantText(
       member.sessionID,
       signal,
@@ -1475,6 +1479,7 @@ export class TeamService {
         text,
         ...(parsed !== undefined ? { json: parsed } : {}),
         valid: true,
+        source: "last_reply",
       };
     }
 
@@ -1486,13 +1491,15 @@ export class TeamService {
       ...(validation.parsed !== undefined ? { json: validation.parsed } : {}),
       valid: validation.valid,
       ...(validation.errors ? { errors: validation.errors } : {}),
+      source: "last_reply",
     };
   }
 
   /**
-   * Validate a teammate's last reply against its spawn-time JSON Schema.
-   * Shared by `team_result` reporting and the completion gate in
-   * `updateTask`, so both agree on what "valid" means.
+   * Validate a teammate's last reply text against its spawn-time JSON
+   * Schema. Shared by `team_result` reporting (reply path) and, via
+   * `validateStructuredValue`, the completion gate in `updateTask`, so
+   * both agree on what "valid" means.
    */
   private validateStructuredText(
     member: TeamMember,
@@ -1502,9 +1509,8 @@ export class TeamService {
     valid: boolean;
     errors?: TeamResult["errors"];
   } {
-    const schema = member.resultSchema;
-    if (!schema) return { parsed: parseJsonText(text), valid: true };
     const parsed = parseJsonText(text);
+    if (!member.resultSchema) return { parsed, valid: true };
     if (parsed === undefined) {
       return {
         parsed: undefined,
@@ -1512,6 +1518,17 @@ export class TeamService {
         errors: [{ path: "", message: "Result is not valid JSON." }],
       };
     }
+    const validation = this.validateStructuredValue(member, parsed);
+    return { parsed, valid: validation.valid, ...(validation.errors ? { errors: validation.errors } : {}) };
+  }
+
+  /** Validate an already-parsed JSON value against the member's schema. */
+  private validateStructuredValue(
+    member: TeamMember,
+    value: unknown,
+  ): { valid: boolean; errors?: TeamResult["errors"] } {
+    const schema = member.resultSchema;
+    if (!schema) return { valid: true };
     let validate;
     try {
       if (schema.$async === true) {
@@ -1525,9 +1542,8 @@ export class TeamService {
         { cause: String(error) },
       );
     }
-    const valid = validate(parsed) === true;
+    const valid = validate(value) === true;
     return {
-      parsed,
       valid,
       ...(valid
         ? {}
@@ -1541,106 +1557,90 @@ export class TeamService {
   }
 
   /**
-   * Completion gate premises captured on the pre-lock snapshot: the exact
-   * task/revision/owner/schema the outside-lock reply validation ran
-   * against. `undefined` means the completion is not gated on this snapshot
-   * (lead override, no schema, or a premise the task board will reject
-   * authoritatively under the lock), so no reply validation runs at all.
+   * Completion gate, evaluated inside the team lock on the committing
+   * snapshot. Returns the member whose `storedResult` the supplied payload
+   * should be recorded on, or `undefined` to store nothing.
+   *
+   * A schema-bearing member completing its own task must supply the
+   * structured result in the `complete` call itself: it cannot be required
+   * to have produced a valid final reply before that call exists. Ineligible
+   * completions (unknown/stale task, wrong owner, blocked, ...) validate
+   * nothing and fall through so the task board throws its authoritative
+   * error. The lead override may omit the payload (stores nothing); a lead
+   * payload is validated against the owner's schema and stored on the owner.
    */
-  private completionGateToken(
-    team: TeamRecord,
-    actorSessionID: string,
+  private completionGateTarget(
+    current: TeamRecord,
+    actor: Actor,
     taskID: string,
     revision: number,
     generation: string | undefined,
-  ): CompletionGateToken | undefined {
-    const member = team.members.find(
-      (item) => item.sessionID === actorSessionID && item.status !== "removed",
-    );
-    if (!member?.resultSchema) return undefined;
-    const task = findTask(team, taskID);
-    if (!task) return undefined;
-    if (task.generation !== team.generation) return undefined;
-    if (generation !== undefined && generation !== task.generation) {
-      return undefined;
-    }
-    if (
-      task.revision !== revision ||
-      task.status !== "in_progress" ||
-      task.owner?.sessionID !== actorSessionID ||
-      !dependenciesSatisfied(task, team.tasks)
-    ) {
-      return undefined;
-    }
-    return {
-      taskID,
-      revision,
-      generation: task.generation,
-      memberSessionID: actorSessionID,
-      resultSchema: member.resultSchema,
-    };
-  }
+    hasPayload: boolean,
+    payload: unknown,
+  ): TeamMember | undefined {
+    const task = findTask(current, taskID);
+    const eligible =
+      task !== undefined &&
+      task.generation === current.generation &&
+      (generation === undefined || generation === task.generation) &&
+      task.revision === revision &&
+      task.status === "in_progress" &&
+      dependenciesSatisfied(task, current.tasks) &&
+      (actor.isLead || task.owner?.sessionID === actor.sessionID);
+    if (!eligible) return undefined;
 
-  /**
-   * Revalidate gate premises on the committing snapshot inside the lock. A
-   * task/owner/revision mismatch simply falls through so the task board
-   * throws its authoritative CAS/owner error; a changed result schema
-   * blocks completion outright. The validated reply text itself is fetched
-   * outside the lock (see `assertCompletableResult`); it cannot change
-   * while this member's own tool call is in flight.
-   */
-  private assertCompletionGateStillValid(
-    current: TeamRecord,
-    token: CompletionGateToken,
-  ): void {
-    const task = findTask(current, token.taskID);
-    if (
-      !task ||
-      task.revision !== token.revision ||
-      task.generation !== token.generation ||
-      task.status !== "in_progress" ||
-      task.owner?.sessionID !== token.memberSessionID
-    ) {
-      return;
+    if (actor.isLead) {
+      if (!hasPayload) return undefined;
+      const ownerMember = task.owner
+        ? current.members.find(
+            (item) =>
+              item.sessionID === task.owner!.sessionID &&
+              item.status !== "removed",
+          )
+        : undefined;
+      if (!ownerMember) {
+        throw new TeamError(
+          "INVALID_ARGUMENT",
+          `"result" has no teammate to store on for task "${taskID}"; omit it to complete as lead override.`,
+          { field: "result" },
+        );
+      }
+      this.assertPayloadValid(ownerMember, payload);
+      return ownerMember;
     }
+
     const member = current.members.find(
-      (item) => item.sessionID === token.memberSessionID && item.status !== "removed",
+      (item) => item.sessionID === actor.sessionID && item.status !== "removed",
     );
-    if (!member) return;
-    if (
-      !member.resultSchema ||
-      JSON.stringify(member.resultSchema) !== JSON.stringify(token.resultSchema)
-    ) {
-      throw new TeamError(
-        "RESULT_INVALID",
-        `Teammate "${member.name}"'s result schema changed since its reply was validated; the task remains in progress.`,
-        { errors: [{ path: "", message: "Result schema changed since validation." }] },
-      );
+    if (!member) return undefined;
+    if (member.resultSchema) {
+      if (!hasPayload) {
+        throw new TeamError(
+          "RESULT_INVALID",
+          `Teammate "${member.name}" has a result schema; completing requires the structured result in the "result" field of this complete call, matching its schema. The task remains in progress; retry complete with result at the same revision.`,
+          {
+            errors: [
+              {
+                path: "",
+                message:
+                  "Missing result payload for schema-gated completion; supply result in the complete call.",
+              },
+            ],
+          },
+        );
+      }
+      this.assertPayloadValid(member, payload);
     }
+    return hasPayload ? member : undefined;
   }
 
-  /**
-   * Completion gate: a member with a `result_schema` may only complete a
-   * task when its latest reply validates. The lead completing someone
-   * else's task is an explicit override and is not gated. Runs outside the
-   * team lock against a snapshot member; `updateTask` couples it to the
-   * specific task/revision via `completionGateToken`.
-   */
-  private async assertCompletableResult(member: TeamMember): Promise<void> {
+  private assertPayloadValid(member: TeamMember, payload: unknown): void {
     if (!member.resultSchema) return;
-    const text = await this.runtime.getLastAssistantText(member.sessionID);
-    if (!text) {
-      throw new TeamError(
-        "RESULT_INVALID",
-        `Teammate "${member.name}" has no assistant reply to validate against its result schema; the task remains in progress.`,
-        { errors: [{ path: "", message: "No assistant reply yet." }] },
-      );
-    }
-    const validation = this.validateStructuredText(member, text);
+    const validation = this.validateStructuredValue(member, payload);
     if (!validation.valid) {
       throw new TeamError(
         "RESULT_INVALID",
-        `Teammate "${member.name}"'s latest reply does not match its result schema; the task remains in progress. Fix the reply and try completing again.`,
+        `Teammate "${member.name}"'s result supplied with completion does not match its result schema; the task remains in progress. Fix the result and retry completing at the same revision.`,
         { errors: validation.errors ?? [] },
       );
     }
@@ -1682,30 +1682,38 @@ export class TeamService {
       maxItemLength: 512,
     });
     const owner = optionalString(input.owner, "owner", { maxLength: 32 });
+    const hasResult = input.result !== undefined;
+    const resultPayload = optionalJsonValue(input.result, "result");
+    if (hasResult && action !== "complete") {
+      throw new TeamError(
+        "INVALID_ARGUMENT",
+        `"result" is only valid with action "complete".`,
+        { field: "result" },
+      );
+    }
 
     const team = await this.resolveTeam(actorSessionID, false);
     const expectedGeneration = team.generation;
-    // Couple the gate to this exact task: the reply is only fetched and
-    // validated when the snapshot already shows this actor owning the task
-    // at this revision; otherwise the locked task board below produces the
-    // authoritative error (not found / stale revision / forbidden / ...).
-    const gateToken =
-      action === "complete"
-        ? this.completionGateToken(team, actorSessionID, id, revision, generation)
-        : undefined;
-    if (gateToken) {
-      const member = team.members.find(
-        (item) => item.sessionID === gateToken.memberSessionID,
-      );
-      if (member) await this.assertCompletableResult(member);
-    }
     const result = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
-      if (gateToken) {
-        this.assertCompletionGateStillValid(current, gateToken);
-      }
+      // The completion gate validates the payload supplied with this call
+      // against the committing snapshot; ineligible completions fall
+      // through to the task board's authoritative error below.
+      const gateTarget =
+        action === "complete"
+          ? this.completionGateTarget(
+              current,
+              actor,
+              id,
+              revision,
+              generation,
+              hasResult,
+              resultPayload,
+            )
+          : undefined;
+      const completedAt = this.now();
       const task = updateTask(
         current,
         {
@@ -1720,8 +1728,22 @@ export class TeamService {
           owner,
         },
         actor,
-        this.now(),
+        completedAt,
       );
+      if (gateTarget && hasResult) {
+        gateTarget.storedResult = {
+          value: resultPayload,
+          taskID: task.id,
+          completedAt,
+        };
+      }
+      if (action === "reopen" || action === "delete") {
+        for (const member of current.members) {
+          if (member.storedResult?.taskID === task.id) {
+            member.storedResult = undefined;
+          }
+        }
+      }
       await this.store.put(current);
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
@@ -1747,16 +1769,40 @@ export class TeamService {
   private async notifyTaskOwners(
     actorSessionID: string,
     teamID: string,
-    action: UpdateTaskInput["action"],
+    action: UpdateTaskInput["action"] | "create",
     task: TeamTask,
   ): Promise<string[]> {
     if (!this.config.wakeOnTaskReady) return [];
-    const targets = new Map<string, string>();
-    if (action === "reassign" && task.owner && task.owner.name !== "lead") {
-      targets.set(
-        task.owner.name,
-        `Task "${task.id}" (${task.subject}) was assigned to you at revision ${task.revision}. Run team_task_get for details, do the work, then complete it with team_task_update.`,
-      );
+    const targets = new Map<string, string[]>();
+    const addTarget = (name: string, message: string): void => {
+      const existing = targets.get(name);
+      if (existing) existing.push(message);
+      else targets.set(name, [message]);
+    };
+    const assignedMessage = (t: TeamTask) =>
+      `Task "${t.id}" (${t.subject}) was assigned to you at revision ${t.revision}. Run team_task_get for details, do the work, then complete it with team_task_update.`;
+    if (
+      action === "reassign" &&
+      task.owner &&
+      task.owner.name !== "lead" &&
+      task.status === "in_progress"
+    ) {
+      addTarget(task.owner.name, assignedMessage(task));
+    }
+    if (action === "create" && task.owner && task.owner.name !== "lead") {
+      // A newly created owned task wakes its owner only when already ready;
+      // a blocked pre-assignment wakes on unblock (complete branch below).
+      const current = await this.store.get(teamID);
+      const stored = current?.tasks.find((t) => t.id === task.id);
+      if (
+        current &&
+        stored &&
+        stored.status === "pending" &&
+        stored.owner?.sessionID === task.owner.sessionID &&
+        dependenciesSatisfied(stored, current.tasks)
+      ) {
+        addTarget(task.owner.name, assignedMessage(stored));
+      }
     }
     if (action === "complete") {
       const current = await this.store.get(teamID);
@@ -1766,11 +1812,10 @@ export class TeamService {
             dependent.blockedBy.includes(task.id) &&
             dependent.owner &&
             dependent.owner.name !== "lead" &&
-            dependent.status !== "completed" &&
-            dependent.status !== "deleted" &&
+            dependent.status === "pending" &&
             dependenciesSatisfied(dependent, current.tasks)
           ) {
-            targets.set(
+            addTarget(
               dependent.owner.name,
               `Task "${dependent.id}" (${dependent.subject}) is now ready: its blockers are complete. Run team_task_get for details, then claim/complete it with team_task_update.`,
             );
@@ -1784,10 +1829,13 @@ export class TeamService {
       (m) => m.sessionID === actorSessionID,
     )?.name;
     const notified: string[] = [];
-    for (const [name, message] of targets) {
+    for (const [name, messages] of targets) {
       if (actorName === name) continue;
       try {
-        await this.send(actorSessionID, { to: name, message });
+        await this.send(actorSessionID, {
+          to: name,
+          message: messages.join("\n\n"),
+        });
         notified.push(name);
       } catch (error) {
         console.error(`[agent-teams] could not notify ${name} about task ${task.id}`, error);
@@ -2562,9 +2610,11 @@ export class TeamService {
     const releasedTasks: string[] = [];
     for (const task of team.tasks) {
       if (
-        task.status === "in_progress" &&
+        (task.status === "in_progress" || task.status === "pending") &&
         task.owner?.sessionID === member.sessionID
       ) {
+        // In-progress work returns to the board; a merely pre-assigned
+        // pending task loses its (now departed) owner the same way.
         task.status = "pending";
         task.owner = undefined;
         task.revision += 1;
@@ -2698,6 +2748,9 @@ export class TeamService {
     const running = team.members.filter(
       (member) => member.status === "running" || member.status === "starting",
     ).length;
+    const occupied = team.members.filter(
+      (member) => member.status !== "removed",
+    ).length;
     return {
       teamID: team.id,
       generation: team.generation,
@@ -2707,6 +2760,7 @@ export class TeamService {
         name: member.name,
         sessionID: member.sessionID,
         agent: member.agent,
+        ...(member.model ? { model: member.model } : {}),
         status: member.status,
         description: member.description.slice(0, 500),
         ...(member.lastError
@@ -2716,6 +2770,9 @@ export class TeamService {
         ...(member.tokens ? { tokens: member.tokens } : {}),
         ...(this.isOverBudget(member) ? { budgetExceeded: true } : {}),
         hasResultSchema: member.resultSchema !== undefined,
+        ...(member.storedResult
+          ? { hasStoredResult: true }
+          : {}),
         ...(member.worktree ? { worktree: member.worktree } : {}),
         ...(member.worktreeBranch
           ? { worktreeBranch: member.worktreeBranch }
@@ -2725,7 +2782,7 @@ export class TeamService {
           ? { contextSeedChars: member.contextSeedChars }
           : {}),
       })),
-      capacity: { running, limit: this.config.maxMembers },
+      capacity: { running, occupied, limit: this.config.maxMembers },
       tasks: taskSummary(team),
       messages: {
         queued: team.messages.filter((message) => message.status === "queued")
@@ -2746,7 +2803,7 @@ export class TeamService {
       title: "No team yet",
       lead: { sessionID, name: "lead" },
       members: [],
-      capacity: { running: 0, limit: this.config.maxMembers },
+      capacity: { running: 0, occupied: 0, limit: this.config.maxMembers },
       tasks: { total: 0, pending: 0, in_progress: 0, completed: 0 },
       messages: { queued: 0, delivered: 0, failed: 0 },
       warnings: [],
@@ -2789,6 +2846,50 @@ function releaseSpawnReservation(
   set.delete(name);
   if (set.size === 0) spawnReservations.delete(key);
 }
+
+/**
+ * Predicate semantics for `team_wait` (exported for direct matrix tests):
+ * - `member_idle`: that member is `inactive` (finished normally). `failed`
+ *   and `removed` do NOT count — check the roster instead.
+ * - `all_idle`: roster non-empty and every non-removed member `inactive`
+ *   (`failed` blocks; says nothing about task completion). A tombstone-only
+ *   roster (every member removed) satisfies it: nobody is working.
+ * - `task_completed`: the task is `completed` (a deleted task does not count).
+ * - `all_tasks_completed`: at least one visible task and all are `completed`.
+ * Empty rosters/boards never satisfy `all_*` vacuously.
+ */
+export function waitSatisfied(
+  team: TeamRecord,
+  until: WaitUntil,
+  memberName: string | undefined,
+  taskID: string | undefined,
+): boolean {
+  switch (until) {
+    case "member_idle": {
+      const member = team.members.find((m) => m.name === memberName);
+      return member !== undefined && member.status === "inactive";
+    }
+    case "all_idle": {
+      if (team.members.length === 0) return false;
+      return team.members.every(
+        (m) => m.status === "removed" || m.status === "inactive",
+      );
+    }
+    case "task_completed": {
+      const task = findTask(team, taskID ?? "");
+      return task?.status === "completed";
+    }
+    case "all_tasks_completed": {
+      const visible = visibleTasks(team);
+      return (
+        visible.length > 0 && visible.every((t) => t.status === "completed")
+      );
+    }
+    default:
+      return false;
+  }
+}
+
 
 /**
  * Stable worktree directory name for a member. Sanitisation alone is not
