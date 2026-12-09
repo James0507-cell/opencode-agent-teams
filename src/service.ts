@@ -215,9 +215,14 @@ export class TeamService {
    * and remove only what is provably plugin-created AND unrecorded:
    * sessions parented to a known lead of this location with the spawn title
    * pattern, and worktrees whose basename carries the `agent-teams-` prefix.
-   * Anything referenced by a team record, reserved by an in-flight spawn in
-   * this process, or younger than the grace bound is never touched. When
-   * the runtime cannot list (older hosts), the sweep skips silently.
+   * Anything referenced by ANY team record (the worktree inventory is
+   * project-scoped, so other locations' recorded worktrees must be
+   * protected too), reserved by an in-flight spawn in this process, or
+   * younger than the grace bound is never touched. An artifact with no
+   * reported creation time has no age proof and is never touched either.
+   * Guards are re-read immediately before each removal so a spawn that
+   * commits during the sweep is protected. When the runtime cannot list
+   * (older hosts), the sweep skips silently.
    */
   private async sweepOrphanedArtifacts(): Promise<void> {
     if (!this.runtime.listSessions && !this.runtime.listWorktrees) return;
@@ -228,27 +233,51 @@ export class TeamService {
       console.error("[agent-teams] orphan sweep skipped; could not list teams", error);
       return;
     }
-    const localTeams = teams.filter(
-      (team) =>
-        !this.location ||
-        !team.location ||
-        samePath(team.location, this.location),
-    );
-    const referencedSessions = new Set<string>();
-    const referencedWorktrees = new Set<string>();
-    const leadSessionIDs = new Set<string>();
-    for (const team of localTeams) {
-      leadSessionIDs.add(team.leadSessionID);
-      referencedSessions.add(team.leadSessionID);
-      for (const member of team.members) {
-        referencedSessions.add(member.sessionID);
-        if (member.worktree) referencedWorktrees.add(member.worktree);
+    const collectGuards = (list: TeamRecord[]) => {
+      const leadSessionIDs = new Set<string>();
+      const referencedSessions = new Set<string>();
+      const referencedWorktrees = new Set<string>();
+      for (const team of list) {
+        referencedSessions.add(team.leadSessionID);
+        if (
+          !this.location ||
+          !team.location ||
+          samePath(team.location, this.location)
+        ) {
+          leadSessionIDs.add(team.leadSessionID);
+        }
+        for (const member of team.members) {
+          referencedSessions.add(member.sessionID);
+          if (member.worktree) {
+            referencedWorktrees.add(canonicalPath(member.worktree));
+          }
+        }
       }
-    }
-    const inFlightNames = new Set<string>();
-    for (const names of spawnReservations.values()) {
-      for (const name of names) inFlightNames.add(name);
-    }
+      const inFlightNames = new Set<string>();
+      for (const names of spawnReservations.values()) {
+        for (const name of names) inFlightNames.add(name);
+      }
+      return { leadSessionIDs, referencedSessions, referencedWorktrees, inFlightNames };
+    };
+    let guards = collectGuards(teams);
+    const refreshGuards = async (): Promise<boolean> => {
+      try {
+        guards = collectGuards(await this.store.list());
+        return true;
+      } catch (error) {
+        console.error(
+          "[agent-teams] orphan sweep skipped removal; could not re-list teams",
+          error,
+        );
+        return false;
+      }
+    };
+    const worktreeInFlight = (base: string): boolean => {
+      for (const name of guards.inFlightNames) {
+        if (base.startsWith(`agent-teams-${name}-`)) return true;
+      }
+      return false;
+    };
     const now = this.now();
     const removedSessions: string[] = [];
     const removedWorktrees: string[] = [];
@@ -262,17 +291,21 @@ export class TeamService {
         summaries = [];
       }
       for (const session of summaries) {
-        if (referencedSessions.has(session.id)) continue;
-        if (!session.parentID || !leadSessionIDs.has(session.parentID)) continue;
+        if (guards.referencedSessions.has(session.id)) continue;
+        if (!session.parentID || !guards.leadSessionIDs.has(session.parentID)) continue;
         const titleMatch = /^Team ([a-z][a-z0-9-]{0,31}): /.exec(session.title ?? "");
         if (!titleMatch) continue;
-        if (inFlightNames.has(titleMatch[1]!)) continue;
+        if (guards.inFlightNames.has(titleMatch[1]!)) continue;
         if (
-          session.createdAt !== undefined &&
+          session.createdAt === undefined ||
           now - session.createdAt < ORPHAN_SWEEP_GRACE_MS
         ) {
           continue;
         }
+        if (!(await refreshGuards())) break;
+        if (guards.referencedSessions.has(session.id)) continue;
+        if (!session.parentID || !guards.leadSessionIDs.has(session.parentID)) continue;
+        if (guards.inFlightNames.has(titleMatch[1]!)) continue;
         console.error(
           `[agent-teams] orphan sweep: removing unrecorded plugin session ${session.id} (parent ${session.parentID}, title "${session.title ?? ""}")`,
         );
@@ -305,18 +338,20 @@ export class TeamService {
         entries = [];
       }
       for (const entry of entries) {
-        if (referencedWorktrees.has(entry.directory)) continue;
+        if (guards.referencedWorktrees.has(canonicalPath(entry.directory))) continue;
         const base =
           entry.directory.split(/[\\/]/).filter(Boolean).pop() ?? "";
         if (!base.startsWith("agent-teams-")) continue;
-        let inFlight = false;
-        for (const name of inFlightNames) {
-          if (base.startsWith(`agent-teams-${name}-`)) {
-            inFlight = true;
-            break;
-          }
+        if (worktreeInFlight(base)) continue;
+        if (
+          entry.createdAt === undefined ||
+          now - entry.createdAt < ORPHAN_SWEEP_GRACE_MS
+        ) {
+          continue;
         }
-        if (inFlight) continue;
+        if (!(await refreshGuards())) break;
+        if (guards.referencedWorktrees.has(canonicalPath(entry.directory))) continue;
+        if (worktreeInFlight(base)) continue;
         console.error(
           `[agent-teams] orphan sweep: removing unrecorded plugin worktree ${entry.directory}`,
         );
