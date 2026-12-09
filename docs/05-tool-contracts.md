@@ -506,6 +506,7 @@ Returns deleted tombstones too, so a stale reference can be explained. Returns t
 | `blocked_by` | string[] | no | For `edit`. |
 | `write_scopes` | string[] | no | For `edit`. |
 | `owner` | string | no | For `reassign`: teammate name or `lead`. |
+| `result` | any JSON value | no (`complete` only) | Structured result for `complete`: required when a schema-bearing member completes its own task (validated against its `result_schema` and stored as its latest result); optional for lead/member completions otherwise. Explicit `null` counts as supplied. Serialized size ≤ 64 KiB. Rejected with `INVALID_ARGUMENT` on any other action. |
 
 ### Result
 
@@ -531,17 +532,17 @@ When `wakeOnTaskReady` is enabled (default), creating or reassigning a ready tas
 
 Other board semantics: a failed `edit` changes nothing (all fields validate before any assignment); reopening a deleted task fails `TASK_DELETED`; the creator may edit/delete their own still-unowned pending task; `reassign` targets must be live members (`starting`/`running`/`inactive` — removed and failed members are rejected); completions record `completedBy`/`completedAt` (cleared on reopen); mutation results carry write-scope `warnings` in the brief team view, and overlap warnings consider pending as well as in-progress pairs. Task lists truncate only `description` (flagged); `blockedBy`/`writeScopes` arrays are returned in full so list output is safe to feed back into edits. The `generation` CAS is required by the tool layer on every update; direct service/board callers are internal and may omit it (the board then checks revision/ownership only).
 
-**Completion gate:** when the acting member was spawned with a `result_schema`, `complete` validates the member's latest assistant reply against that schema — but only for the exact task being completed: the gate runs when the snapshot shows that member owning an `in_progress`, dependency-satisfied task at the supplied revision, and the premises (task, revision, owner, schema) are revalidated on the committing snapshot inside the lock. Otherwise the authoritative task-board error wins (`TASK_NOT_FOUND`, `TASK_STALE_REVISION`, `TASK_FORBIDDEN`, `TASK_NOT_IN_PROGRESS`, …) and no reply is validated. A missing or invalid reply on an eligible completion fails with `RESULT_INVALID` (including `details.errors`) and leaves the task `in_progress` at the same revision. The gate is per-member ("latest reply"), not per-task payloads: the same latest reply can validate sequential completions of tasks the member owns. The lead completing another member's task is an explicit override and is not gated.
+**Completion gate:** a member spawned with a `result_schema` completes its own task by supplying the structured result in the `result` field of the same `complete` call — validated against its schema inside the lock on the committing snapshot (task exists, generation/revision match, `in_progress`, dependencies satisfied, caller is owner). A missing or invalid payload on an eligible completion fails with `RESULT_INVALID` (including `details.errors`) and leaves the task `in_progress` at the same revision, so the member can retry with a corrected `result`. A valid payload is stored on the member (`storedResult{value, taskID, completedAt}`) in the same write as the task transition and is what `team_result` returns (`source: "completion_payload"`); reopening or deleting that task clears a matching stored result. Ineligible completions validate nothing and surface the authoritative task-board error (`TASK_NOT_FOUND`, `TASK_STALE_REVISION`, `TASK_FORBIDDEN`, `TASK_NOT_IN_PROGRESS`, …). The lead completing another member's task without a payload is the unconditional override; a lead-supplied payload is validated against the owner's schema and stored on the owner.
 
 ### Errors
 
-`TASK_NOT_FOUND`, `TASK_GENERATION_MISMATCH`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_HAS_DEPENDENTS`, `TASK_HAS_ACTIVE_DEPENDENTS`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `INVALID_ARGUMENT`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`.
+`TASK_NOT_FOUND`, `TASK_GENERATION_MISMATCH`, `TASK_STALE_REVISION`, `TASK_NOT_PENDING`, `TASK_NOT_IN_PROGRESS`, `TASK_NOT_COMPLETED`, `TASK_BLOCKED`, `TASK_HAS_DEPENDENTS`, `TASK_HAS_ACTIVE_DEPENDENTS`, `TASK_FORBIDDEN`, `TASK_OWNER_REQUIRED`, `TASK_OWNER_NOT_FOUND`, `TASK_NOT_ASSIGNABLE`, `TASK_DELETED`, `TASK_CYCLE`, `TASK_DEPENDENCY_NOT_FOUND`, `TASK_DEPENDENCY_DELETED`, `INVALID_TASK`, `INVALID_WRITE_SCOPE`, `TASK_ACTION_UNKNOWN`, `INVALID_ARGUMENT`, `RESULT_INVALID`, `INVALID_RESULT_SCHEMA`, `NOT_A_TEAM_MEMBER`, `TEAM_GENERATION_CHANGED`.
 
 ---
 
 ## 13. `team_result`
 
-Read a teammate's last assistant reply. Read-only.
+Read a teammate's result: the payload stored from its latest task completion when present, otherwise its last assistant reply. Read-only.
 
 ### Input
 
@@ -564,9 +565,9 @@ Read a teammate's last assistant reply. Read-only.
 }
 ```
 
-- Without a `result_schema`, `json` is included only when the text parses as JSON.
-- With a schema, the reply is parsed (including fenced ```json blocks) and validated with Ajv; invalid replies return `valid: false` and `errors: [{ path, message }]`.
-- The result is not persisted in team storage; it is read from session context on demand.
+- With a stored completion payload, `json` is that payload (present even when null), `text` is its JSON serialization, `source` is `"completion_payload"`, and `taskID` identifies the completed task. The payload was validated at completion time and is revalidated here; later final replies do not replace it. A later payload completion overwrites it.
+- Without a stored payload, the last assistant reply is read from session context (`source: "last_reply"`): without a `result_schema`, `json` is included only when the text parses as JSON; with a schema, the reply is parsed (including fenced ```json blocks) and validated with Ajv; invalid replies return `valid: false` and `errors: [{ path, message }]`.
+- Reply texts are not persisted in team storage; only bounded (≤ 64 KiB) completion payloads are stored, on the member record.
 
 ### Errors
 
