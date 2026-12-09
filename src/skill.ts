@@ -94,7 +94,7 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 
 ## Safety and cleanup
 
-- Destructive actions are lead-only and permission-gated through the model tools.
+- Destructive actions are lead-only and permission-gated through the model tools. The RPC/TUI path asserts the same configured \`team\` permissions, but the RPC host has no caller identity: anyone with server access who knows a teamID (the lead session ID, shown in summaries) can act as lead under the default allow policy — treat server access as the boundary there.
 - \`team_remove\` keeps child sessions/worktrees unless explicitly told to delete them.
 - \`team_disband\` deletes shared team state; sessions and worktrees are opt-in cleanup.
 - Removed names stay reserved. Inspect retained messages before resending after a crash.

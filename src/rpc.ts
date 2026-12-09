@@ -10,6 +10,7 @@ import { Schema } from "effect";
 import { projectTeamState, type TeamState } from "./state";
 import type { TeamStore } from "./store";
 import type { TeamService } from "./service";
+import type { PermissionLike } from "./tools";
 
 const MemberStatus = Schema.Literals([
   "starting",
@@ -209,6 +210,14 @@ export interface TeamStateHandlerOptions {
   maxMembers?: number;
   /** Config `maxMemberCostUsd`, used to compute `budgetExceeded` live. */
   maxMemberCostUsd?: number;
+  /**
+   * When provided, destructive RPC actions assert the same `team`
+   * permissions as the model tools (session = teamID/lead session).
+   * The RPC host exposes no caller identity, so this gates by configured
+   * policy for the lead session — it is not caller authentication (see
+   * the trust-model note on `createTeamRpcHandlers`).
+   */
+  permission?: PermissionLike;
 }
 
 /**
@@ -238,9 +247,17 @@ export type TeamRpcService = Pick<
 >;
 
 /**
- * Server-side handlers for the TUI controls. The TUI confirms destructive
- * actions, but these methods are still reachable by any client with server
- * access; they intentionally do not assert model-tool permissions.
+ * Server-side handlers for the TUI controls.
+ *
+ * Trust model: the RPC host exposes no caller identity (handlers receive
+ * only a signal), and `teamID` IS the lead session ID, which summaries
+ * broadcast. When a permission handler is injected (production wiring
+ * passes `ctx.permission`), destructive actions assert the same `team`
+ * resources as the model tools against the lead session — configured
+ * deny/ask policies then gate RPC exactly like tools. Under the default
+ * allow policy this adds no protection: anyone with server RPC access
+ * who knows the teamID can act as lead. `team.state` reads stay
+ * assert-free, like read-only tools.
  */
 export function createTeamRpcHandlers(
   store: TeamStateStore,
@@ -255,10 +272,28 @@ export function createTeamRpcHandlers(
 } {
   const state = createTeamStateHandler(store, options);
   const current = (teamID: string) => state({ teamID });
+  const assertTeamPermission = async (
+    teamID: string,
+    resource: string,
+    metadata: Record<string, unknown>,
+  ): Promise<void> => {
+    if (!options.permission) return;
+    await options.permission.assert({
+      sessionID: teamID,
+      action: "team",
+      resources: [resource],
+      save: [resource],
+      metadata: { teamID, ...metadata },
+    });
+  };
 
   return {
     state,
     async interrupt(input) {
+      await assertTeamPermission(input.teamID, "interrupt", {
+        target: input.name,
+        generation: input.generation,
+      });
       const result = await service.interrupt(
         input.teamID,
         input.name,
@@ -271,6 +306,12 @@ export function createTeamRpcHandlers(
       };
     },
     async remove(input) {
+      await assertTeamPermission(input.teamID, "remove", {
+        name: input.name,
+        deleteSession: input.deleteSession === true,
+        removeWorktree: input.removeWorktree === true,
+        generation: input.generation,
+      });
       await service.removeMember(input.teamID, input.name, {
         generation: input.generation,
         ...(input.deleteSession !== undefined
@@ -283,6 +324,11 @@ export function createTeamRpcHandlers(
       return current(input.teamID);
     },
     async disband(input) {
+      await assertTeamPermission(input.teamID, "disband", {
+        deleteSessions: input.deleteSessions === true,
+        removeWorktrees: input.removeWorktrees === true,
+        generation: input.generation,
+      });
       const result = await service.disband(input.teamID, {
         generation: input.generation,
         ...(input.deleteSessions !== undefined
@@ -299,6 +345,9 @@ export function createTeamRpcHandlers(
       };
     },
     async send(input) {
+      await assertTeamPermission(input.teamID, "send", {
+        target: input.to,
+      });
       const result = await service.send(input.teamID, {
         to: input.to,
         message: input.message,
