@@ -585,6 +585,31 @@ describe("team tools", () => {
     expect(read.task.writeScopes).toHaveLength(12);
   });
 
+  test("team_send retry_id resends under the same stable prompt id", async () => {
+    const { runtime, call } = setup();
+    const reviewer = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    runtime.prompts.length = 0;
+    runtime.acceptThenThrowNextPrompt = true;
+
+    const first = parse(
+      await call("team_send", { to: "reviewer", message: "check this" }),
+    );
+    expect(first.ok).toBe(false);
+    expect(first.error.code).toBe("MESSAGE_DELIVERY_FAILED");
+    const firstPromptID = runtime.prompts[0]?.id;
+
+    const retried = parse(
+      await call("team_send", { retry_id: first.error.details.messageID }),
+    );
+    expect(retried.ok).toBe(true);
+    expect(retried.retried).toBe(true);
+    expect(retried.to).toBe("reviewer");
+    expect(runtime.prompts).toHaveLength(2);
+    expect(runtime.prompts[1]?.id).toBe(firstPromptID);
+  });
+
   test("truncates long message text in list mode but not by ID", async () => {
     const { call } = setup();
     const reviewer = parse(

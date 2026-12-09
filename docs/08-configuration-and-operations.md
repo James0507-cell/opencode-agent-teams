@@ -101,7 +101,7 @@ Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`
 - **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.
 - **No transfer:** a team cannot be transferred to another lead. Disband and create a new team.
 
-Reads never resume work. After a restart, surviving members are marked inactive, confirmed-missing sessions are removed, and queued messages are not replayed. Inspect queued messages with `team_message_list` and resend with `team_send`.
+Reads never resume work. After a restart, surviving members are reconciled from session evidence, confirmed-missing sessions are removed, and queued messages are not replayed. Inspect queued messages with `team_message_list` and retry them with `team_send({ retry_id })` (same stable prompt ID).
 
 ---
 
@@ -126,7 +126,7 @@ Reads never resume work. After a restart, surviving members are marked inactive,
 | Empty description rejected | `INVALID_ARGUMENT` | Optional descriptions may be empty; required text, names, and IDs may not. |
 | Task cannot be claimed | `TASK_BLOCKED` | A `blocked_by` dependency is not completed. Wait for the owner to complete it. |
 | Spawn persistence failed | `SPAWN_STORE_FAILED` | The child session could not be recorded; the plugin attempted to remove it. Retry after checking storage. |
-| Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed`. Inspect it with `team_message_list` and resend if needed. |
+| Message delivery failed | `MESSAGE_DELIVERY_FAILED` | The message is stored as `failed` (or stays `queued` with `storedStatus` in details). Inspect it with `team_message_list` and retry with `team_send({ retry_id })`. |
 | Wait returns immediately | — | `team_wait` wakes on the next event, including `running`; call it again for the next status. |
 | Seeded context is missing or short | — | `seed_context` only copies user/assistant text within `maxSeedContextChars`; earlier messages are dropped and marked. Tool calls, files, and reasoning are never copied. |
 | Status looks stale | — | Status is event-driven. Durable sequences prevent regressions, not delivery lag. |

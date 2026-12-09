@@ -150,9 +150,10 @@ Empty object.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `to` | string | yes | Teammate name or `lead`. Removed members are rejected. |
-| `message` | string | yes | Self-contained message. Max `maxMessageBytes` (default 64 KiB). |
+| `to` | string | yes* | Teammate name or `lead`. Removed members are rejected. (Not required when `retry_id` is set.) |
+| `message` | string | yes* | Self-contained message. Max `maxMessageBytes` (default 64 KiB). (Not required when `retry_id` is set.) |
 | `delivery` | `"steer"` \| `"queue"` | no | Defaults to config `defaultDelivery` (`queue`). |
+| `retry_id` | string | no | Resend a stored `failed`/`queued` message by ID under its original stable prompt ID (original sender or lead only); `to`/`message` are ignored. Delivered messages fail `MESSAGE_ALREADY_DELIVERED`. |
 
 ### Result
 
@@ -173,11 +174,11 @@ Empty object.
 4. Mark `failed` if the prompt throws; return `MESSAGE_DELIVERY_FAILED` with the stored message ID.
 5. Never transition a message that is already `delivered` or `failed`. If removal races with delivery, the send reports `MESSAGE_DELIVERY_FAILED`.
 
-Delivery is **acceptance-based**, not exactly-once. The target sees a user-role message, not a native agent-message event. The sender name is in the text and metadata. A crash after storage but before delivery leaves the message `queued`; inspect it with `team_message_list` and resend if needed.
+Delivery is **acceptance-based**, not exactly-once: `delivered` means the host accepted the prompt into the target's inbox, not that it was read or acted on. Idle (or not-yet-running) targets and the lead are prompted with `resume`, so idle sessions wake. The target sees a user-role message, not a native agent-message event. The sender name is in the text and metadata. A crash after storage but before delivery leaves the message `queued`; a prompt that is accepted and then errors leaves it `failed` — either way, inspect it with `team_message_list` and retry with `team_send({retry_id})`, which reuses the same stable prompt ID so host dedup can collapse the duplicate. A fresh send of the same text is a new message and may duplicate an accepted-then-errored original (at-least-once). If `MESSAGE_DELIVERY_FAILED` carries `storedStatus: "queued"`, the record could not be marked failed (e.g. generation changed); it remains retryable by `retry_id`. Pre-storage validation failures store nothing.
 
 ### Errors
 
-`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `MEMBER_BUDGET_EXCEEDED`, `NOT_A_TEAM_MEMBER`, `INVALID_ARGUMENT`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
+`TEAM_DISABLED`, `TEAM_NOT_FOUND`, `MEMBER_NOT_FOUND`, `MESSAGE_TO_SELF`, `MESSAGE_REQUIRED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DELIVERY_FAILED`, `MESSAGE_NOT_FOUND`, `MESSAGE_FORBIDDEN`, `MESSAGE_ALREADY_DELIVERED`, `MEMBER_BUDGET_EXCEEDED`, `NOT_A_TEAM_MEMBER`, `INVALID_ARGUMENT`, `ABORTED`, `TEAM_GENERATION_CHANGED`.
 
 ---
 

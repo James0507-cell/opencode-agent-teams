@@ -29,6 +29,8 @@ export class FakeRuntime implements TeamRuntime {
     maxChars: number;
   }> = [];
   failNextPrompt = false;
+  /** Record the prompt (host accepted it), then throw — ambiguous failure. */
+  acceptThenThrowNextPrompt = false;
   failNextCreate = false;
   failNextInterrupt = false;
   failNextWorktreeCreate = false;
@@ -111,6 +113,10 @@ export class FakeRuntime implements TeamRuntime {
     this.promptStarted += 1;
     if (this.promptGate) await this.promptGate;
     this.prompts.push(input);
+    if (this.acceptThenThrowNextPrompt) {
+      this.acceptThenThrowNextPrompt = false;
+      throw new Error("simulated accept-then-throw prompt failure");
+    }
     return { messageID: `inbox_${this.prompts.length}` };
   }
 
