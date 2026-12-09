@@ -59,6 +59,14 @@ export type MemberStatus =
   | "failed"
   | "removed";
 
+/** The one budget test used by every enforcement path and surface. */
+export function memberOverBudget(
+  cost: number | undefined,
+  cap: number,
+): boolean {
+  return cap > 0 && (cost ?? 0) >= cap;
+}
+
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
 
 export interface TeamMember {

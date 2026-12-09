@@ -35,6 +35,7 @@ import {
 } from "./validation";
 import {
   TeamError,
+  memberOverBudget,
   type Actor,
   type CreateTaskInput,
   type MessageStatus,
@@ -57,6 +58,35 @@ import {
 
 const MAX_ASSIGNMENT_LENGTH = 100_000;
 const ajv = new Ajv({ allErrors: true, strict: false, addUsedSchema: false });
+
+/** Per-field monotonic merge: stale usage snapshots never lower counters. */
+function maxTokenUsage(
+  current: TokenUsage | undefined,
+  next: TokenUsage,
+): TokenUsage {
+  if (!current) return { ...next };
+  return {
+    input: Math.max(current.input, next.input),
+    output: Math.max(current.output, next.output),
+    reasoning: Math.max(current.reasoning, next.reasoning),
+    cacheRead: Math.max(current.cacheRead, next.cacheRead),
+    cacheWrite: Math.max(current.cacheWrite, next.cacheWrite),
+  };
+}
+
+function sameTokenUsage(
+  a: TokenUsage | undefined,
+  b: TokenUsage,
+): boolean {
+  return (
+    a !== undefined &&
+    a.input === b.input &&
+    a.output === b.output &&
+    a.reasoning === b.reasoning &&
+    a.cacheRead === b.cacheRead &&
+    a.cacheWrite === b.cacheWrite
+  );
+}
 
 /** Live usage events report cache counters as `cache.{read,write}`. */
 function normalizeEventTokens(tokens: {
@@ -135,15 +165,21 @@ export class TeamService {
       }
       // Reload and apply under the shared lock so a concurrent mutation cannot
       // be overwritten by a stale snapshot at startup.
-      await this.locks.run(listed.id, () => this.hydrateTeam(listed.id));
+      const budgetInterrupts = await this.locks.run(listed.id, () =>
+        this.hydrateTeam(listed.id),
+      );
+      await this.interruptBudgetMembers(budgetInterrupts);
     }
   }
 
-  private async hydrateTeam(teamID: string): Promise<void> {
+  private async hydrateTeam(
+    teamID: string,
+  ): Promise<Array<{ teamID: string; sessionID: string }>> {
+    const budgetInterrupts: Array<{ teamID: string; sessionID: string }> = [];
     const team = await this.store.get(teamID);
-    if (!team) return;
+    if (!team) return budgetInterrupts;
     if (this.location && team.location && team.location !== this.location) {
-      return;
+      return budgetInterrupts;
     }
     const legacyLocation =
       this.location !== undefined && team.location === undefined;
@@ -155,18 +191,18 @@ export class TeamService {
           "[agent-teams] skipping legacy team with no location; lead not visible here",
           team.id,
         );
-        return;
+        return budgetInterrupts;
       }
       await this.store.remove(team.id);
       this.forgetTeam(team);
-      return;
+      return budgetInterrupts;
     }
     if (lead.unknown) {
       console.error(
         "[agent-teams] could not verify lead session",
         team.leadSessionID,
       );
-      if (legacyLocation) return;
+      if (legacyLocation) return budgetInterrupts;
     }
 
     this.indexTeam(team);
@@ -200,8 +236,12 @@ export class TeamService {
         continue;
       }
       if (!check.session) continue;
-      if (this.applyUsage(member, check.session)) {
+      const usage = this.applyUsage(member, check.session);
+      if (usage.dirty) {
         dirty = true;
+      }
+      if (usage.shouldInterrupt) {
+        budgetInterrupts.push({ teamID: team.id, sessionID: member.sessionID });
       }
       if (this.reconcileStatusFromSession(member, check.session)) {
         dirty = true;
@@ -212,6 +252,7 @@ export class TeamService {
       team.updatedAt = this.now();
       await this.store.put(team);
     }
+    return budgetInterrupts;
   }
 
   async list(actorSessionID: string): Promise<TeamSummary> {
@@ -1932,6 +1973,7 @@ export class TeamService {
 
     if (signal?.aborted) return;
 
+    const budgetInterrupts: Array<{ teamID: string; sessionID: string }> = [];
     await this.locks.run(team.id, async () => {
       const current = await this.store.get(team.id);
       if (!current) {
@@ -1960,7 +2002,14 @@ export class TeamService {
 
         const session = check.session;
         if (!session) continue;
-        if (this.applyUsage(member, session)) dirty = true;
+        const usage = this.applyUsage(member, session);
+        if (usage.dirty) dirty = true;
+        if (usage.shouldInterrupt) {
+          budgetInterrupts.push({
+            teamID: current.id,
+            sessionID: member.sessionID,
+          });
+        }
         if (this.reconcileStatusFromSession(member, session)) dirty = true;
       }
 
@@ -1969,6 +2018,7 @@ export class TeamService {
         await this.store.put(current);
       }
     });
+    await this.interruptBudgetMembers(budgetInterrupts);
   }
 
   async watch(ctx: Plugin.Context, signal: AbortSignal): Promise<void> {
@@ -2317,39 +2367,117 @@ export class TeamService {
     return dirty;
   }
 
-  /** Refresh a member's cached cost/tokens from session info and re-arm the cap. */
+  /**
+   * Refresh a member's cached cost/tokens from session info (monotonic:
+   * stale snapshots never lower them), reconcile the cap flag, and enforce
+   * the budget. Returns whether the caller should interrupt the session.
+   */
   private applyUsage(
     member: TeamMember,
     session: NonNullable<Awaited<ReturnType<TeamRuntime["getSession"]>>>,
-  ): boolean {
+  ): { dirty: boolean; shouldInterrupt: boolean } {
     let dirty = false;
-    if (session.cost !== undefined && member.cost !== session.cost) {
-      member.cost = session.cost;
-      dirty = true;
+    if (session.cost !== undefined) {
+      const nextCost = Math.max(member.cost ?? 0, session.cost);
+      if (nextCost !== member.cost) {
+        member.cost = nextCost;
+        dirty = true;
+      }
     }
     if (session.tokens) {
-      const current = member.tokens;
-      const next = session.tokens;
-      if (
-        !current ||
-        current.input !== next.input ||
-        current.output !== next.output ||
-        current.reasoning !== next.reasoning ||
-        current.cacheRead !== next.cacheRead ||
-        current.cacheWrite !== next.cacheWrite
-      ) {
-        member.tokens = { ...next };
+      const merged = maxTokenUsage(member.tokens, session.tokens);
+      if (!sameTokenUsage(member.tokens, merged)) {
+        member.tokens = merged;
         dirty = true;
       }
     }
     if (this.reconcileBudget(member)) dirty = true;
+    const enforced = this.enforceBudget(member);
+    if (enforced.changed) dirty = true;
     if (dirty) member.usageUpdatedAt = this.now();
-    return dirty;
+    return { dirty, shouldInterrupt: enforced.shouldInterrupt };
   }
 
   private isOverBudget(member: TeamMember): boolean {
-    const cap = this.config.maxMemberCostUsd;
-    return cap > 0 && (member.cost ?? 0) >= cap;
+    return memberOverBudget(member.cost, this.config.maxMemberCostUsd);
+  }
+
+  /**
+   * The single budget consequence, used by live usage events, hydrate, and
+   * resync alike: flag + cap error always; a starting/running member is
+   * failed and reported for interruption. An inactive member keeps its
+   * status (flag + error only, sends refused).
+   */
+  private enforceBudget(member: TeamMember): {
+    changed: boolean;
+    shouldInterrupt: boolean;
+  } {
+    if (!this.isOverBudget(member)) {
+      return { changed: false, shouldInterrupt: false };
+    }
+    let changed = false;
+    if (member.budgetExceeded !== true) {
+      member.budgetExceeded = true;
+      changed = true;
+    }
+    const capError = `Cost cap exceeded: $${(member.cost ?? 0).toFixed(4)} >= $${this.config.maxMemberCostUsd.toFixed(4)}.`;
+    // Preserve a recorded interrupt-failure suffix when the cost (and thus
+    // the cap message) changes on a later refresh.
+    let nextError = capError;
+    const existingError = member.lastError;
+    if (existingError?.startsWith("Cost cap exceeded:")) {
+      const suffixAt = existingError.indexOf(" Interrupt failed:");
+      if (suffixAt >= 0) {
+        nextError = capError + existingError.slice(suffixAt);
+      }
+    }
+    if (member.lastError !== nextError) {
+      member.lastError = nextError;
+      changed = true;
+    }
+    if (member.status === "starting" || member.status === "running") {
+      member.status = "failed";
+      member.updatedAt = this.now();
+      return { changed: true, shouldInterrupt: true };
+    }
+    return { changed, shouldInterrupt: false };
+  }
+
+  /**
+   * Interrupt budget-failed members outside the team lock. A failed
+   * interrupt is appended to the member's cap error (visible in summaries)
+   * instead of vanishing into the log.
+   */
+  private async interruptBudgetMembers(
+    entries: Array<{ teamID: string; sessionID: string }>,
+  ): Promise<void> {
+    for (const { teamID, sessionID } of entries) {
+      try {
+        await this.runtime.interrupt(sessionID);
+      } catch (error) {
+        console.error(
+          "[agent-teams] could not interrupt budget-exceeded teammate",
+          sessionID,
+          error,
+        );
+        await this.locks.run(teamID, async () => {
+          const team = await this.store.get(teamID);
+          const member = team?.members.find(
+            (item) => item.sessionID === sessionID,
+          );
+          if (
+            member?.lastError?.startsWith("Cost cap exceeded:") &&
+            !member.lastError.includes("Interrupt failed:")
+          ) {
+            member.lastError = `${member.lastError} Interrupt failed: ${String(error)}`;
+            member.updatedAt = this.now();
+            team!.updatedAt = this.now();
+            await this.store.put(team!);
+            this.notifier.notify(teamID);
+          }
+        });
+      }
+    }
   }
 
   /**
@@ -2399,18 +2527,12 @@ export class TeamService {
       }
       const member = team.members.find((item) => item.sessionID === sessionID);
       if (!member || member.status === "removed") return;
-      member.cost = cost;
-      member.tokens = { ...tokens };
+      member.cost = Math.max(member.cost ?? 0, cost);
+      member.tokens = maxTokenUsage(member.tokens, tokens);
       member.usageUpdatedAt = this.now();
       this.reconcileBudget(member);
-
-      if (member.budgetExceeded) {
-        member.lastError = `Cost cap exceeded: $${cost.toFixed(4)} >= $${this.config.maxMemberCostUsd.toFixed(4)}.`;
-        if (member.status === "starting" || member.status === "running") {
-          member.status = "failed";
-          member.updatedAt = this.now();
-          shouldInterrupt = true;
-        }
+      if (this.enforceBudget(member).shouldInterrupt) {
+        shouldInterrupt = true;
       }
 
       team.updatedAt = this.now();
@@ -2419,15 +2541,7 @@ export class TeamService {
     });
 
     if (shouldInterrupt) {
-      try {
-        await this.runtime.interrupt(sessionID);
-      } catch (error) {
-        console.error(
-          "[agent-teams] could not interrupt budget-exceeded teammate",
-          sessionID,
-          error,
-        );
-      }
+      await this.interruptBudgetMembers([{ teamID, sessionID }]);
     }
   }
 

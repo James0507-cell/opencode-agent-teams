@@ -198,6 +198,8 @@ export type TeamStateStore = Pick<TeamStore, "get">;
 export interface TeamStateHandlerOptions {
   /** Config `maxMembers`, surfaced as `capacity.limit`. */
   maxMembers?: number;
+  /** Config `maxMemberCostUsd`, used to compute `budgetExceeded` live. */
+  maxMemberCostUsd?: number;
 }
 
 /**
@@ -213,7 +215,10 @@ export function createTeamStateHandler(
     if (!team) return { found: false };
     return {
       found: true,
-      state: projectTeamState(team, { maxMembers: options.maxMembers }),
+      state: projectTeamState(team, {
+        maxMembers: options.maxMembers,
+        maxMemberCostUsd: options.maxMemberCostUsd,
+      }),
     };
   };
 }

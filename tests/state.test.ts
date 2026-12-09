@@ -277,6 +277,31 @@ describe("projectTeamState", () => {
     ]);
   });
 
+  test("budgetExceeded is computed live when a cap is provided", () => {
+    const team = makeTeam();
+    team.members = [
+      member("over", { cost: 0.05 }),
+      member("flagged", { cost: 0.001, budgetExceeded: true }),
+    ];
+
+    const withCap = projectTeamState(team, { maxMemberCostUsd: 0.01 });
+    expect(
+      withCap.members.find((m) => m.name === "over")?.budgetExceeded,
+    ).toBe(true);
+    // Raised/raised-equivalent cap: persisted flag no longer matches live cost.
+    expect(
+      withCap.members.find((m) => m.name === "flagged")?.budgetExceeded,
+    ).toBeUndefined();
+
+    const withoutCap = projectTeamState(team);
+    expect(
+      withoutCap.members.find((m) => m.name === "over")?.budgetExceeded,
+    ).toBeUndefined();
+    expect(
+      withoutCap.members.find((m) => m.name === "flagged")?.budgetExceeded,
+    ).toBe(true);
+  });
+
   test("capacity limit is optional and does not affect running count", () => {
     const team = makeTeam();
     team.members = [member("worker")];

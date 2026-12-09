@@ -1681,12 +1681,136 @@ describe("team service", () => {
       now: () => 200,
     });
     await strict.hydrate();
-    expect((await store.get("ses_lead"))?.members[0]?.budgetExceeded).toBe(
-      true,
-    );
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.budgetExceeded).toBe(true);
+    // The running member is failed and interrupted, exactly like the live
+    // usage-event path — not merely flagged.
+    expect(member?.status).toBe("failed");
+    expect(member?.lastError).toContain("Cost cap exceeded");
+    expect(runtime.interrupts).toContain(reviewer.member.sessionID);
     await expect(
       strict.send("ses_lead", { to: "reviewer", message: "more work" }),
     ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+  });
+
+  test("resync fails and interrupts an over-budget running member", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.sessions.get(reviewer.member.sessionID)!.cost = 0.05;
+    runtime.sessions.get(reviewer.member.sessionID)!.time = {
+      busy: 200,
+      idle: 100,
+    };
+
+    await service.resync();
+
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.status).toBe("failed");
+    expect(runtime.interrupts).toContain(reviewer.member.sessionID);
+  });
+
+  test("hydrate flags an inactive over-budget member without interrupting", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    await service.handleEvent({
+      type: "session.idle",
+      created: 200,
+      data: { sessionID: reviewer.member.sessionID },
+    });
+    expect((await store.get("ses_lead"))?.members[0]?.status).toBe("inactive");
+    runtime.sessions.get(reviewer.member.sessionID)!.cost = 0.05;
+    const interruptsBefore = runtime.interrupts.length;
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberCostUsd: 0.01 },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.status).toBe("inactive");
+    expect(runtime.interrupts).toHaveLength(interruptsBefore);
+  });
+
+  test("stale usage events cannot un-trip the budget guard", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const usage = (cost: number, output: number) =>
+      service.handleEvent({
+        type: "session.usage.updated",
+        created: 200,
+        data: {
+          sessionID: reviewer.member.sessionID,
+          cost,
+          tokens: { input: 1, output, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      });
+    await usage(0.05, 50);
+    let member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.status).toBe("failed");
+    expect(member?.cost).toBe(0.05);
+
+    await usage(0.001, 1);
+    member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.cost).toBe(0.05);
+    expect(member?.tokens?.output).toBe(50);
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.status).toBe("failed");
+  });
+
+  test("a failed budget interrupt is recorded on the member", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.failNextInterrupt = true;
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await service.handleEvent({
+        type: "session.usage.updated",
+        created: 200,
+        data: {
+          sessionID: reviewer.member.sessionID,
+          cost: 0.05,
+          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.status).toBe("failed");
+    expect(member?.lastError).toContain("Cost cap exceeded");
+    expect(member?.lastError).toContain("Interrupt failed:");
+
+    // A later higher-cost refresh updates the cap message but keeps the
+    // interrupt-failure record.
+    await service.handleEvent({
+      type: "session.usage.updated",
+      created: 201,
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0.09,
+        tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    });
+    const refreshed = (await store.get("ses_lead"))?.members[0];
+    expect(refreshed?.lastError).toContain("$0.0900");
+    expect(refreshed?.lastError).toContain("Interrupt failed:");
   });
 
   test("keeps a budget-failed member failed through its interrupt event", async () => {
