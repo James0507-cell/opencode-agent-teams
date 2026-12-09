@@ -87,6 +87,7 @@ describe("projectTeamState", () => {
         cost: 0.42,
         budgetExceeded: true,
         description: "Implements the feature",
+        model: { providerID: "prov", id: "model-1" },
       }),
       member("reviewer", {
         status: "starting",
@@ -123,12 +124,13 @@ describe("projectTeamState", () => {
       name: "worker",
       sessionID: "ses_worker",
       agent: "general",
+      model: { providerID: "prov", id: "model-1" },
       status: "running",
       description: "Implements the feature",
       cost: 0.42,
       budgetExceeded: true,
     });
-    expect(state.capacity).toEqual({ running: 2, limit: 8 });
+    expect(state.capacity).toEqual({ running: 2, occupied: 2, limit: 8 });
     expect(state.taskCounts).toEqual({
       total: 3,
       pending: 1,
@@ -300,6 +302,6 @@ describe("projectTeamState", () => {
     const team = makeTeam();
     team.members = [member("worker")];
 
-    expect(projectTeamState(team).capacity).toEqual({ running: 1, limit: null });
+    expect(projectTeamState(team).capacity).toEqual({ running: 1, occupied: 1, limit: null });
   });
 });

@@ -52,7 +52,7 @@ The dialog:
 - resolves the current session from `ui.router.current()` (falling back to the active tab), then computes the root session with `context.data.session.root(sessionID)`;
 - requests the compact state over RPC;
 - polls every 2 seconds and refreshes on `session.status`/`session.idle` events, but skips the re-render entirely when the polled payload is identical to what is on screen (and the header clock, in fixed-width `HH:MM:SS`, only advances when the payload changes) — an idle dialog does not repaint on poll;
-- shows a header (title/generation, refresh time), a stats strip (running capacity, task doing/todo/done counts, message count with queued highlighted), member rows with status glyphs/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings, in a height-bounded scroll area;
+- shows a header (title/generation, refresh time), a stats strip (occupied/limit capacity with running count, task doing/todo/done counts, message count with queued highlighted), member rows with status glyphs/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings, in a height-bounded scroll area;
 - provides keyboard controls while open:
 
 | Key | Action |

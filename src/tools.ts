@@ -1,6 +1,8 @@
 import type { TeamService } from "./service";
 import {
   TeamError,
+  WAIT_TIMEOUT_MAX_MS,
+  WAIT_TIMEOUT_MIN_MS,
   type TeamConfig,
   type TeamSummary,
   type TeamTask,
@@ -126,15 +128,15 @@ const WAIT_INPUT: Record<string, unknown> = {
   properties: {
     timeout_ms: {
       type: "integer",
-      minimum: 1000,
-      maximum: 300000,
+      minimum: WAIT_TIMEOUT_MIN_MS,
+      maximum: WAIT_TIMEOUT_MAX_MS,
       description: "How long to wait before returning timedOut. Defaults to the configured timeout.",
     },
     until: {
       type: "string",
       enum: ["any", "all_idle", "member_idle", "task_completed", "all_tasks_completed"],
       description:
-        "Condition that ends the wait. 'any' (default) returns on the next team activity; the others loop internally until the condition holds or the timeout passes, returning satisfied=true only when it held.",
+        "Condition that ends the wait. 'any' (default) returns on the next team activity (satisfied means signaled); the others loop internally until the condition holds or the timeout passes, returning satisfied=true only when it held (timedOut always means satisfied=false). member_idle: that member is inactive (failed/removed do not count). all_idle: every non-removed member inactive (failed blocks; empty roster never satisfies, tombstone-only does). task_completed: that task is completed (deleted does not count). all_tasks_completed: at least one visible task and all completed.",
     },
     member: {
       type: "string",
@@ -510,7 +512,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_wait",
     description:
-      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that condition holds. Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied. On a predicate timeout (timedOut=true, satisfied=false) do not just wait again: call team_task_list to find the incomplete task and its owner (a deliverable may be written while its task was never marked complete, often with the owner idle), then nudge the owner with team_send to complete it, complete/reassign it yourself as lead, or synthesize the result from the produced artifacts.",
+      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation; satisfied means signaled); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that exact condition holds (member_idle=all inactive only, failed/removed do not count; all_idle=every non-removed member inactive, failed blocks, empty roster never satisfies; task_completed=completed only, deleted does not count; all_tasks_completed=non-empty board, all completed). Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied (timedOut always means satisfied=false). On a predicate timeout do not just wait again: call team_task_list to find the incomplete task and its owner (a deliverable may be written while its task was never marked complete, often with the owner idle), then nudge the owner with team_send to complete it, complete/reassign it yourself as lead, or synthesize the result from the produced artifacts.",
     input: WAIT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
