@@ -51,7 +51,7 @@ The dialog:
 
 - resolves the current session from `ui.router.current()` (falling back to the active tab), then computes the root session with `context.data.session.root(sessionID)`;
 - requests the compact state over RPC;
-- polls every 2 seconds and refreshes on `session.status`/`session.idle` events;
+- polls every 2 seconds and refreshes on `session.status`/`session.idle` events, but skips the re-render entirely when the polled payload is identical to what is on screen (and the header clock, in fixed-width `HH:MM:SS`, only advances when the payload changes) — an idle dialog does not repaint on poll;
 - shows a header (title/generation, refresh time), a stats strip (running capacity, task doing/todo/done counts, message count with queued highlighted), member rows with status glyphs/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings, in a height-bounded scroll area;
 - provides keyboard controls while open:
 
@@ -94,11 +94,12 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 
 ## 4. Verification
 
-- Server suite: 199 tests / 774 expectations across 14 files, including TUI wiring tests asserting the command opens a centered xlarge dialog and warns without a session.
+- Server suite: 201 tests / 782 expectations across 14 files, including TUI wiring tests asserting the command opens a centered xlarge dialog, warns without a session, and that poll payloads are deduped by `payloadKey` with a fixed-width header clock.
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
 - RPC state and control handlers are unit-tested.
 - The dialog was opened in a real terminal (tmux, 170×48) on a session with a finished teammate: centered layout, roster/stats rendering, the `s` message flow (close → prompt → send → reopen with the message count incremented), and `q`/`esc` close plus reopen were exercised live. Long-team scrolling remains manual QA.
+- Flicker check: two captures of an idle dialog 6 seconds apart (three polls) were byte-identical in the dialog lines, including the fixed-width `updated HH:MM:SS` clock.
 
 ## 5. Limitations
 

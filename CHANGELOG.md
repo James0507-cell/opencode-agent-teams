@@ -8,6 +8,10 @@ All notable changes to this project are documented here.
 
 - TUI redesigned as a centered dialog: `/agent-teams` now opens an xlarge centered dialog over the session instead of a sidebar session panel. New layout with header, stats strip, status-glyph roster rows with selection highlighting, section headers, bounded scrolling, and a key-help footer. `q`/`esc` close; message/remove/disband swap to host dialogs and reopen afterwards. The old `f` fullscreen control is gone.
 
+### Fixed
+
+- TUI dialog refresh flicker: polls returning an unchanged payload no longer re-render (payload dedupe via `payloadKey`), the `refreshing…` header toggle is gone, and the header clock is fixed-width `HH:MM:SS` advancing only on payload change. Idle dialogs are now pixel-stable across polls.
+
 ## [0.4.0] — 2026-12-09
 
 Lean coordination release: predicate waits, owner wake-ups, structured-result completion gate, effort/decomposition guidance, and a live eval harness. See `docs/13-improvement-research.md` for the research behind these changes.

@@ -28,10 +28,35 @@ import { errorText, looksUnavailable } from "./tui-error";
 const REFRESH_MS = 2_000;
 const EVENT_REFRESH_DEBOUNCE_MS = 150;
 
-type LoadResult =
+export type LoadResult =
   | { status: "loading" }
   | { status: "ready"; output: TeamStateOutput }
   | { status: "error"; message: string; unavailable: boolean };
+
+/**
+ * Stable identity for a load result, used to skip re-rendering when a
+ * poll returns exactly what is already on screen. Without this the
+ * 2-second poll replaced the state object every time and repainted
+ * every row (visible flicker).
+ */
+export function payloadKey(result: LoadResult): string {
+  switch (result.status) {
+    case "ready":
+      return `ready:${JSON.stringify(result.output)}`;
+    case "error":
+      return `error:${result.unavailable}:${result.message}`;
+    default:
+      return "loading";
+  }
+}
+
+/** Fixed-width HH:MM:SS clock so the header never changes width. */
+export function formatUpdatedTime(ms: number | undefined): string {
+  if (ms === undefined) return "--:--:--";
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 
 interface TeamDialogActions {
   interrupt(
@@ -324,7 +349,6 @@ function TeamBody(props: {
   state: TeamState;
   theme: ResolvedTheme;
   refreshedAt: number | undefined;
-  refreshing: boolean;
   selected: number;
 }) {
   const state = () => props.state;
@@ -336,10 +360,7 @@ function TeamBody(props: {
     state().capacity.limit === null
       ? String(state().capacity.running)
       : `${state().capacity.running}/${state().capacity.limit}`;
-  const updated = () =>
-    props.refreshedAt
-      ? new Date(props.refreshedAt).toLocaleTimeString()
-      : "not yet";
+  const updated = () => formatUpdatedTime(props.refreshedAt);
   // The host dialog sizes to content; bound the scroll area so long
   // rosters/boards stay on screen instead of stretching the dialog.
   const scrollHeight = () => {
@@ -370,7 +391,7 @@ function TeamBody(props: {
           <text fg={props.theme.text.faint}>{"  gen "}{state().generation}</text>
         </box>
         <text fg={props.theme.text.faint} wrapMode="none" truncate>
-          {props.refreshing ? "refreshing…" : `updated ${updated()}`}
+          {`updated ${updated()}`}
         </text>
       </box>
 
@@ -606,7 +627,6 @@ function TeamDialog(props: {
 }) {
   const [result, setResult] = createSignal<LoadResult>({ status: "loading" });
   const [refreshedAt, setRefreshedAt] = createSignal<number>();
-  const [refreshing, setRefreshing] = createSignal(false);
   const [selected, setSelected] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
 
@@ -635,11 +655,15 @@ function TeamDialog(props: {
   };
   const generation = () => teamState()?.generation;
 
+  // Identity of the payload currently on screen. Polls that return the
+  // same payload skip the state update entirely (and leave the header
+  // clock untouched), so an idle dialog does not repaint every 2s.
+  let lastPayloadKey = "";
+
   const refresh = async () => {
     const sessionID = props.sessionID;
     if (!sessionID) return;
     const ticket = ++requestSeq;
-    setRefreshing(true);
     let next: LoadResult;
     try {
       next = await props.load(sessionID);
@@ -651,9 +675,11 @@ function TeamDialog(props: {
       };
     }
     if (disposed || ticket !== requestSeq) return;
+    const key = payloadKey(next);
+    if (key === lastPayloadKey) return;
+    lastPayloadKey = key;
     setResult(next);
     setRefreshedAt(Date.now());
-    setRefreshing(false);
   };
 
   const scheduleRefresh = () => {
@@ -959,7 +985,6 @@ function TeamDialog(props: {
             state={state()}
             theme={props.theme}
             refreshedAt={refreshedAt()}
-            refreshing={refreshing()}
             selected={selectedIndex()}
           />
         )}

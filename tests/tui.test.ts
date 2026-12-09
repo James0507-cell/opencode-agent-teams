@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import tui from "../src/tui";
+import tui, { formatUpdatedTime, payloadKey, type LoadResult } from "../src/tui";
 import { errorText, looksUnavailable } from "../src/tui-error";
 
 describe("TUI part", () => {
@@ -19,6 +19,31 @@ describe("TUI part", () => {
     expect(errorText("plain")).toBe("plain");
     expect(looksUnavailable("rpc.unavailable: no server")).toBe(true);
     expect(looksUnavailable("boom")).toBe(false);
+  });
+
+  test("payloadKey identifies unchanged polls so the dialog does not repaint", () => {
+    const ready = (cost: number): LoadResult =>
+      ({
+        status: "ready",
+        output: { found: true, state: { members: [{ name: "tester", cost }] } },
+      }) as unknown as LoadResult;
+    expect(payloadKey(ready(0.5))).toBe(payloadKey(ready(0.5)));
+    expect(payloadKey(ready(0.5))).not.toBe(payloadKey(ready(0.6)));
+    expect(payloadKey({ status: "loading" })).toBe("loading");
+    const error = (message: string): LoadResult => ({
+      status: "error",
+      message,
+      unavailable: false,
+    });
+    expect(payloadKey(error("boom"))).toBe(payloadKey(error("boom")));
+    expect(payloadKey(error("boom"))).not.toBe(payloadKey(error("bang")));
+  });
+
+  test("formatUpdatedTime is fixed-width HH:MM:SS", () => {
+    expect(formatUpdatedTime(undefined)).toBe("--:--:--");
+    const stamp = new Date(2026, 0, 2, 3, 4, 5).getTime();
+    expect(formatUpdatedTime(stamp)).toBe("03:04:05");
+    expect(formatUpdatedTime(stamp)).toHaveLength(8);
   });
 
   test("agent-teams command opens a centered xlarge dialog", async () => {
