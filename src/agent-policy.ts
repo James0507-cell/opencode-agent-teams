@@ -79,6 +79,13 @@ export function isToolAvailable(
   return effect !== "deny";
 }
 
+/**
+ * Tools a teammate needs for the documented workflow (spawn prompts tell
+ * teammates to list/check messages, create subtasks, claim/complete).
+ * Lead-oriented tools (`team_wait`, `team_result`, spawn/interrupt/remove/
+ * disband) are intentionally not required: prompts forbid teammates from
+ * waiting or managing the team lifecycle.
+ */
 export function missingTeamTools(
   permissions: readonly PermissionRule[] | undefined,
 ): string[] {
@@ -88,6 +95,8 @@ export function missingTeamTools(
   }> = [
     { tool: "team_list", actions: [] },
     { tool: "team_send", actions: [["team", "send"]] },
+    { tool: "team_message_list", actions: [] },
+    { tool: "team_task_create", actions: [["team", "task:create"]] },
     { tool: "team_task_list", actions: [] },
     { tool: "team_task_get", actions: [] },
     { tool: "team_task_update", actions: [["team", "task:update"]] },

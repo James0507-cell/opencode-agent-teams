@@ -9,6 +9,8 @@
         "maxTasks": 256,
         "maxMessageBytes": 65536,
         "maxMessages": 200,
+        "maxMemberCostUsd": 0,
+        "wakeOnTaskReady": true,
         "defaultAgent": "general",
         "defaultDelivery": "queue",
         "waitTimeoutMs": 30000,

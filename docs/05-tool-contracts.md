@@ -128,7 +128,7 @@ Empty object.
 
 - `capacity.running` counts `starting` and `running` members; `capacity.occupied` counts every non-removed member — the population the spawn quota enforces (`maxMembers`). Finished (`inactive`) and `failed` members keep occupying a slot (and their name) until removed with `team_remove`; `TEAM_FULL` errors carry `{occupied, limit}` details.
 - Removed members remain in `members` with `status: "removed"` for auditability; they do not count against active capacity, and their names stay reserved.
-- `messages` counts retained messages only. History is capped by `maxMessages`; queued messages are never pruned.
+- `messages` counts retained messages only. Terminal history is capped by `maxMessages`; queued messages are never pruned (effective retention is max(queued, cap)).
 - Member descriptions are capped at 500 characters in summaries.
 - `worktree` appears only for members spawned with isolation and is their recorded directory. The plugin does not merge that branch.
 - `cost`, `tokens`, `usageUpdatedAt`, `budgetExceeded`, and `hasResultSchema` reflect cached usage/result state. Usage is refreshed from session metadata events; it is not an accounting ledger.

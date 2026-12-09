@@ -892,6 +892,39 @@ describe("team service", () => {
     }
   });
 
+  test("send validates message content before budget refusal", async () => {
+    const { runtime, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    await service.handleEvent({
+      type: "session.usage.updated",
+      created: 200,
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0.05,
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    });
+
+    // Whitespace-only and oversize messages report the message problem,
+    // not the budget — even though the target is over budget.
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "   " }),
+    ).rejects.toMatchObject({ code: "MESSAGE_REQUIRED" });
+    await expect(
+      service.send("ses_lead", {
+        to: "reviewer",
+        message: "x".repeat(70_000),
+      }),
+    ).rejects.toMatchObject({ code: "MESSAGE_TOO_LARGE" });
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "fine" }),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+    expect(runtime.prompts).toHaveLength(1);
+  });
+
   test("records a failed message when prompt delivery rejects", async () => {
     const { runtime, store, service } = setup();
     const spawned = await service.spawn("ses_lead", {

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config";
 import { TeamService } from "../src/service";
 import { MemoryTeamStore } from "../src/store";
@@ -347,6 +347,36 @@ describe("team tools", () => {
     );
     expect(completed.ok).toBe(true);
     expect(completed.task.status).toBe("completed");
+  });
+
+  test("unexpected errors are wrapped in the INTERNAL envelope", async () => {
+    class ThrowingStore extends MemoryTeamStore {
+      override async list(): Promise<never> {
+        throw new Error("storage exploded");
+      }
+    }
+    const runtime = new FakeRuntime();
+    const store = new ThrowingStore();
+    const config = { ...DEFAULT_CONFIG };
+    const service = new TeamService({ store, runtime, config, now: () => 100 });
+    const tools = new Map<string, ToolDefinition>();
+    registerTeamTools(
+      { add: (tool) => tools.set(tool.name, tool) },
+      service,
+      config,
+      { assert: async () => {} } as never,
+    );
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = parse(
+        await tools.get("team_list")!.execute({}, toolContext("ses_lead")),
+      );
+      expect(result.ok).toBe(false);
+      expect(result.error.code).toBe("INTERNAL");
+      expect(result.error.details.cause).toContain("storage exploded");
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   test("passes a completion result payload through and reads it back", async () => {
