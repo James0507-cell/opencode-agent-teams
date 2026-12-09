@@ -4392,8 +4392,14 @@ describe("team service", () => {
     for (let index = 1; index <= 55; index += 1) {
       const name = `worker-${index}`;
       await service.spawn("ses_lead", { name, task: "Work" });
-      await service.removeMember("ses_lead", name);
+      // Only tombstones whose session was actually deleted are evictable
+      // (#43); retained-session tombstones are kept, so eviction past the
+      // bound is exercised with delete_session removals.
+      await service.removeMember("ses_lead", name, { deleteSession: true });
     }
+    // The last deletion completes after removeMember's prune, so run the
+    // hydrate-time prune that brings the retained count back to the bound.
+    await service.hydrate();
     const team = (await store.get("ses_lead"))!;
     expect(team.members).toHaveLength(50);
     expect(team.members.every((member) => member.status === "removed")).toBe(true);
@@ -4408,6 +4414,117 @@ describe("team service", () => {
     await expect(
       service.spawn("ses_lead", { name: "worker-1", task: "Again" }),
     ).rejects.toMatchObject({ code: "MEMBER_NAME_TAKEN" });
+  });
+
+  test("retained-session tombstones are never evicted, so the restart sweep keeps their sessions (#43)", async () => {
+    const { runtime, store, service } = setup();
+    for (let index = 1; index <= 55; index += 1) {
+      const name = `worker-${index}`;
+      await service.spawn("ses_lead", { name, task: "Work" });
+      // Default removal keeps the child session deliberately.
+      await service.removeMember("ses_lead", name);
+    }
+    const before = (await store.get("ses_lead"))!;
+    // Past the 50 bound, but retained sessions are not evictable: every
+    // tombstone (and its sessionID reference) is still recorded.
+    expect(before.members).toHaveLength(55);
+    expect(
+      before.members.every(
+        (member) =>
+          member.status === "removed" && member.sessionDeleted !== true,
+      ),
+    ).toBe(true);
+    expect(before.reservedNames ?? []).toEqual([]);
+    expect(runtime.sessions.has("ses_child_1")).toBe(true);
+    expect(runtime.removedSessions).toEqual([]);
+
+    // Age every child session past the orphan-sweep grace, then restart
+    // through a fresh service on the same store/runtime. setup() pins
+    // now=100 while FakeRuntime stamps Date.now(), so the restarted
+    // service gets a realistic clock.
+    const agedAt = Date.now() - 200_000;
+    for (const sessionID of [...runtime.sessionCreatedAt.keys()]) {
+      runtime.sessionCreatedAt.set(sessionID, agedAt);
+    }
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: {
+        ...DEFAULT_CONFIG,
+        maxMembers: 3,
+        maxTasks: 10,
+        waitTimeoutMs: 1000,
+      },
+      now: () => Date.now(),
+      newGeneration: () => "gen-1",
+    });
+    await restarted.hydrate();
+
+    // The sweep must not treat the retained sessions as orphans.
+    expect(runtime.sessions.has("ses_child_1")).toBe(true);
+    expect(runtime.removedSessions).not.toContain("ses_child_1");
+    expect(runtime.removedSessions).toEqual([]);
+    const after = (await store.get("ses_lead"))!;
+    expect(after.members).toHaveLength(55);
+  });
+
+  test("removed-member eviction follows removedAt order, not spawn order (#43)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    let tick = 1_000;
+    const service = new TeamService({
+      store,
+      runtime,
+      config: {
+        ...DEFAULT_CONFIG,
+        maxMembers: 8,
+        maxTasks: 10,
+        waitTimeoutMs: 1000,
+      },
+      now: () => tick,
+      newGeneration: () => "gen-1",
+    });
+    const early = [
+      "early-1",
+      "early-2",
+      "early-3",
+      "early-4",
+      "early-5",
+      "early-6",
+    ];
+    for (const name of early) {
+      await service.spawn("ses_lead", { name, task: "Work" });
+    }
+    // Remove in reverse spawn order, each at a later tick, so removedAt
+    // order is early-6 (oldest) .. early-1 (newest of this batch).
+    for (const name of [...early].reverse()) {
+      tick += 100;
+      await service.removeMember("ses_lead", name, { deleteSession: true });
+    }
+    // 49 more deleted tombstones push the total to 55, past the bound.
+    for (let index = 1; index <= 49; index += 1) {
+      const name = `worker-${index}`;
+      await service.spawn("ses_lead", { name, task: "Work" });
+      tick += 100;
+      await service.removeMember("ses_lead", name, { deleteSession: true });
+    }
+    // Run the hydrate-time prune for the last deletion (see above).
+    await service.hydrate();
+
+    const team = (await store.get("ses_lead"))!;
+    expect(team.members).toHaveLength(50);
+    // Oldest-removed evicted first; early-1 (spawned first, removed last
+    // in its batch) is retained despite its array position.
+    expect(team.reservedNames).toEqual([
+      "early-6",
+      "early-5",
+      "early-4",
+      "early-3",
+      "early-2",
+    ]);
+    const names = team.members.map((member) => member.name);
+    expect(names).toContain("early-1");
+    expect(names).not.toContain("early-6");
   });
 
   test("two instances sharing storage lose updates (ADR 0011 unsupported multi-process) (#27)", async () => {
