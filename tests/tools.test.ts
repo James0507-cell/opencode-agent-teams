@@ -347,6 +347,87 @@ describe("team tools", () => {
     expect(completed.task.status).toBe("completed");
   });
 
+  test("passes a completion result payload through and reads it back", async () => {
+    const { tools, call } = setup();
+
+    // The payload accepts any JSON value (no object-only restriction).
+    const updateInput = tools.get("team_task_update")?.input as {
+      properties: Record<string, { type?: string }>;
+    };
+    expect(updateInput.properties.result).toBeDefined();
+    expect(updateInput.properties.result?.type).toBeUndefined();
+
+    const spawned = parse(
+      await call("team_spawn", {
+        name: "reviewer",
+        task: "Return a summary",
+        result_schema: {
+          type: "object",
+          required: ["summary"],
+          properties: { summary: { type: "string" } },
+        },
+      }),
+    );
+    expect(spawned.ok).toBe(true);
+    const memberID = spawned.member.sessionID as string;
+
+    const created = parse(
+      await call("team_task_create", { subject: "Summarize" }),
+    );
+    const claimed = parse(
+      await call(
+        "team_task_update",
+        {
+          id: "task-1",
+          generation: created.task.generation,
+          revision: 1,
+          action: "claim",
+        },
+        memberID,
+      ),
+    );
+    expect(claimed.ok).toBe(true);
+
+    const invalid = parse(
+      await call(
+        "team_task_update",
+        {
+          id: "task-1",
+          generation: created.task.generation,
+          revision: 2,
+          action: "complete",
+          result: { summary: 42 },
+        },
+        memberID,
+      ),
+    );
+    expect(invalid.ok).toBe(false);
+    expect(invalid.error.code).toBe("RESULT_INVALID");
+
+    const completed = parse(
+      await call(
+        "team_task_update",
+        {
+          id: "task-1",
+          generation: created.task.generation,
+          revision: 2,
+          action: "complete",
+          result: { summary: "done" },
+        },
+        memberID,
+      ),
+    );
+    expect(completed.ok).toBe(true);
+    expect(completed.task.status).toBe("completed");
+
+    const result = parse(await call("team_result", { name: "reviewer" }));
+    expect(result.ok).toBe(true);
+    expect(result.valid).toBe(true);
+    expect(result.json).toEqual({ summary: "done" });
+    expect(result.source).toBe("completion_payload");
+    expect(result.taskID).toBe("task-1");
+  });
+
   test("lists and reads stored messages, including queued ones", async () => {
     const { store, service, call } = setup();
     const reviewer = parse(

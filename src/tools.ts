@@ -81,7 +81,7 @@ const SPAWN_INPUT: Record<string, unknown> = {
     result_schema: {
       type: "object",
       description:
-        "Optional JSON Schema for the teammate's final result. team_result validates the last reply against it.",
+        "Optional JSON Schema for the teammate's final result. A schema-bearing teammate must supply a matching `result` value when it completes a task; team_result returns the stored completion payload, or validates the last reply when no payload was stored.",
       additionalProperties: true,
     },
     worktree: {
@@ -329,6 +329,10 @@ const TASK_UPDATE_INPUT: Record<string, unknown> = {
       type: "string",
       description: "Target owner for reassign: a teammate name or 'lead'.",
     },
+    result: {
+      description:
+        "Structured result for action 'complete' only: any JSON value (not a JSON string) matching the completing member's result_schema. Required when a schema-bearing member completes its own task; validated and stored as that member's result. Omit for other actions and for lead-override completions without a payload.",
+    },
   },
   required: ["id", "generation", "revision", "action"],
   additionalProperties: false,
@@ -558,7 +562,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_result",
     description:
-      "Read a teammate's last assistant reply. If the teammate was spawned with a result_schema, the reply is parsed as JSON and validated; valid is false with errors when it does not match. Read-only.",
+      "Read a teammate's result: the structured payload stored from its task completion when present (validated, with source 'completion_payload'), otherwise its last assistant reply (parsed/validated against its result_schema when set). Read-only.",
     input: RESULT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -716,7 +720,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_update",
     description:
-      "Apply a compare-and-set task transition. Read the task first and pass its current generation and revision. Claim, complete, release, reopen, edit, reassign, or delete.",
+      "Apply a compare-and-set task transition. Read the task first and pass its current generation and revision. Claim, complete, release, reopen, edit, reassign, or delete. To complete a task as a schema-bearing teammate, pass the structured result in `result` on the same call; it is validated against your result_schema and stored for team_result.",
     input: TASK_UPDATE_INPUT,
     execute: async (input, context) => {
       const resource = input.action === "delete" ? "task:delete" : "task:update";
@@ -738,6 +742,7 @@ export function registerTeamTools(
           blockedBy: input.blocked_by,
           writeScopes: input.write_scopes,
           owner: input.owner,
+          result: input.result,
         });
         return {
           ok: true,
