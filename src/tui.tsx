@@ -400,10 +400,13 @@ function TeamBody(props: {
     Math.max(0, state().memberCount - state().members.length);
   const hiddenTasks = () =>
     Math.max(0, state().taskCounts.total - state().tasks.length);
-  const limit = () =>
-    state().capacity.limit === null
-      ? String(state().capacity.running)
-      : `${state().capacity.running}/${state().capacity.limit}`;
+  const limit = () => {
+    const capacity = state().capacity;
+    const occupied = capacity.occupied ?? capacity.running;
+    return capacity.limit === null
+      ? `${occupied} occupied · ${capacity.running} running`
+      : `${occupied}/${capacity.limit} occupied · ${capacity.running} running`;
+  };
   const updated = () => formatUpdatedTime(props.refreshedAt);
   // The host dialog sizes to content; bound the scroll area so long
   // rosters/boards stay on screen instead of stretching the dialog.
@@ -444,7 +447,7 @@ function TeamBody(props: {
       <box flexDirection="row" width="100%" gap={0}>
         <text fg={props.theme.text.muted}>{"MEMBERS  "}</text>
         <text fg={props.theme.text.feedback.success.base}>{limit()}</text>
-        <text fg={props.theme.text.muted}>{" running    "}</text>
+        <text fg={props.theme.text.muted}>{"    "}</text>
         <text fg={props.theme.text.muted}>{"TASKS  "}</text>
         <text fg={props.theme.text.feedback.info.base}>
           {String(state().taskCounts.in_progress)}

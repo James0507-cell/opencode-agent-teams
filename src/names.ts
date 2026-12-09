@@ -30,5 +30,8 @@ export function nextMemberName(
       return candidate;
     }
   }
-  throw new TeamError("TEAM_FULL", "No free default teammate name is available.");
+  throw new TeamError(
+    "NAME_EXHAUSTED",
+    "No free default teammate name is available; specify a name explicitly.",
+  );
 }

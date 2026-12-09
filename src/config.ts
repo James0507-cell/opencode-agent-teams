@@ -1,4 +1,10 @@
-import { TeamError, type Delivery, type TeamConfig } from "./types";
+import {
+  TeamError,
+  WAIT_TIMEOUT_MAX_MS,
+  WAIT_TIMEOUT_MIN_MS,
+  type Delivery,
+  type TeamConfig,
+} from "./types";
 
 export const DEFAULT_CONFIG: TeamConfig = {
   enabled: true,
@@ -98,8 +104,8 @@ export function readConfig(
     waitTimeoutMs: clampInt(
       o.waitTimeoutMs,
       DEFAULT_CONFIG.waitTimeoutMs,
-      1_000,
-      300_000,
+      WAIT_TIMEOUT_MIN_MS,
+      WAIT_TIMEOUT_MAX_MS,
     ),
     maxSeedContextChars: clampInt(
       o.maxSeedContextChars,

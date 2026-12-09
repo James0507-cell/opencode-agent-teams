@@ -11,7 +11,10 @@ import { MemoryTeamStore, createTeamRecord } from "../src/store";
 import { TeamError, type TeamMember } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
 
-function member(name: string): TeamMember {
+function member(
+  name: string,
+  overrides: Partial<TeamMember> = {},
+): TeamMember {
   return {
     name,
     sessionID: `ses_${name}`,
@@ -20,10 +23,40 @@ function member(name: string): TeamMember {
     status: "running",
     createdAt: 1_000,
     updatedAt: 1_000,
+    ...overrides,
   };
 }
 
 describe("team state RPC handler", () => {
+  test("threads the cost cap into live budget computation", async () => {
+    const store = new MemoryTeamStore();
+    const team = createTeamRecord("ses_lead", "Alpha team", 1_000, "gen1");
+    team.members = [
+      {
+        name: "worker",
+        sessionID: "ses_worker",
+        agent: "general",
+        description: "worker",
+        status: "running",
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        cost: 0.05,
+      },
+    ];
+    await store.put(team);
+
+    const capped = createTeamStateHandler(store, {
+      maxMembers: 8,
+      maxMemberCostUsd: 0.01,
+    });
+    const withCap = await capped({ teamID: "ses_lead" });
+    expect(withCap.state?.members[0]?.budgetExceeded).toBe(true);
+
+    const uncapped = createTeamStateHandler(store, { maxMembers: 8 });
+    const withoutCap = await uncapped({ teamID: "ses_lead" });
+    expect(withoutCap.state?.members[0]?.budgetExceeded).toBeUndefined();
+  });
+
   test("returns a versioned projection for an existing team", async () => {
     const store = new MemoryTeamStore();
     const team = createTeamRecord(
@@ -33,7 +66,10 @@ describe("team state RPC handler", () => {
       "gen1",
       "/tmp/project",
     );
-    team.members = [member("worker"), member("reviewer")];
+    team.members = [
+      member("worker", { model: { providerID: "prov", id: "model-1" } }),
+      member("reviewer"),
+    ];
     team.tasks.push({
       id: "task-1",
       generation: "gen1",
@@ -61,7 +97,12 @@ describe("team state RPC handler", () => {
       "worker",
       "reviewer",
     ]);
-    expect(result.state!.capacity).toEqual({ running: 2, limit: 8 });
+    expect(result.state!.capacity).toEqual({ running: 2, occupied: 2, limit: 8 });
+    expect(result.state!.members[0]?.model).toEqual({
+      providerID: "prov",
+      id: "model-1",
+    });
+    expect(result.state!.members[1]?.model).toBeUndefined();
     expect(result.state!.taskCounts).toEqual({
       total: 1,
       pending: 0,
