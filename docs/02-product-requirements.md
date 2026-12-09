@@ -187,7 +187,7 @@ Acceptance:
 - On plugin load, the lead session is verified; a team whose lead is confirmed missing is removed.
 - The session-to-team index is rebuilt.
 - Confirmed-missing members are marked removed; their in-progress tasks are released and queued mail addressed to them is failed.
-- Surviving `starting`/`running` members are marked inactive; queued mail to surviving members remains visible.
+- Surviving members are reconciled from session evidence (busy timestamps stay `running`, explicit outcomes apply, no evidence leaves status unchanged); queued mail to surviving members remains visible.
 - Work is not auto-resumed.
 
 ### US-9 — Control cost and blast radius

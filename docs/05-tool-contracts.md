@@ -47,7 +47,7 @@ The plugin registers 13 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
   "team": {
     "teamID": "ses_...",
     "generation": "a1b2c3d4e5f6",
-    "members": [],
+    "capacity": { "running": 1, "limit": 8 },
     "tasks": { "total": 0, "pending": 0, "in_progress": 0, "completed": 0 },
     "messages": { "queued": 0, "delivered": 0, "failed": 0 }
   }
@@ -128,7 +128,7 @@ Empty object.
 
 - `capacity.running` counts `starting` and `running` members.
 - Removed members remain in `members` with `status: "removed"` for auditability; they do not count against active capacity.
-- `messages` counts retained messages only. History is capped by `maxMessages`; queued messages are never pruned.
+- `messages` counts retained messages only. Terminal history is capped by `maxMessages`; queued messages are never pruned (effective retention is max(queued, cap)).
 - Member descriptions are capped at 500 characters in summaries.
 - `worktree` appears only for members spawned with isolation and is their recorded directory. The plugin does not merge that branch.
 - `cost`, `tokens`, `usageUpdatedAt`, `budgetExceeded`, and `hasResultSchema` reflect cached usage/result state. Usage is refreshed from session metadata events; it is not an accounting ledger.
@@ -334,7 +334,7 @@ When `id` is present, the other filters are ignored.
 
 `worktreeRemoved` and `worktreeRemoveError` appear only when `remove_worktree` was requested; `worktreeRemoved` is absent for members without a recorded worktree.
 
-The tool result wraps these fields under `ok`; `member` is the updated record and `summary` is the team summary.
+The tool result wraps these fields under `ok`; `member` is the updated record and `summary` is the brief team view (identity/generation, capacity, counts — no roster; use `team_list` for members).
 
 ### Semantics
 

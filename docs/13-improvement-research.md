@@ -1,5 +1,7 @@
 # Improvement research: what best-in-class multi-agent teams do, and what to adopt next
 
+> **Historical snapshot (2026-12-09, baseline 0.3.0).** Several defaults and proposals below have since shipped or been superseded (predicate waits, wake-on-task-ready, structured-result gate, capacity/wait semantics). Read it as research history, not current-state guidance; shipped behavior is documented in docs/03, docs/05, and docs/11.
+
 **Date:** 2026-12-09
 **Baseline:** `opencode-agent-teams` 0.3.0 on OpenCode 2.4.5 (`@opencode/plugin@2.4.5`)
 **Method:** current upstream DSH design, Claude Code Agent Teams, Anthropic multi-agent guidance, multi-agent failure/evaluation research, current OpenCode docs/protocol, and re-inspection of the pinned 2.4.5 plugin types in `node_modules`.
