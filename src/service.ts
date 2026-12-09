@@ -312,10 +312,13 @@ export class TeamService {
         try {
           await this.runtime.interrupt(session.id);
         } catch (error) {
+          // Never delete a possibly-live session we could not stop: the
+          // title pattern is a heuristic, not proof of plugin origin.
           console.error(
-            `[agent-teams] orphan sweep: interrupt of ${session.id} failed; deleting session anyway`,
+            `[agent-teams] orphan sweep: interrupt of ${session.id} failed; skipping session deletion`,
             error,
           );
+          continue;
         }
         try {
           await this.runtime.removeSession(session.id);
@@ -506,85 +509,168 @@ export class TeamService {
     generation: string,
     leadSessionID: string,
   ): Promise<void> {
-    const targets = await this.locks.run(teamID, async () => {
-      const current = await this.store.get(teamID);
-      if (
-        !current ||
-        current.generation !== generation ||
-        current.leadSessionID !== leadSessionID
-      ) {
-        return undefined;
-      }
-      return current.members
-        .filter((member) => member.status !== "removed")
-        .map((member) => ({
-          name: member.name,
-          sessionID: member.sessionID,
-          worktree: member.worktree,
-        }));
-    });
-    if (!targets) return;
+    type CleanupTarget = {
+      name: string;
+      sessionID: string;
+      worktree?: string;
+    };
+    const lockedSnapshot = async (): Promise<CleanupTarget[] | undefined> => {
+      return this.locks.run(teamID, async () => {
+        const current = await this.store.get(teamID);
+        if (
+          !current ||
+          current.generation !== generation ||
+          current.leadSessionID !== leadSessionID
+        ) {
+          return undefined;
+        }
+        return current.members
+          .filter((member) => member.status !== "removed")
+          .map((member) => ({
+            name: member.name,
+            sessionID: member.sessionID,
+            worktree: member.worktree,
+          }));
+      });
+    };
+
+    const initial = await lockedSnapshot();
+    if (!initial) return;
 
     console.error(
-      `[agent-teams] lead session ${leadSessionID} is gone; interrupting and cleaning up ${targets.length} member(s) before deleting team ${teamID} record`,
-      targets,
+      `[agent-teams] lead session ${leadSessionID} is gone; interrupting and cleaning up ${initial.length} member(s) before deleting team ${teamID} record`,
+      initial,
     );
     const errors: string[] = [];
     let cleanupFailed = false;
-    for (const target of targets) {
-      try {
-        await this.runtime.interrupt(target.sessionID);
-      } catch (error) {
-        // Interrupt failures alone do not block record deletion (mirrors
-        // disband): the session is being deleted next anyway.
-        errors.push(`${target.name}: interrupt failed: ${String(error)}`);
-      }
-    }
-    for (const target of targets) {
-      try {
-        await this.runtime.removeSession(target.sessionID);
-      } catch (error) {
-        cleanupFailed = true;
-        errors.push(`${target.name}: session delete failed: ${String(error)}`);
-      }
-    }
+    const processed = new Set<string>();
     const seenWorktrees = new Set<string>();
-    for (const target of targets) {
-      if (!target.worktree || seenWorktrees.has(target.worktree)) continue;
-      seenWorktrees.add(target.worktree);
-      try {
-        await this.runtime.removeWorktree(target.worktree);
-      } catch (error) {
-        cleanupFailed = true;
-        errors.push(`${target.name}: worktree remove failed: ${String(error)}`);
-      }
-    }
-    if (errors.length > 0) {
-      console.error(
-        "[agent-teams] lead-missing member cleanup reported errors",
-        errors,
-      );
-    }
-    if (cleanupFailed) {
-      console.error(
-        `[agent-teams] lead-missing cleanup incomplete for team ${teamID}; keeping the team record so cleanup can be retried on the next startup/resync`,
-      );
-      return;
-    }
 
-    await this.locks.run(teamID, async () => {
-      const current = await this.store.get(teamID);
-      if (
-        !current ||
-        current.generation !== generation ||
-        current.leadSessionID !== leadSessionID
-      ) {
+    // Delta loop (mirrors disband): a spawn committing during cleanup adds
+    // a member whose session/worktree would otherwise be deleted with the
+    // record without ever being cleaned up. Re-snapshot after each batch
+    // and loop the new members through cleanup; the final locked delete
+    // re-checks inside the lock and loops back instead of deleting.
+    let pending = initial;
+    for (;;) {
+      for (const target of pending) {
+        if (processed.has(target.sessionID)) continue;
+        processed.add(target.sessionID);
+        try {
+          await this.runtime.interrupt(target.sessionID);
+        } catch (error) {
+          // Interrupt failures alone do not block record deletion (mirrors
+          // disband): the session is being deleted next anyway.
+          errors.push(`${target.name}: interrupt failed: ${String(error)}`);
+        }
+      }
+      for (const target of pending) {
+        try {
+          await this.runtime.removeSession(target.sessionID);
+        } catch (error) {
+          cleanupFailed = true;
+          errors.push(
+            `${target.name}: session delete failed: ${String(error)}`,
+          );
+        }
+      }
+      for (const target of pending) {
+        if (!target.worktree || seenWorktrees.has(target.worktree)) continue;
+        seenWorktrees.add(target.worktree);
+        try {
+          await this.runtime.removeWorktree(target.worktree);
+        } catch (error) {
+          cleanupFailed = true;
+          errors.push(
+            `${target.name}: worktree remove failed: ${String(error)}`,
+          );
+        }
+      }
+
+      const next = await lockedSnapshot();
+      if (!next) return;
+      const delta = next.filter(
+        (member) => !processed.has(member.sessionID),
+      );
+      if (delta.length > 0) {
+        pending = delta;
+        continue;
+      }
+
+      if (cleanupFailed) {
+        if (errors.length > 0) {
+          console.error(
+            "[agent-teams] lead-missing member cleanup reported errors",
+            errors,
+          );
+        }
+        console.error(
+          `[agent-teams] lead-missing cleanup incomplete for team ${teamID}; keeping the team record so cleanup can be retried on the next startup/resync`,
+        );
         return;
       }
-      await this.store.remove(teamID);
-      this.forgetTeam(current);
-      this.notifier.notify(teamID);
-    });
+
+      // Final locked delete. A spawn whose commit lands between the last
+      // snapshot and this lock would otherwise be deleted uncleaned, so
+      // re-check inside the lock: late members loop back through cleanup
+      // instead of deleting.
+      const outcome = await this.locks.run(teamID, async () => {
+        const current = await this.store.get(teamID);
+        if (
+          !current ||
+          current.generation !== generation ||
+          current.leadSessionID !== leadSessionID
+        ) {
+          return { deleted: false as const, late: undefined };
+        }
+        const late = current.members
+          .filter(
+            (member) =>
+              member.status !== "removed" &&
+              !processed.has(member.sessionID),
+          )
+          .map((member) => ({
+            name: member.name,
+            sessionID: member.sessionID,
+            worktree: member.worktree,
+          }));
+        if (late.length > 0) return { deleted: false as const, late };
+        // Removed (tombstoned) members are excluded from cleanup above, so
+        // any retained session/worktree is orphaned by this deletion. That
+        // retention is deliberate (see team_remove), but never silent:
+        // name them before the record — their only inventory — goes away.
+        const removed = current.members.filter(
+          (member) => member.status === "removed",
+        );
+        if (removed.length > 0) {
+          const detail = removed
+            .map(
+              (member) =>
+                `${member.name} (session ${member.sessionID}, sessionRetained=${!member.sessionDeleted}, worktree=${member.worktree ?? "none"})`,
+            )
+            .join("; ");
+          console.error(
+            `[agent-teams] lead-missing cleanup deleting team ${teamID} record; ${removed.length} removed member(s) excluded from cleanup (orphaned if retained): ${detail}`,
+          );
+        }
+        await this.store.remove(teamID);
+        this.forgetTeam(current);
+        this.notifier.notify(teamID);
+        return { deleted: true as const, late: undefined };
+      });
+      if (outcome.late) {
+        pending = outcome.late;
+        continue;
+      }
+      if (!outcome.deleted) return;
+      if (errors.length > 0) {
+        console.error(
+          "[agent-teams] lead-missing member cleanup reported errors",
+          errors,
+        );
+      }
+      return;
+    }
   }
 
   async list(actorSessionID: string): Promise<TeamSummary> {

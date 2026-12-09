@@ -117,6 +117,27 @@ describe("keyed mutex", () => {
     release();
     await held;
   });
+
+  test("an over-range acquire timeout is clamped instead of overflowing setTimeout (#42)", async () => {
+    // >2^31-1ms would overflow setTimeout and fire immediately without
+    // clamping; the waiter must instead run once the holder releases.
+    const mutex = new KeyedMutex({ acquireTimeoutMs: 2 ** 31 + 1_000 });
+    const order: string[] = [];
+    const first = mutex.run("team", async () => {
+      order.push("first:start");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      order.push("first:end");
+    });
+    const second = mutex.run(
+      "team",
+      async () => {
+        order.push("second:start");
+      },
+      { acquireTimeoutMs: 2 ** 31 + 1_000 },
+    );
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first:start", "first:end", "second:start"]);
+  });
 });
 
 describe("team notifier", () => {
