@@ -514,7 +514,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_wait",
     description:
-      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that condition holds. Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied.",
+      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that condition holds. Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied. On a predicate timeout (timedOut=true, satisfied=false) do not just wait again: call team_task_list to find the incomplete task and its owner (a deliverable may be written while its task was never marked complete, often with the owner idle), then nudge the owner with team_send to complete it, complete/reassign it yourself as lead, or synthesize the result from the produced artifacts.",
     input: WAIT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {

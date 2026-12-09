@@ -667,6 +667,119 @@ describe("team service", () => {
     expect(team?.members[0]?.status).toBe("failed");
   });
 
+  test("a hung assignment prompt does not block other team operations", async () => {
+    const { runtime, service } = setup();
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const spawning = service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(1);
+
+    // createTask takes the team lock; it may not wait for the hung prompt.
+    const created = await service.createTask("ses_lead", { subject: "Unrelated" });
+    expect(created.task.subject).toBe("Unrelated");
+
+    runtime.promptGate = undefined;
+    release();
+    await spawning;
+  });
+
+  test("concurrent spawns cannot double-book a reserved name or slot", async () => {
+    const { runtime, store, service } = setup(1);
+    let release!: () => void;
+    runtime.createGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const spawning = service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.createStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.createStarted).toBe(1);
+
+    // The first spawn is still in flight (nothing persisted yet), but its
+    // reservation already owns the only slot and the name.
+    await expect(
+      service.spawn("ses_lead", { name: "other", task: "Other" }),
+    ).rejects.toMatchObject({ code: "TEAM_FULL" });
+    expect(runtime.createStarted).toBe(1);
+
+    release();
+    runtime.createGate = undefined;
+    const spawned = await spawning;
+    expect(spawned.member.name).toBe("reviewer");
+    expect((await store.get("ses_lead"))?.members).toHaveLength(1);
+  });
+
+  test("concurrent auto-named spawns get distinct names", async () => {
+    const { runtime, service } = setup(3);
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const first = service.spawn("ses_lead", { task: "First" });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const second = service.spawn("ses_lead", { task: "Second" });
+    // Let the second spawn reach its own gated prompt.
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(2);
+
+    runtime.promptGate = undefined;
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect([a.member.name, b.member.name].sort()).toEqual(["agent-1", "agent-2"]);
+    expect(a.member.status).toBe("running");
+    expect(b.member.status).toBe("running");
+  });
+
+  test("removing a starting member during its assignment prompt is not overwritten", async () => {
+    const { runtime, store, service } = setup();
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const spawning = service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(1);
+
+    await service.removeMember("ses_lead", "reviewer");
+
+    runtime.promptGate = undefined;
+    release();
+    await expect(spawning).rejects.toMatchObject({
+      code: "SPAWN_PROMPT_FAILED",
+    });
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.status).toBe("removed");
+  });
+
   test("does not persist a member when child session creation fails", async () => {
     const { runtime, store, service } = setup();
     runtime.failNextCreate = true;
@@ -1772,6 +1885,136 @@ describe("team service", () => {
     expect(completed.task.status).toBe("completed");
   });
 
+  test("completion gate defers to authoritative task errors", async () => {
+    const { runtime, service } = setup();
+    const schema = {
+      type: "object",
+      required: ["summary"],
+      properties: { summary: { type: "string" } },
+    };
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: schema,
+    });
+    const other = await service.spawn("ses_lead", {
+      name: "other",
+      task: "Other work",
+    });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    const pending = await service.createTask("ses_lead", { subject: "Later" });
+    // No valid reply anywhere below: previously RESULT_INVALID masked the
+    // real task errors; the gate must not run for these calls at all.
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: 42 }),
+    );
+
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: "task-999",
+        revision: 1,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+    // Another member completing the reviewer's task is forbidden (the other
+    // member has no schema, so this also proves the gate did not run).
+    await expect(
+      service.updateTask(other.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_FORBIDDEN" });
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: pending.task.id,
+        revision: pending.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_NOT_IN_PROGRESS" });
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision - 1,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_STALE_REVISION" });
+
+    // The eligible completion is still gated by the invalid reply.
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+  });
+
+  test("completion gate revalidates task premises under the lock", async () => {
+    const { runtime, service } = setup();
+    const schema = {
+      type: "object",
+      required: ["summary"],
+      properties: { summary: { type: "string" } },
+    };
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: schema,
+    });
+    await service.spawn("ses_lead", { name: "other", task: "Other work" });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "done" }),
+    );
+
+    let release!: () => void;
+    runtime.lastReplyGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const completing = service.updateTask(reviewer.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.lastReplyRequests >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.lastReplyRequests).toBe(1);
+
+    // The reply fetch runs outside the lock: lead operations still proceed,
+    // and reassigning the task invalidates the gate's revision premise.
+    await service.createTask("ses_lead", { subject: "Meanwhile" });
+    await service.updateTask("ses_lead", {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "reassign",
+      owner: "other",
+    });
+
+    runtime.lastReplyGate = undefined;
+    release();
+    await expect(completing).rejects.toMatchObject({
+      code: "TASK_STALE_REVISION",
+    });
+    const after = await service.getTask("ses_lead", claimed.task.id);
+    expect(after.task.status).toBe("in_progress");
+    expect(after.task.owner?.name).toBe("other");
+  });
+
   test("validates schemas with $id and rejects async schemas", async () => {
     const { runtime, store, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
@@ -2210,8 +2453,131 @@ describe("team service", () => {
     }
 
     const after = await store.get("ses_lead");
-    expect(after?.members[0]?.status).toBe("inactive");
+    // Unknown is not idle: with no session evidence the stored status is
+    // preserved instead of guessing the member finished.
+    expect(after?.members[0]?.status).toBe("running");
     expect(after?.members[0]?.removedAt).toBeUndefined();
+  });
+
+  test("hydrate keeps a busy member running so all_idle does not falsely satisfy", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.sessions.set(reviewer.member.sessionID, {
+      ...runtime.sessions.get(reviewer.member.sessionID)!,
+      time: { busy: 2000, idle: 1000 },
+    });
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    expect((await store.get("ses_lead"))?.members[0]?.status).toBe("running");
+    const waiting = await restarted.wait("ses_lead", {
+      timeoutMs: 1_000,
+      until: "all_idle",
+    });
+    expect(waiting.satisfied).toBe(false);
+    expect(waiting.timedOut).toBe(true);
+  });
+
+  test("hydrate restores failed and inactive states from session data", async () => {
+    const { runtime, store, service } = setup(4);
+    const failed = await service.spawn("ses_lead", {
+      name: "failed",
+      task: "Fail",
+    });
+    const finished = await service.spawn("ses_lead", {
+      name: "finished",
+      task: "Finish",
+    });
+    const stale = await service.spawn("ses_lead", {
+      name: "stale",
+      task: "Stale outcome",
+    });
+
+    runtime.sessions.set(failed.member.sessionID, {
+      ...runtime.sessions.get(failed.member.sessionID)!,
+      outcome: "failed",
+      time: { busy: 100, idle: 200 },
+    });
+    runtime.sessions.set(finished.member.sessionID, {
+      ...runtime.sessions.get(finished.member.sessionID)!,
+      outcome: "succeeded",
+      time: { busy: 100, idle: 200 },
+    });
+    // No timestamps: a possibly stale outcome must not demote a running member.
+    runtime.sessions.set(stale.member.sessionID, {
+      ...runtime.sessions.get(stale.member.sessionID)!,
+      outcome: "succeeded",
+    });
+
+    const team = await store.get("ses_lead");
+    team!.members.find((member) => member.name === "finished")!.lastError =
+      "old error";
+    await store.put(team!);
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    const after = await store.get("ses_lead");
+    expect(
+      after?.members.find((member) => member.name === "failed")?.status,
+    ).toBe("failed");
+    const finishedMember = after?.members.find(
+      (member) => member.name === "finished",
+    );
+    expect(finishedMember?.status).toBe("inactive");
+    expect(finishedMember?.lastError).toBeUndefined();
+    expect(
+      after?.members.find((member) => member.name === "stale")?.status,
+    ).toBe("running");
+  });
+
+  test("hydrate keeps a budget-failed member failed even when its session is busy", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    await service.handleEvent({
+      type: "session.usage.updated",
+      created: 200,
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0.02,
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    });
+    runtime.sessions.get(reviewer.member.sessionID)!.cost = 0.02;
+    runtime.sessions.get(reviewer.member.sessionID)!.time = {
+      busy: 20,
+      idle: 10,
+    };
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberCostUsd: 0.01 },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.status).toBe("failed");
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.lastError).toContain("Cost cap exceeded");
   });
 
   test("removes team storage when the lead session is deleted", async () => {

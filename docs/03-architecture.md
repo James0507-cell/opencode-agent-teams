@@ -57,7 +57,7 @@ src/
 1. Reads plugin options.
 2. Returns early if disabled.
 3. Creates `PluginStorageTeamStore`, `createOpenCodeRuntime`, and `TeamService`.
-4. Calls `service.hydrate()` to rebuild the session index, verify member sessions, prune retained messages, and demote non-terminal members. A storage failure is logged and does not prevent tool registration.
+4. Calls `service.hydrate()` to rebuild the session index, verify member sessions, prune retained messages, and reconcile member status with session evidence. A storage failure is logged and does not prevent tool registration.
 5. Registers `TeamRpc` state/control methods, with a disposal hook.
 6. Registers the lead-facing `agent-teams` skill through `ctx.skill.transform`, with a disposal hook.
 7. Registers the thirteen tools in one `ctx.tool.transform`.
@@ -254,6 +254,8 @@ sequenceDiagram
 
 The child's parent is the lead, so OpenCode automatically sends the child's last reply to the lead when it finishes. With `worktree: true`, the worktree path is stored on the member, returned in the summary, and included in the assignment prompt, which states that the lead uses a different checkout.
 
+Spawn does not hold the team lock across runtime I/O (agent lookup, seed-context read, worktree/session creation, assignment prompt). It runs in short locked phases around unlocked I/O: a reservation phase records the member name and capacity slot in-process so concurrent spawns cannot double-book either (released on every failure path), a commit phase persists the `starting` member after revalidating generation/lead/capacity/name, and a finalize phase transitions only a still-`starting` member to `running`/`failed` from the prompt outcome. A hung prompt or slow worktree creation therefore no longer freezes unrelated same-team operations or event handling.
+
 ### 4.2 Send and wait
 
 ```mermaid
@@ -369,11 +371,11 @@ Task updates require the caller's `generation` and `revision`. The task board ch
 4. Rebuilds `sessionIndex`.
 5. Prunes retained terminal messages above `maxMessages`.
 6. Verifies each non-removed member's session. Confirmed-missing sessions are marked `removed`, their in-progress tasks are released, and queued mail is failed.
-7. Demotes surviving `starting`/`running` members to `inactive`.
+7. Reconciles each surviving member's status with its session snapshot, using the same evidence rules as resync: a busy timestamp (`busy > idle`) keeps the member `running` (clearing any stale error), an explicit `failed` outcome maps to `failed`, a succeeded/interrupted outcome maps to `inactive`, and with no timestamp to trust a `starting`/`running` member is left unchanged rather than reported idle on a guess. A member still over its cost cap keeps its budget-failed status and error.
 8. Persists changed teams.
 9. Does **not** auto-resume work or replay queued messages.
 
-Transient session lookup failures are logged and leave the member `inactive` without deleting roster state. A missing lookup is retried once before it is treated as confirmed deletion. Legacy records without a `location` are adopted only by a location that can see their lead; otherwise they are skipped, not deleted. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
+Transient session lookup failures are logged and leave the member's stored status untouched without deleting roster state. A missing lookup is retried once before it is treated as confirmed deletion. Legacy records without a `location` are adopted only by a location that can see their lead; otherwise they are skipped, not deleted. The lead can inspect queued messages with `team_message_list`, resend with `team_send`, remove a member with `team_remove`, or clear the team with `team_disband`.
 
 ### 5.4 Multi-process
 
@@ -426,8 +428,8 @@ Each teammate runs under the target agent's permission rules plus the session-sc
 | Delete/reopen with dependents | `TASK_HAS_DEPENDENTS` / `TASK_HAS_ACTIVE_DEPENDENTS`; completed tasks cannot gain incomplete dependencies. |
 | Unsupported/corrupt storage record | `TEAM_SCHEMA_UNSUPPORTED` / `TEAM_RECORD_UNREADABLE`; the record is not overwritten. |
 | Event subscription ends | Plugin logs the failure; tools still work from storage. |
-| Restart | Confirmed-missing members removed; surviving members inactive; no auto-resume. |
-| Transient session lookup during hydrate | Logged; member status untouched, then demoted to inactive if it was running. |
+| Restart | Confirmed-missing members removed; surviving members reconciled from session evidence (busy stays running, explicit outcomes apply, no evidence leaves status unchanged); no auto-resume. |
+| Transient session lookup during hydrate | Logged; member status untouched. |
 | Lead session deleted | Team storage removed; child sessions are left to OpenCode. |
 | Member removed or session deleted | In-progress tasks released, queued mail failed, name reserved; optional session and worktree deletion. |
 

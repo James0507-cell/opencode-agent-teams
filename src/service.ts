@@ -20,7 +20,7 @@ import {
 } from "./store";
 import { delay, sharedTeamLocks, sharedTeamNotifier, type TeamNotifier } from "./sync";
 import { pruneMessages } from "./messages";
-import type { TeamRuntime } from "./runtime";
+import type { RuntimeSession, TeamRuntime } from "./runtime";
 import {
   optionalBoolean,
   optionalEnum,
@@ -88,6 +88,15 @@ export interface TeamServiceOptions {
   location?: string;
   /** Test seam for deterministic team generations. */
   newGeneration?: () => string;
+}
+
+/** Premises of a result-schema completion gate, captured pre-lock. */
+interface CompletionGateToken {
+  readonly taskID: string;
+  readonly revision: number;
+  readonly generation: string;
+  readonly memberSessionID: string;
+  readonly resultSchema: Record<string, unknown>;
 }
 
 export class TeamService {
@@ -181,18 +190,20 @@ export class TeamService {
           "[agent-teams] could not verify teammate session",
           member.sessionID,
         );
+        // No evidence about the session: leave the stored status alone
+        // rather than reporting a possibly busy member as idle.
+        continue;
       }
       if (check.missing) {
         this.markMemberRemoved(team, member);
         dirty = true;
         continue;
       }
-      if (check.session && this.applyUsage(member, check.session)) {
+      if (!check.session) continue;
+      if (this.applyUsage(member, check.session)) {
         dirty = true;
       }
-      if (member.status === "starting" || member.status === "running") {
-        member.status = "inactive";
-        member.updatedAt = this.now();
+      if (this.reconcileStatusFromSession(member, check.session)) {
         dirty = true;
       }
     }
@@ -264,70 +275,98 @@ export class TeamService {
 
     const team = await this.resolveTeam(actorSessionID, true);
     const expectedGeneration = team.generation;
-    return this.locks.run(team.id, async () => {
+    const task = taskText;
+
+    // Advisory authorization on the resolved snapshot so agent validation
+    // keeps its historical precedence (lead-only before agent errors); the
+    // reservation phase below re-authorizes authoritatively under the lock.
+    this.requireLead(this.actorFor(team, actorSessionID));
+
+    // Agent validation is independent of team state and runs unlocked; the
+    // team lock is no longer held across any runtime I/O in spawn (only
+    // short reload/persist phases take it), so a slow or hung runtime call
+    // cannot freeze every other operation for this team.
+    const agentID = (requestedAgent ?? this.config.defaultAgent).trim();
+    if (!agentID) {
+      throw new TeamError("AGENT_REQUIRED", "A teammate agent is required.");
+    }
+    const agent = await this.runtime.getAgent(agentID);
+    if (!agent) {
+      throw new TeamError(
+        "AGENT_NOT_FOUND",
+        `Agent "${agentID}" is not available.`,
+      );
+    }
+    if (agent.mode === "primary") {
+      throw new TeamError(
+        "AGENT_NOT_SUBAGENT",
+        `Agent "${agentID}" is primary-only; choose an agent with mode "subagent" or "all".`,
+      );
+    }
+    const missingTools = missingTeamTools(agent.permissions);
+    if (missingTools.length > 0) {
+      throw new TeamError(
+        "AGENT_MISSING_TEAM_TOOLS",
+        `Agent "${agentID}" cannot use required team tools (${missingTools.join(", ")}). Choose an agent whose permission policy allows the team tool surface, such as "general".`,
+        { agent: agentID, missingTools },
+      );
+    }
+    throwIfAborted(signal);
+
+    // Phase 1 (locked, short): re-authorize and reserve the member name and
+    // capacity slot so concurrent spawns cannot double-book either. The
+    // reservation is released on every failure path below and converted to
+    // the persisted member inside the commit-phase lock.
+    const reservation = await this.locks.run(team.id, async () => {
       throwIfAborted(signal);
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
       this.requireLead(actor);
-
-      const agentID = (requestedAgent ?? this.config.defaultAgent).trim();
-      if (!agentID) {
-        throw new TeamError("AGENT_REQUIRED", "A teammate agent is required.");
-      }
-      const agent = await this.runtime.getAgent(agentID);
-      if (!agent) {
-        throw new TeamError(
-          "AGENT_NOT_FOUND",
-          `Agent "${agentID}" is not available.`,
-        );
-      }
-      if (agent.mode === "primary") {
-        throw new TeamError(
-          "AGENT_NOT_SUBAGENT",
-          `Agent "${agentID}" is primary-only; choose an agent with mode "subagent" or "all".`,
-        );
-      }
-      const missingTools = missingTeamTools(agent.permissions);
-      if (missingTools.length > 0) {
-        throw new TeamError(
-          "AGENT_MISSING_TEAM_TOOLS",
-          `Agent "${agentID}" cannot use required team tools (${missingTools.join(", ")}). Choose an agent whose permission policy allows the team tool surface, such as "general".`,
-          { agent: agentID, missingTools },
-        );
-      }
-
-      const activeMembers = current.members.filter(
-        (member) => member.status !== "removed",
-      );
-      if (activeMembers.length >= this.config.maxMembers) {
+      const reserved = spawnReservationSet(team.id, current.generation);
+      const occupied =
+        current.members.filter((member) => member.status !== "removed").length +
+        reserved.size;
+      if (occupied >= this.config.maxMembers) {
         throw new TeamError(
           "TEAM_FULL",
-          `The team already has ${activeMembers.length} members (limit ${this.config.maxMembers}).`,
+          `The team already has ${occupied} members (limit ${this.config.maxMembers}).`,
         );
       }
-
-      const name = requestedName
+      const reservedName = requestedName
         ? validateMemberName(requestedName)
-        : nextMemberName(current.members);
-      if (current.members.some((member) => member.name === name)) {
+        : nextMemberName(current.members, reserved);
+      if (
+        current.members.some((member) => member.name === reservedName) ||
+        reserved.has(reservedName)
+      ) {
         throw new TeamError(
           "MEMBER_NAME_TAKEN",
-          `Teammate name "${name}" is already in use, including by a removed member.`,
+          `Teammate name "${reservedName}" is already in use, including by a removed member.`,
         );
       }
+      reserved.add(reservedName);
+      return { name: reservedName, generation: current.generation };
+    });
+    const releaseReservation = () =>
+      releaseSpawnReservation(team.id, reservation.generation, reservation.name);
+    const name = reservation.name;
 
-      const task = taskText;
-
+    // Phase 2 (unlocked): seed context, worktree, and child-session creation.
+    // Any failure releases the Phase 1 reservation; cleanup inside each
+    // block is unchanged from the previous all-in-lock implementation.
+    let parentContext: string | undefined;
+    let worktree: string | undefined;
+    let created: { sessionID: string };
+    try {
       // The handoff is optional and text-only. Never fail the spawn because the
       // parent transcript could not be read; fall back to a fresh assignment.
       // Read it before creating a worktree so an abort here cannot leak one.
-      let parentContext: string | undefined;
       if (seedContext) {
         try {
           const excerpt = (
             await this.runtime.getConversationText(
-              actor.sessionID,
+              actorSessionID,
               this.config.maxSeedContextChars,
               signal,
             )
@@ -341,11 +380,10 @@ export class TeamService {
         throwIfAborted(signal);
       }
 
-      let worktree: string | undefined;
       if (requestedWorktree) {
         try {
           const createdWorktree = await this.runtime.createWorktree(
-            worktreeName(current, name),
+            worktreeName(team, name),
             signal,
           );
           worktree = createdWorktree.directory;
@@ -371,10 +409,9 @@ export class TeamService {
         }
       }
 
-      let created: { sessionID: string };
       try {
         created = await this.runtime.createChild({
-          parentID: current.leadSessionID,
+          parentID: team.leadSessionID,
           agent: agentID,
           title: `Team ${name}: ${task.slice(0, 80)}`,
           model: requestedModel,
@@ -401,101 +438,193 @@ export class TeamService {
           },
         );
       }
+    } catch (error) {
+      releaseReservation();
+      throw error;
+    }
 
-      const member: TeamMember = {
-        name,
-        sessionID: created.sessionID,
-        agent: agentID,
-        model: requestedModel,
-        description: requestedDescription?.trim() || task.slice(0, 160),
-        status: "starting",
-        createdAt: this.now(),
-        updatedAt: this.now(),
-        cost: 0,
-        tokens: {
-          input: 0,
-          output: 0,
-          reasoning: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-        },
-        usageUpdatedAt: this.now(),
-        ...(worktree ? { worktree } : {}),
-        ...(requestedResultSchema
-          ? { resultSchema: requestedResultSchema }
-          : {}),
-        ...(parentContext
-          ? {
-              seededContext: true,
-              contextSeedChars: parentContext.length,
-            }
-          : {}),
-      };
-      try {
+    const member: TeamMember = {
+      name,
+      sessionID: created.sessionID,
+      agent: agentID,
+      model: requestedModel,
+      description: requestedDescription?.trim() || task.slice(0, 160),
+      status: "starting",
+      createdAt: this.now(),
+      updatedAt: this.now(),
+      cost: 0,
+      tokens: {
+        input: 0,
+        output: 0,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+      },
+      usageUpdatedAt: this.now(),
+      ...(worktree ? { worktree } : {}),
+      ...(requestedResultSchema
+        ? { resultSchema: requestedResultSchema }
+        : {}),
+      ...(parentContext
+        ? {
+            seededContext: true,
+            contextSeedChars: parentContext.length,
+          }
+        : {}),
+    };
+
+    // Phase 3 (locked, short): persist the starting member. Revalidation
+    // failures (team changed incarnation, slot/name taken meanwhile) and
+    // store failures compensate the just-created session and worktree
+    // outside the lock, as before.
+    let committedTeam: TeamRecord;
+    try {
+      committedTeam = await this.locks.run(team.id, async () => {
+        const current = await this.reload(team.id);
+        this.assertGeneration(current, expectedGeneration);
+        const actor = this.actorFor(current, actorSessionID);
+        this.requireLead(actor);
+        const reserved = spawnReservationSet(team.id, current.generation);
+        const occupied =
+          current.members.filter((item) => item.status !== "removed").length +
+          Math.max(0, reserved.size - 1);
+        if (occupied >= this.config.maxMembers) {
+          throw new TeamError(
+            "TEAM_FULL",
+            `The team already has ${occupied} members (limit ${this.config.maxMembers}).`,
+          );
+        }
+        if (current.members.some((item) => item.name === name)) {
+          throw new TeamError(
+            "MEMBER_NAME_TAKEN",
+            `Teammate name "${name}" is already in use, including by a removed member.`,
+          );
+        }
         current.members.push(member);
         current.updatedAt = this.now();
         await this.store.put(current);
         this.indexTeam(current);
-      } catch (error) {
-        let sessionRemoveError: string | undefined;
-        try {
-          await this.runtime.removeSession(member.sessionID, signal);
-        } catch (caught) {
-          // The recovery failure is secondary; the original error is reported.
-          sessionRemoveError = String(caught);
+        // Convert the reservation into the persisted member atomically, so
+        // the name and slot never look free between the two states.
+        reserved.delete(name);
+        if (reserved.size === 0) {
+          spawnReservations.delete(reservationKey(team.id, current.generation));
         }
-        const worktreeRemoveError = worktree
-          ? await this.removeWorktreeBestEffort(worktree)
-          : undefined;
-        throw new TeamError(
-          "SPAWN_STORE_FAILED",
-          `Teammate "${name}" was created but could not be persisted; child-session and worktree cleanup was attempted.`,
-          {
-            sessionID: member.sessionID,
-            ...(worktree ? { worktree } : {}),
-            ...(sessionRemoveError ? { sessionRemoveError } : {}),
-            ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
-            cause: String(error),
-          },
-        );
+        return current;
+      });
+    } catch (error) {
+      let sessionRemoveError: string | undefined;
+      try {
+        // No abort signal: cleanup must still work for an aborted spawn.
+        await this.runtime.removeSession(member.sessionID);
+      } catch (caught) {
+        // The recovery failure is secondary; the original error is reported.
+        sessionRemoveError = String(caught);
       }
+      const worktreeRemoveError = worktree
+        ? await this.removeWorktreeBestEffort(worktree)
+        : undefined;
+      releaseReservation();
+      if (error instanceof TeamError) throw error;
+      throw new TeamError(
+        "SPAWN_STORE_FAILED",
+        `Teammate "${name}" was created but could not be persisted; child-session and worktree cleanup was attempted.`,
+        {
+          sessionID: member.sessionID,
+          ...(worktree ? { worktree } : {}),
+          ...(sessionRemoveError ? { sessionRemoveError } : {}),
+          ...(worktreeRemoveError ? { worktreeRemoveError } : {}),
+          cause: String(error),
+        },
+      );
+    }
 
+    // Phase 4 (unlocked): deliver the assignment, send-style. Revalidate the
+    // persisted starting member first so a member removed (or a team that
+    // changed incarnation) since commit is never prompted. The prompt ID is
+    // unchanged, so a retry of this phase cannot double-deliver.
+    let promptError: TeamError | null = null;
+    const promptTarget = await this.store.get(team.id);
+    const targetValid =
+      promptTarget !== undefined &&
+      promptTarget.generation === expectedGeneration &&
+      promptTarget.members.some(
+        (item) =>
+          item.sessionID === member.sessionID &&
+          item.name === name &&
+          item.status === "starting",
+      );
+    if (!targetValid) {
+      promptError = new TeamError(
+        "SPAWN_PROMPT_FAILED",
+        `Teammate "${name}" was created but its assignment could not be delivered.`,
+        { sessionID: member.sessionID },
+      );
+    } else {
       try {
         await this.runtime.prompt({
           sessionID: member.sessionID,
-          id: promptID(current.id, current.generation, `assignment_${member.sessionID}`),
-          text: memberPrompt(current, member, task, parentContext),
+          id: promptID(committedTeam.id, committedTeam.generation, `assignment_${member.sessionID}`),
+          text: memberPrompt(committedTeam, member, task, parentContext),
           delivery: "queue",
-          metadata: { teamID: current.id, teamMessage: "assignment" },
+          metadata: { teamID: committedTeam.id, teamMessage: "assignment" },
           signal,
         });
       } catch (error) {
-        member.status = "failed";
-        member.updatedAt = this.now();
-        current.updatedAt = this.now();
-        await this.store.put(current);
-        this.notifier.notify(current.id);
-        if (signal?.aborted) {
+        promptError = signal?.aborted
+          ? new TeamError(
+              "ABORTED",
+              `Teammate "${name}" was created but its assignment was aborted.`,
+              { sessionID: member.sessionID },
+            )
+          : new TeamError(
+              "SPAWN_PROMPT_FAILED",
+              `Teammate "${name}" was created but its assignment could not be delivered.`,
+              { sessionID: member.sessionID, cause: String(error) },
+            );
+      }
+    }
+
+    // Phase 5 (locked, short): finalize from the prompt outcome. Only a
+    // still-starting member transitions; an event-driven status or a
+    // removal that landed during the unlocked prompt is left alone.
+    let finalized: { member: TeamMember; summary: TeamSummary };
+    try {
+      finalized = await this.locks.run(team.id, async () => {
+        const current = await this.reload(team.id);
+        this.assertGeneration(current, expectedGeneration);
+        const target = current.members.find(
+          (item) => item.sessionID === member.sessionID,
+        );
+        if (!target) {
           throw new TeamError(
-            "ABORTED",
-            `Teammate "${name}" was created but its assignment was aborted.`,
+            "SPAWN_PROMPT_FAILED",
+            `Teammate "${name}" was created but its assignment could not be delivered.`,
             { sessionID: member.sessionID },
           );
         }
-        throw new TeamError(
-          "SPAWN_PROMPT_FAILED",
-          `Teammate "${name}" was created but its assignment could not be delivered.`,
-          { sessionID: member.sessionID, cause: String(error) },
-        );
-      }
-
-      member.status = "running";
-      member.updatedAt = this.now();
-      current.updatedAt = this.now();
-      await this.store.put(current);
-      this.notifier.notify(current.id);
-      return { member, summary: this.summary(current) };
-    });
+        if (target.status === "starting") {
+          target.status = promptError ? "failed" : "running";
+          target.updatedAt = this.now();
+          current.updatedAt = this.now();
+          await this.store.put(current);
+          this.notifier.notify(current.id);
+        }
+        return { member: target, summary: this.summary(current) };
+      });
+    } catch (error) {
+      if (promptError) throw promptError;
+      throw error;
+    }
+    if (promptError) throw promptError;
+    if (finalized.member.status === "removed") {
+      throw new TeamError(
+        "SPAWN_PROMPT_FAILED",
+        `Teammate "${name}" was removed before its assignment completed.`,
+        { sessionID: member.sessionID },
+      );
+    }
+    return finalized;
   }
 
   async send(
@@ -1308,18 +1437,93 @@ export class TeamService {
   }
 
   /**
-   * Completion gate: a member with a `result_schema` may only complete a
-   * task when its latest reply validates. The lead completing someone
-   * else's task is an explicit override and is not gated.
+   * Completion gate premises captured on the pre-lock snapshot: the exact
+   * task/revision/owner/schema the outside-lock reply validation ran
+   * against. `undefined` means the completion is not gated on this snapshot
+   * (lead override, no schema, or a premise the task board will reject
+   * authoritatively under the lock), so no reply validation runs at all.
    */
-  private async assertCompletableResult(
+  private completionGateToken(
     team: TeamRecord,
     actorSessionID: string,
-  ): Promise<void> {
+    taskID: string,
+    revision: number,
+    generation: string | undefined,
+  ): CompletionGateToken | undefined {
     const member = team.members.find(
       (item) => item.sessionID === actorSessionID && item.status !== "removed",
     );
-    if (!member?.resultSchema) return;
+    if (!member?.resultSchema) return undefined;
+    const task = findTask(team, taskID);
+    if (!task) return undefined;
+    if (task.generation !== team.generation) return undefined;
+    if (generation !== undefined && generation !== task.generation) {
+      return undefined;
+    }
+    if (
+      task.revision !== revision ||
+      task.status !== "in_progress" ||
+      task.owner?.sessionID !== actorSessionID ||
+      !dependenciesSatisfied(task, team.tasks)
+    ) {
+      return undefined;
+    }
+    return {
+      taskID,
+      revision,
+      generation: task.generation,
+      memberSessionID: actorSessionID,
+      resultSchema: member.resultSchema,
+    };
+  }
+
+  /**
+   * Revalidate gate premises on the committing snapshot inside the lock. A
+   * task/owner/revision mismatch simply falls through so the task board
+   * throws its authoritative CAS/owner error; a changed result schema
+   * blocks completion outright. The validated reply text itself is fetched
+   * outside the lock (see `assertCompletableResult`); it cannot change
+   * while this member's own tool call is in flight.
+   */
+  private assertCompletionGateStillValid(
+    current: TeamRecord,
+    token: CompletionGateToken,
+  ): void {
+    const task = findTask(current, token.taskID);
+    if (
+      !task ||
+      task.revision !== token.revision ||
+      task.generation !== token.generation ||
+      task.status !== "in_progress" ||
+      task.owner?.sessionID !== token.memberSessionID
+    ) {
+      return;
+    }
+    const member = current.members.find(
+      (item) => item.sessionID === token.memberSessionID && item.status !== "removed",
+    );
+    if (!member) return;
+    if (
+      !member.resultSchema ||
+      JSON.stringify(member.resultSchema) !== JSON.stringify(token.resultSchema)
+    ) {
+      throw new TeamError(
+        "RESULT_INVALID",
+        `Teammate "${member.name}"'s result schema changed since its reply was validated; the task remains in progress.`,
+        { errors: [{ path: "", message: "Result schema changed since validation." }] },
+      );
+    }
+  }
+
+  /**
+   * Completion gate: a member with a `result_schema` may only complete a
+   * task when its latest reply validates. The lead completing someone
+   * else's task is an explicit override and is not gated. Runs outside the
+   * team lock against a snapshot member; `updateTask` couples it to the
+   * specific task/revision via `completionGateToken`.
+   */
+  private async assertCompletableResult(member: TeamMember): Promise<void> {
+    if (!member.resultSchema) return;
     const text = await this.runtime.getLastAssistantText(member.sessionID);
     if (!text) {
       throw new TeamError(
@@ -1377,13 +1581,27 @@ export class TeamService {
 
     const team = await this.resolveTeam(actorSessionID, false);
     const expectedGeneration = team.generation;
-    if (action === "complete") {
-      await this.assertCompletableResult(team, actorSessionID);
+    // Couple the gate to this exact task: the reply is only fetched and
+    // validated when the snapshot already shows this actor owning the task
+    // at this revision; otherwise the locked task board below produces the
+    // authoritative error (not found / stale revision / forbidden / ...).
+    const gateToken =
+      action === "complete"
+        ? this.completionGateToken(team, actorSessionID, id, revision, generation)
+        : undefined;
+    if (gateToken) {
+      const member = team.members.find(
+        (item) => item.sessionID === gateToken.memberSessionID,
+      );
+      if (member) await this.assertCompletableResult(member);
     }
     const result = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
+      if (gateToken) {
+        this.assertCompletionGateStillValid(current, gateToken);
+      }
       const task = updateTask(
         current,
         {
@@ -1743,51 +1961,7 @@ export class TeamService {
         const session = check.session;
         if (!session) continue;
         if (this.applyUsage(member, session)) dirty = true;
-        // A budget-failed member keeps its status/error through resync too.
-        if (member.budgetExceeded === true && this.isOverBudget(member)) {
-          continue;
-        }
-        const hasTime =
-          session.time?.busy !== undefined || session.time?.idle !== undefined;
-        const busy =
-          session.time?.busy !== undefined &&
-          (session.time.idle === undefined ||
-            session.time.busy > session.time.idle);
-
-        if (busy) {
-          if (member.status !== "running") {
-            member.status = "running";
-            member.updatedAt = this.now();
-            dirty = true;
-          }
-          if (member.lastError) {
-            member.lastError = undefined;
-            dirty = true;
-          }
-        } else if (
-          !hasTime &&
-          (member.status === "running" || member.status === "starting")
-        ) {
-          // No timestamp to prove the session is idle; do not trust a possibly
-          // stale outcome over the current running status.
-          continue;
-        } else if (session.outcome === "failed") {
-          if (member.status !== "failed") {
-            member.status = "failed";
-            member.updatedAt = this.now();
-            dirty = true;
-          }
-        } else if (session.outcome) {
-          if (member.status !== "inactive") {
-            member.status = "inactive";
-            member.updatedAt = this.now();
-            dirty = true;
-          }
-          if (member.lastError) {
-            member.lastError = undefined;
-            dirty = true;
-          }
-        }
+        if (this.reconcileStatusFromSession(member, session)) dirty = true;
       }
 
       if (dirty) {
@@ -2082,6 +2256,65 @@ export class TeamService {
         "The calling session is not an active member of this team.",
       );
     }
+  }
+
+  /**
+   * Reconcile a member's stored status with its session snapshot (used by
+   * both restart hydration and event-stream resync). Only session evidence
+   * changes status: a busy timestamp keeps the member `running`, an explicit
+   * failed/succeeded/interrupted outcome maps to `failed`/`inactive`, and
+   * with no timestamp at all a `starting`/`running` member is left unchanged
+   * rather than reported idle on a guess. A budget-failed member keeps its
+   * status and cap error while it is still over budget.
+   */
+  private reconcileStatusFromSession(
+    member: TeamMember,
+    session: RuntimeSession,
+  ): boolean {
+    if (member.budgetExceeded === true && this.isOverBudget(member)) {
+      return false;
+    }
+    let dirty = false;
+    const hasTime =
+      session.time?.busy !== undefined || session.time?.idle !== undefined;
+    const busy =
+      session.time?.busy !== undefined &&
+      (session.time.idle === undefined || session.time.busy > session.time.idle);
+
+    if (busy) {
+      if (member.status !== "running") {
+        member.status = "running";
+        member.updatedAt = this.now();
+        dirty = true;
+      }
+      if (member.lastError) {
+        member.lastError = undefined;
+        dirty = true;
+      }
+    } else if (
+      !hasTime &&
+      (member.status === "running" || member.status === "starting")
+    ) {
+      // No timestamp to prove the session is idle; do not trust a possibly
+      // stale outcome over the current running status.
+    } else if (session.outcome === "failed") {
+      if (member.status !== "failed") {
+        member.status = "failed";
+        member.updatedAt = this.now();
+        dirty = true;
+      }
+    } else if (session.outcome) {
+      if (member.status !== "inactive") {
+        member.status = "inactive";
+        member.updatedAt = this.now();
+        dirty = true;
+      }
+      if (member.lastError) {
+        member.lastError = undefined;
+        dirty = true;
+      }
+    }
+    return dirty;
   }
 
   /** Refresh a member's cached cost/tokens from session info and re-arm the cap. */
@@ -2408,6 +2641,42 @@ export class TeamService {
       warnings: [],
     };
   }
+}
+
+/**
+ * In-flight spawn reservations (team+generation -> reserved member names),
+ * shared across service instances in this process like `sharedTeamLocks`:
+ * the reservation phase runs unlocked-I/O-free of other spawns, so capacity
+ * and name uniqueness would otherwise be double-bookable by concurrent
+ * spawns. In-memory only, matching the single-process mutex model; entries
+ * become persisted members at commit or are released on failure.
+ */
+const spawnReservations = new Map<string, Set<string>>();
+
+function reservationKey(teamID: string, generation: string): string {
+  return `${teamID}:${generation}`;
+}
+
+function spawnReservationSet(teamID: string, generation: string): Set<string> {
+  const key = reservationKey(teamID, generation);
+  let set = spawnReservations.get(key);
+  if (!set) {
+    set = new Set();
+    spawnReservations.set(key, set);
+  }
+  return set;
+}
+
+function releaseSpawnReservation(
+  teamID: string,
+  generation: string,
+  name: string,
+): void {
+  const key = reservationKey(teamID, generation);
+  const set = spawnReservations.get(key);
+  if (!set) return;
+  set.delete(name);
+  if (set.size === 0) spawnReservations.delete(key);
 }
 
 function worktreeName(team: TeamRecord, memberName: string): string {

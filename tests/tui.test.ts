@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import tui, { formatUpdatedTime, payloadKey, type LoadResult } from "../src/tui";
+import tui, {
+  formatUpdatedTime,
+  nextAnchoredSessionID,
+  payloadKey,
+  resolveSelectedIndex,
+  resolveSelectedMember,
+  type LoadResult,
+} from "../src/tui";
 import { errorText, looksUnavailable } from "../src/tui-error";
 
 describe("TUI part", () => {
@@ -44,6 +51,50 @@ describe("TUI part", () => {
     const stamp = new Date(2026, 0, 2, 3, 4, 5).getTime();
     expect(formatUpdatedTime(stamp)).toBe("03:04:05");
     expect(formatUpdatedTime(stamp)).toHaveLength(8);
+  });
+
+  test("selection stays anchored to a member across roster re-sorts", () => {
+    const member = (sessionID: string) => ({ sessionID });
+    const before = [member("ses_a"), member("ses_b"), member("ses_c")];
+    // ses_a removed elsewhere: the DTO sorts the tombstone last.
+    const after = [member("ses_b"), member("ses_c"), member("ses_a")];
+
+    // No movement yet: first row (unchanged legacy behavior).
+    expect(resolveSelectedIndex(before, undefined)).toBe(0);
+    expect(resolveSelectedMember(before, undefined)?.sessionID).toBe("ses_a");
+
+    // Anchored on ses_b at index 1 before the removal; a positional index
+    // would silently land on ses_c afterwards, the anchor must not.
+    expect(resolveSelectedIndex(before, "ses_b")).toBe(1);
+    expect(resolveSelectedIndex(after, "ses_b")).toBe(0);
+    expect(resolveSelectedMember(after, "ses_b")?.sessionID).toBe("ses_b");
+
+    // Anchored member itself removed: still resolved (highlight follows the
+    // tombstone), and the dialog's removed-status guard refuses actions.
+    expect(resolveSelectedIndex(after, "ses_a")).toBe(2);
+    expect(resolveSelectedMember(after, "ses_a")?.sessionID).toBe("ses_a");
+
+    // Anchor gone from the payload (sliced out / team recreated): no guess.
+    const shrunk = [member("ses_b"), member("ses_c")];
+    expect(resolveSelectedIndex(shrunk, "ses_a")).toBe(-1);
+    expect(resolveSelectedMember(shrunk, "ses_a")).toBeUndefined();
+
+    expect(resolveSelectedIndex([], undefined)).toBe(-1);
+    expect(resolveSelectedMember([], undefined)).toBeUndefined();
+  });
+
+  test("selection movement wraps and re-anchors from a missing anchor", () => {
+    const member = (sessionID: string) => ({ sessionID });
+    const roster = [member("ses_a"), member("ses_b"), member("ses_c")];
+
+    expect(nextAnchoredSessionID(roster, undefined, 1)).toBe("ses_b");
+    expect(nextAnchoredSessionID(roster, undefined, -1)).toBe("ses_c");
+    expect(nextAnchoredSessionID(roster, "ses_c", 1)).toBe("ses_a");
+    expect(nextAnchoredSessionID(roster, "ses_a", -1)).toBe("ses_c");
+    // Missing anchor: down selects first, up selects last.
+    expect(nextAnchoredSessionID(roster, "ses_gone", 1)).toBe("ses_a");
+    expect(nextAnchoredSessionID(roster, "ses_gone", -1)).toBe("ses_c");
+    expect(nextAnchoredSessionID([], undefined, 1)).toBeUndefined();
   });
 
   test("agent-teams command opens a centered xlarge dialog", async () => {

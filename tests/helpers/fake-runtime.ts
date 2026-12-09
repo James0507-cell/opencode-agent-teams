@@ -37,6 +37,9 @@ export class FakeRuntime implements TeamRuntime {
   interruptResult = true;
   promptGate?: Promise<void>;
   promptStarted = 0;
+  /** Optional gate awaited inside createChild, to hold a spawn in flight. */
+  createGate?: Promise<void>;
+  createStarted = 0;
   private nextChild = 1;
   private nextWorktree = 1;
 
@@ -84,6 +87,8 @@ export class FakeRuntime implements TeamRuntime {
     }
     if (input.signal?.aborted) throw new Error("aborted");
     this.createInputs.push(input);
+    this.createStarted += 1;
+    if (this.createGate) await this.createGate;
     const sessionID = `ses_child_${this.nextChild}`;
     this.nextChild += 1;
     this.sessions.set(sessionID, {
@@ -117,7 +122,13 @@ export class FakeRuntime implements TeamRuntime {
     return { interrupted: this.interruptResult };
   }
 
+  /** Optional gate awaited inside getLastAssistantText (completion-gate tests). */
+  lastReplyGate?: Promise<void>;
+  lastReplyRequests = 0;
+
   async getLastAssistantText(sessionID: string): Promise<string | undefined> {
+    this.lastReplyRequests += 1;
+    if (this.lastReplyGate) await this.lastReplyGate;
     return this.lastReplies.get(sessionID);
   }
 
