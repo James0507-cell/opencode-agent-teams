@@ -32,9 +32,11 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "test:coverage": "bun test --coverage",
+    "coverage": "bun run scripts/coverage.ts",
     "smoke": "bun run scripts/smoke.ts",
     "eval": "bun run scripts/eval.ts",
-    "check": "bun run typecheck && bun test && bun run smoke"
+    "e2e": "bun run scripts/e2e.ts",
+    "check": "bun run typecheck && bun test && bun run coverage && bun run smoke"
   },
   "engines": {
     "opencode": "2.4.5"

@@ -21,11 +21,13 @@ Requirements:
 Run the full check:
 
 ```sh
-bun run check          # typecheck + tests + plugin smoke
+bun run check          # typecheck + tests + coverage gate + plugin smoke
 bun run test:coverage  # optional coverage report
 ```
 
 The suite must stay green. Add or update tests with every behavior change. Do not claim a change works because the typecheck passed; exercise the behavior through a unit, tool-layer, or runtime-adapter test.
+
+Coverage is gated in `check`/`CI` (#33): `scripts/coverage.ts` runs the suite under lcov and fails when `src/` line/function coverage drops below the baseline recorded at the top of that script. The baseline only ratchets up — after adding tests that raise coverage, run `bun run scripts/coverage.ts --update-baseline` and commit the recorded values. Never lower the baseline to make a change pass; add tests instead (or justify the reduction explicitly in the PR).
 
 ## Architecture map
 
