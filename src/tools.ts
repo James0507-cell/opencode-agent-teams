@@ -1,6 +1,8 @@
 import type { TeamService } from "./service";
 import {
   TeamError,
+  WAIT_TIMEOUT_MAX_MS,
+  WAIT_TIMEOUT_MIN_MS,
   type TeamConfig,
   type TeamSummary,
   type TeamTask,
@@ -81,7 +83,7 @@ const SPAWN_INPUT: Record<string, unknown> = {
     result_schema: {
       type: "object",
       description:
-        "Optional JSON Schema for the teammate's final result. team_result validates the last reply against it.",
+        "Optional JSON Schema for the teammate's final result. A schema-bearing teammate must supply a matching `result` value when it completes a task; team_result returns the stored completion payload, or validates the last reply when no payload was stored.",
       additionalProperties: true,
     },
     worktree: {
@@ -126,15 +128,15 @@ const WAIT_INPUT: Record<string, unknown> = {
   properties: {
     timeout_ms: {
       type: "integer",
-      minimum: 1000,
-      maximum: 300000,
+      minimum: WAIT_TIMEOUT_MIN_MS,
+      maximum: WAIT_TIMEOUT_MAX_MS,
       description: "How long to wait before returning timedOut. Defaults to the configured timeout.",
     },
     until: {
       type: "string",
       enum: ["any", "all_idle", "member_idle", "task_completed", "all_tasks_completed"],
       description:
-        "Condition that ends the wait. 'any' (default) returns on the next team activity; the others loop internally until the condition holds or the timeout passes, returning satisfied=true only when it held.",
+        "Condition that ends the wait. 'any' (default) returns on the next team activity (satisfied means signaled); the others loop internally until the condition holds or the timeout passes, returning satisfied=true only when it held (timedOut always means satisfied=false). member_idle: that member is inactive (failed/removed do not count). all_idle: every non-removed member inactive (failed blocks; empty roster never satisfies, tombstone-only does). task_completed: that task is completed (deleted does not count). all_tasks_completed: at least one visible task and all completed.",
     },
     member: {
       type: "string",
@@ -265,6 +267,11 @@ const TASK_CREATE_INPUT: Record<string, unknown> = {  type: "object",
       description:
         "Workspace-relative path prefixes this task expects to modify. Advisory only.",
     },
+    owner: {
+      type: "string",
+      description:
+        "Initial owner: a teammate name or 'lead'. The task starts pending; the owner is woken when it becomes ready and must claim it once dependencies complete. Assigning someone else is lead-only.",
+    },
   },
   required: ["subject"],
   additionalProperties: false,
@@ -329,6 +336,10 @@ const TASK_UPDATE_INPUT: Record<string, unknown> = {
       type: "string",
       description: "Target owner for reassign: a teammate name or 'lead'.",
     },
+    result: {
+      description:
+        "Structured result for action 'complete' only: any JSON value (not a JSON string) matching the completing member's result_schema. Required when a schema-bearing member completes its own task; validated and stored as that member's result. Omit for other actions and for lead-override completions without a payload.",
+    },
   },
   required: ["id", "generation", "revision", "action"],
   additionalProperties: false,
@@ -336,9 +347,10 @@ const TASK_UPDATE_INPUT: Record<string, unknown> = {
 
 /**
  * Compact team view returned by mutation tools. The changed entity is already
- * in the result, so mutations return only identity/generation and counts;
- * the full roster (members, warnings) stays available from `team_list` and
- * `team_wait`. This keeps per-operation payloads O(change), not O(team).
+ * in the result, so mutations return only identity/generation, counts, and
+ * write-scope warnings (the actor causing an overlap must see it); the full
+ * roster stays available from `team_list` and `team_wait`. This keeps
+ * per-operation payloads O(change), not O(team).
  */
 function briefTeam(summary: TeamSummary) {
   return {
@@ -347,6 +359,7 @@ function briefTeam(summary: TeamSummary) {
     capacity: summary.capacity,
     tasks: summary.tasks,
     messages: summary.messages,
+    warnings: summary.warnings,
   };
 }
 
@@ -358,40 +371,25 @@ function ok(value: unknown): ToolResult {
 }
 
 const LIST_DESCRIPTION_LIMIT = 240;
-const LIST_WRITE_SCOPE_LIMIT = 10;
-const LIST_DEPENDENCY_LIMIT = 20;
 
 /**
- * Task descriptions and arrays can be long. List results stay compact; callers
- * use `team_task_get` when they need the full text.
+ * Task descriptions can be long, so lists truncate them (flagged). Dependency
+ * and write-scope arrays are returned in full: list output must be safe to
+ * feed back into edits without silently dropping entries.
  */
 function briefTask(
   task: TeamTask,
-): TeamTask & {
-  descriptionTruncated?: true;
-  writeScopesTruncated?: true;
-  blockedByTruncated?: true;
-} {
+): TeamTask & { descriptionTruncated?: true } {
   const description =
     task.description.length <= LIST_DESCRIPTION_LIMIT
       ? task.description
       : `${task.description.slice(0, LIST_DESCRIPTION_LIMIT - 3)}...`;
-  const writeScopes = task.writeScopes.slice(0, LIST_WRITE_SCOPE_LIMIT);
-  const blockedBy = task.blockedBy.slice(0, LIST_DEPENDENCY_LIMIT);
   return {
     ...task,
     description,
-    writeScopes,
-    blockedBy,
     ...(description.length !== task.description.length ||
     task.description.length > LIST_DESCRIPTION_LIMIT
       ? { descriptionTruncated: true as const }
-      : {}),
-    ...(task.writeScopes.length > LIST_WRITE_SCOPE_LIMIT
-      ? { writeScopesTruncated: true as const }
-      : {}),
-    ...(task.blockedBy.length > LIST_DEPENDENCY_LIMIT
-      ? { blockedByTruncated: true as const }
       : {}),
   };
 }
@@ -514,7 +512,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_wait",
     description:
-      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that condition holds. Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied. On a predicate timeout (timedOut=true, satisfied=false) do not just wait again: call team_task_list to find the incomplete task and its owner (a deliverable may be written while its task was never marked complete, often with the owner idle), then nudge the owner with team_send to complete it, complete/reassign it yourself as lead, or synthesize the result from the produced artifacts.",
+      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation; satisfied means signaled); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that exact condition holds (member_idle=all inactive only, failed/removed do not count; all_idle=every non-removed member inactive, failed blocks, empty roster never satisfies; task_completed=completed only, deleted does not count; all_tasks_completed=non-empty board, all completed). Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied (timedOut always means satisfied=false). On a predicate timeout do not just wait again: call team_task_list to find the incomplete task and its owner (a deliverable may be written while its task was never marked complete, often with the owner idle), then nudge the owner with team_send to complete it, complete/reassign it yourself as lead, or synthesize the result from the produced artifacts.",
     input: WAIT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -558,7 +556,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_result",
     description:
-      "Read a teammate's last assistant reply. If the teammate was spawned with a result_schema, the reply is parsed as JSON and validated; valid is false with errors when it does not match. Read-only.",
+      "Read a teammate's result: the structured payload stored from its task completion when present (validated, with source 'completion_payload'), otherwise its last assistant reply (parsed/validated against its result_schema when set). Read-only.",
     input: RESULT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -666,7 +664,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_create",
     description:
-      "Create a shared task on the team board. Any member can create tasks; dependencies must be completed before a task can be claimed.",
+      "Create a shared task on the team board. Any member can create tasks; dependencies must be completed before a task can be claimed. Optionally pre-assign an owner (lead-only for other members); a ready owned task wakes its owner, a blocked one wakes on unblock.",
     input: TASK_CREATE_INPUT,
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["task:create"]);
@@ -676,8 +674,14 @@ export function registerTeamTools(
           description: input.description,
           blockedBy: input.blocked_by,
           writeScopes: input.write_scopes,
+          owner: input.owner,
         });
-        return { ok: true, task: result.task, team: briefTeam(result.summary) };
+        return {
+          ok: true,
+          task: result.task,
+          team: briefTeam(result.summary),
+          ...(result.notified ? { notified: result.notified } : {}),
+        };
       });
     },
   });
@@ -716,7 +720,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_update",
     description:
-      "Apply a compare-and-set task transition. Read the task first and pass its current generation and revision. Claim, complete, release, reopen, edit, reassign, or delete.",
+      "Apply a compare-and-set task transition. Read the task first and pass its current generation and revision. Claim, complete, release, reopen, edit, reassign, or delete. To complete a task as a schema-bearing teammate, pass the structured result in `result` on the same call; it is validated against your result_schema and stored for team_result.",
     input: TASK_UPDATE_INPUT,
     execute: async (input, context) => {
       const resource = input.action === "delete" ? "task:delete" : "task:update";
@@ -738,6 +742,7 @@ export function registerTeamTools(
           blockedBy: input.blocked_by,
           writeScopes: input.write_scopes,
           owner: input.owner,
+          result: input.result,
         });
         return {
           ok: true,

@@ -61,10 +61,10 @@ Reopening a completed task now requires the task owner or the lead, matching the
 ## Consequences
 
 - Capacity reflects active members, but removed tombstones and their sessions remain until the lead disbands the team or deletes the session. With `delete_session`/`delete_sessions`, the session and transcript are removed.
-- Names are never recycled within a team, which can grow the roster record. The record remains small (32 members by default, 32-character names).
+- Names are never recycled within a team, which can grow the roster record. The *active* roster is capped by `maxMembers` (configuration range 1–32, default 8); tombstones accumulate beyond it without bound.
 - Message history is bounded; old delivered messages are gone, not archived. Operators who need a full audit must export or persist it externally.
-- Reconciliation makes one `session.get` call per non-removed member at startup. Teams are capped at 32 members, so this is bounded.
-- A transient session lookup failure leaves a member `inactive` with its prior status unknown; the next event corrects it. This is safer than deleting roster state.
+- Reconciliation makes one `session.get` call per non-removed member at startup. The active roster is capped (see above), so this is bounded.
+- A transient session lookup failure leaves the member's stored status unchanged rather than guessing it finished; the next event or resync corrects it. This is safer than deleting roster state.
 - Queued messages are visible but not automatically delivered. The lead must inspect them with `team_message_list` and resend with `team_send`.
 
 ## Alternatives considered

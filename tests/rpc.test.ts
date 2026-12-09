@@ -11,7 +11,10 @@ import { MemoryTeamStore, createTeamRecord } from "../src/store";
 import { TeamError, type TeamMember } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
 
-function member(name: string): TeamMember {
+function member(
+  name: string,
+  overrides: Partial<TeamMember> = {},
+): TeamMember {
   return {
     name,
     sessionID: `ses_${name}`,
@@ -20,6 +23,7 @@ function member(name: string): TeamMember {
     status: "running",
     createdAt: 1_000,
     updatedAt: 1_000,
+    ...overrides,
   };
 }
 
@@ -62,7 +66,10 @@ describe("team state RPC handler", () => {
       "gen1",
       "/tmp/project",
     );
-    team.members = [member("worker"), member("reviewer")];
+    team.members = [
+      member("worker", { model: { providerID: "prov", id: "model-1" } }),
+      member("reviewer"),
+    ];
     team.tasks.push({
       id: "task-1",
       generation: "gen1",
@@ -90,7 +97,12 @@ describe("team state RPC handler", () => {
       "worker",
       "reviewer",
     ]);
-    expect(result.state!.capacity).toEqual({ running: 2, limit: 8 });
+    expect(result.state!.capacity).toEqual({ running: 2, occupied: 2, limit: 8 });
+    expect(result.state!.members[0]?.model).toEqual({
+      providerID: "prov",
+      id: "model-1",
+    });
+    expect(result.state!.members[1]?.model).toBeUndefined();
     expect(result.state!.taskCounts).toEqual({
       total: 1,
       pending: 0,

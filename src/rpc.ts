@@ -30,11 +30,19 @@ const TeamStateMemberSchema = Schema.Struct({
   name: Schema.String,
   sessionID: Schema.String,
   agent: Schema.String,
+  model: Schema.optionalKey(
+    Schema.Struct({
+      providerID: Schema.String,
+      id: Schema.String,
+      variant: Schema.optionalKey(Schema.String),
+    }),
+  ),
   status: MemberStatus,
   description: Schema.String,
   descriptionTruncated: Schema.optionalKey(Schema.Boolean),
   cost: Schema.optionalKey(Schema.Number),
   worktree: Schema.optionalKey(Schema.String),
+  worktreeBranch: Schema.optionalKey(Schema.String),
   budgetExceeded: Schema.optionalKey(Schema.Boolean),
 });
 
@@ -68,6 +76,7 @@ export const TeamStateSchema = Schema.Struct({
   tasks: Schema.Array(TeamStateTaskSchema),
   capacity: Schema.Struct({
     running: Schema.Number,
+    occupied: Schema.optionalKey(Schema.Number),
     limit: Schema.Union([Schema.Number, Schema.Null]),
   }),
   taskCounts: Schema.Struct({

@@ -167,6 +167,7 @@ export function createTask(
   input: CreateTaskInput,
   now: number,
   maxTasks: number,
+  actor?: Actor,
 ): TeamTask {
   const active = team.tasks.filter((task) => task.status !== "deleted");
   if (active.length >= maxTasks) {
@@ -180,6 +181,10 @@ export function createTask(
   const description = cleanDescription(input.description);
   const blockedBy = validateBlockedBy(team.tasks, undefined, input.blockedBy ?? []);
   const writeScopes = normalizeWriteScopes(input.writeScopes);
+  // An owned task still starts pending: ownership is recorded now, but the
+  // task only becomes claimable once its dependencies complete (claim and
+  // the completion wake-up are gated on that).
+  const owner = input.owner ? resolveOwner(team, input.owner) : undefined;
   const id = `task-${team.nextTaskNumber}`;
   team.nextTaskNumber += 1;
 
@@ -190,6 +195,10 @@ export function createTask(
     subject,
     description,
     status: "pending",
+    ...(owner ? { owner } : {}),
+    ...(actor
+      ? { createdBy: { sessionID: actor.sessionID, name: actor.name } }
+      : {}),
     blockedBy,
     writeScopes,
     createdAt: now,
@@ -203,10 +212,19 @@ export function createTask(
 function requireOwner(task: TeamTask, actor: Actor, action: string): void {
   if (actor.isLead) return;
   if (task.owner?.sessionID !== actor.sessionID) {
-    throw new TeamError(
-      "TASK_FORBIDDEN",
-      `Only the task owner or the lead may ${action} task "${task.id}".`,
-    );
+    // The creator may edit/delete a still-unowned pending task (e.g. one
+    // they created for the board or were released from).
+    const creatorCleanup =
+      (action === "edit" || action === "delete") &&
+      task.owner === undefined &&
+      task.status === "pending" &&
+      task.createdBy?.sessionID === actor.sessionID;
+    if (!creatorCleanup) {
+      throw new TeamError(
+        "TASK_FORBIDDEN",
+        `Only the task owner or the lead may ${action} task "${task.id}".`,
+      );
+    }
   }
 }
 
@@ -239,7 +257,7 @@ export function updateTask(
       { currentRevision: task.revision },
     );
   }
-  if (task.status === "deleted" && input.action !== "reopen") {
+  if (task.status === "deleted") {
     throw new TeamError("TASK_DELETED", `Task "${task.id}" is deleted.`);
   }
 
@@ -255,6 +273,17 @@ export function updateTask(
         throw new TeamError(
           "TASK_BLOCKED",
           `Task "${task.id}" still has incomplete dependencies.`,
+        );
+      }
+      // A task pre-assigned to someone else stays theirs to claim.
+      if (
+        task.owner &&
+        task.owner.sessionID !== actor.sessionID &&
+        !actor.isLead
+      ) {
+        throw new TeamError(
+          "TASK_FORBIDDEN",
+          `Only the task owner or the lead may claim task "${task.id}".`,
         );
       }
       task.owner = { sessionID: actor.sessionID, name: actor.name };
@@ -276,6 +305,8 @@ export function updateTask(
         );
       }
       task.status = "completed";
+      task.completedBy = { sessionID: actor.sessionID, name: actor.name };
+      task.completedAt = now;
       break;
     }
     case "release": {
@@ -317,6 +348,8 @@ export function updateTask(
       }
       task.status = "pending";
       task.owner = undefined;
+      task.completedBy = undefined;
+      task.completedAt = undefined;
       break;
     }
     case "edit": {
@@ -359,12 +392,17 @@ export function updateTask(
           );
         }
       }
+      // Validate everything before mutating anything so a failed edit
+      // leaves the task untouched (previously a bad writeScopes value
+      // could half-apply the subject/description/blockedBy changes).
+      const nextWriteScopes =
+        input.writeScopes !== undefined
+          ? normalizeWriteScopes(input.writeScopes)
+          : task.writeScopes;
       task.subject = nextSubject;
       task.description = nextDescription;
       task.blockedBy = nextBlockedBy;
-      if (input.writeScopes !== undefined) {
-        task.writeScopes = normalizeWriteScopes(input.writeScopes);
-      }
+      task.writeScopes = nextWriteScopes;
       break;
     }
     case "reassign": {
@@ -375,20 +413,19 @@ export function updateTask(
         throw new TeamError("TASK_OWNER_REQUIRED", "Reassign requires an owner.");
       }
       const owner = resolveOwner(team, input.owner);
-      if (task.status === "completed" || task.status === "deleted") {
+      if (task.status === "completed") {
         throw new TeamError(
           "TASK_NOT_ASSIGNABLE",
           `Task "${task.id}" is ${task.status} and cannot be reassigned.`,
         );
       }
-      if (!dependenciesSatisfied(task, team.tasks)) {
-        throw new TeamError(
-          "TASK_BLOCKED",
-          `Task "${task.id}" still has incomplete dependencies and cannot be assigned.`,
-        );
-      }
+      // Pre-assignment is allowed while blocked: the task stays pending
+      // (owner recorded) until its dependencies complete, then the owner
+      // is woken to claim it. Ready tasks go straight to in_progress.
       task.owner = owner;
-      task.status = "in_progress";
+      task.status = dependenciesSatisfied(task, team.tasks)
+        ? "in_progress"
+        : "pending";
       break;
     }
     case "delete": {
@@ -430,11 +467,15 @@ export function resolveOwner(team: TeamRecord, name: string): TaskOwner {
   if (name === "lead") {
     return { sessionID: team.leadSessionID, name: "lead" };
   }
-  const member = team.members.find(
-    (item) => item.name === name && item.status !== "removed",
-  );
+  const member = team.members.find((item) => item.name === name);
   if (!member) {
     throw new TeamError("TASK_OWNER_NOT_FOUND", `Unknown teammate "${name}".`);
+  }
+  if (member.status === "removed" || member.status === "failed") {
+    throw new TeamError(
+      "TASK_OWNER_NOT_FOUND",
+      `Teammate "${name}" is ${member.status} and cannot own tasks.`,
+    );
   }
   return { sessionID: member.sessionID, name: member.name };
 }
@@ -444,7 +485,11 @@ export function writeScopeWarnings(team: TeamRecord): Array<{
   taskB: string;
   scopes: string[];
 }> {
-  const active = team.tasks.filter((task) => task.status === "in_progress");
+  // Pending tasks count too: an overlap between two not-yet-claimed tasks
+  // is worth surfacing before both are claimed.
+  const active = team.tasks.filter(
+    (task) => task.status === "in_progress" || task.status === "pending",
+  );
   const warnings: Array<{ taskA: string; taskB: string; scopes: string[] }> = [];
   for (let i = 0; i < active.length; i += 1) {
     for (let j = i + 1; j < active.length; j += 1) {
