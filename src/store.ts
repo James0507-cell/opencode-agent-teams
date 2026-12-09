@@ -123,6 +123,21 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
   const tokens = asRecord(member.tokens);
   const cost = asNumber(member.cost);
   const resultSchema = asRecord(member.resultSchema);
+  const storedRaw = asRecord(member.storedResult);
+  const storedTaskID = asString(storedRaw?.taskID);
+  const storedCompletedAt = asNumber(storedRaw?.completedAt);
+  const storedResult =
+    storedRaw &&
+    "value" in storedRaw &&
+    storedRaw.value !== undefined &&
+    storedTaskID &&
+    storedCompletedAt !== undefined
+      ? {
+          value: storedRaw.value,
+          taskID: storedTaskID,
+          completedAt: storedCompletedAt,
+        }
+      : undefined;
   const worktree = asString(member.worktree);
   const contextSeedChars = asNumber(member.contextSeedChars);
   const tokenUsage =
@@ -182,6 +197,7 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
       : {}),
     ...(member.budgetExceeded === true ? { budgetExceeded: true } : {}),
     ...(resultSchema ? { resultSchema } : {}),
+    ...(storedResult ? { storedResult } : {}),
     ...(worktree ? { worktree } : {}),
     ...(member.seededContext === true ? { seededContext: true } : {}),
     ...(member.seededContext === true &&
@@ -207,6 +223,9 @@ function normalizeTask(
   const createdAt = asNumber(task.createdAt) ?? now;
   const revision = asNumber(task.revision);
   const owner = normalizeOwner(task.owner);
+  const createdBy = normalizeOwner(task.createdBy);
+  const completedBy = normalizeOwner(task.completedBy);
+  const completedAt = asNumber(task.completedAt);
   const blockedBy = [
     ...new Set(
       asArray<unknown>(task.blockedBy)
@@ -236,6 +255,11 @@ function normalizeTask(
         ? (status as TeamTask["status"])
         : "pending",
     ...(owner ? { owner } : {}),
+    ...(createdBy ? { createdBy } : {}),
+    ...(completedBy ? { completedBy } : {}),
+    ...(completedAt !== undefined && completedAt >= 0
+      ? { completedAt }
+      : {}),
     blockedBy,
     writeScopes,
     createdAt,

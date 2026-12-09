@@ -61,6 +61,25 @@ function makeTeam() {
 }
 
 describe("projectTeamState", () => {
+  test("never carries stored completion payloads into the DTO", () => {
+    const team = makeTeam();
+    team.members = [
+      member("worker", {
+        storedResult: {
+          value: { summary: "secret-result-value" },
+          taskID: "task-1",
+          completedAt: 123,
+        },
+      }),
+    ];
+
+    const dto = projectTeamState(team);
+    const serialized = JSON.stringify(dto);
+    expect(serialized).not.toContain("secret-result-value");
+    expect(serialized).not.toContain("storedResult");
+    expect(dto.members[0]?.sessionID).toBe("ses_worker");
+  });
+
   test("projects a compact versioned DTO with counts and capacity", () => {
     const team = makeTeam();
     team.members = [

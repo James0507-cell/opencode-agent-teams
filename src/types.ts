@@ -88,6 +88,17 @@ export interface TeamMember {
   budgetExceeded?: boolean;
   /** Optional JSON Schema for the member's final result. */
   resultSchema?: Record<string, unknown>;
+  /**
+   * Latest structured result supplied with a `complete` task update,
+   * validated against `resultSchema` when one is set. `value` may be any
+   * JSON value (including null); the envelope distinguishes an explicit
+   * null payload from no payload at all.
+   */
+  storedResult?: {
+    value: unknown;
+    taskID: string;
+    completedAt: number;
+  };
   /** Directory of the isolated Git worktree, when spawned with `worktree: true`. */
   worktree?: string;
   /** True when the assignment included an excerpt of the lead's conversation. */
@@ -110,6 +121,11 @@ export interface TeamTask {
   description: string;
   status: TaskStatus;
   owner?: TaskOwner;
+  /** Who created the task (creator may edit/delete an unowned pending task). */
+  createdBy?: TaskOwner;
+  /** Who completed the task, and when; cleared on reopen. */
+  completedBy?: TaskOwner;
+  completedAt?: number;
   blockedBy: string[];
   writeScopes: string[];
   createdAt: number;
@@ -178,6 +194,12 @@ export interface CreateTaskInput {
   description?: string;
   blockedBy?: string[];
   writeScopes?: string[];
+  /**
+   * Initial owner: a teammate name or "lead". The task starts pending;
+   * ownership becomes actionable (claim) only once dependencies complete.
+   * Setting another member as owner is lead-only (enforced by the service).
+   */
+  owner?: string;
 }
 
 export type TaskUpdateAction =
@@ -199,6 +221,13 @@ export interface UpdateTaskInput {
   blockedBy?: string[];
   writeScopes?: string[];
   owner?: string;
+  /**
+   * Structured result for `action: "complete"` (any JSON value). Required
+   * when a schema-bearing member completes its own task; validated against
+   * the member's result schema and stored as the member's latest result.
+   * `undefined` means absent; explicit null is a present payload.
+   */
+  result?: unknown;
 }
 
 export interface TeamSummary {
@@ -218,6 +247,7 @@ export interface TeamSummary {
     tokens?: TokenUsage;
     budgetExceeded?: boolean;
     hasResultSchema?: boolean;
+    hasStoredResult?: boolean;
     worktree?: string;
     seededContext?: boolean;
     contextSeedChars?: number;
@@ -283,6 +313,10 @@ export interface TeamResult {
   json?: unknown;
   valid: boolean;
   errors?: Array<{ path: string; message: string }>;
+  /** Where the result came from: a completion payload, or the last reply. */
+  source?: "completion_payload" | "last_reply";
+  /** Task whose completion supplied a `completion_payload` result. */
+  taskID?: string;
 }
 
 export class TeamError extends Error {

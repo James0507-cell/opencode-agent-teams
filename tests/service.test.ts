@@ -430,17 +430,16 @@ describe("team service", () => {
       task: "Write",
     });
     const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    // Pre-assign the blocked dependent through the public API: it stays
+    // pending+owned until the blocker completes, then the owner is woken.
     const dependent = await service.createTask("ses_lead", {
       subject: "Dependent",
       blockedBy: [blocker.task.id],
+      owner: "writer",
     });
-
-    // Seed an owner on the pending dependent (the public API only assigns
-    // ready tasks, so this state is not reachable through reassign today).
-    const team = await store.get("ses_lead");
-    const seeded = team!.tasks.find((t) => t.id === dependent.task.id)!;
-    seeded.owner = { sessionID: writer.member.sessionID, name: "writer" };
-    await store.put(team!);
+    expect(dependent.task.status).toBe("pending");
+    expect(dependent.task.owner?.name).toBe("writer");
+    expect(dependent.notified).toBeUndefined();
 
     const claimed = await service.updateTask(spawned.member.sessionID, {
       id: blocker.task.id,
@@ -457,6 +456,149 @@ describe("team service", () => {
     expect(runtime.prompts.at(-1)?.sessionID).toBe(writer.member.sessionID);
     expect(runtime.prompts.at(-1)?.text).toContain("is now ready");
     expect(runtime.prompts.at(-1)?.text).toContain(dependent.task.id);
+  });
+
+  test("creating a ready owned task wakes its owner; members cannot assign others", async () => {
+    const { runtime, service } = setup();
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+
+    const created = await service.createTask("ses_lead", {
+      subject: "Ready owned",
+      owner: "writer",
+    });
+    expect(created.task.status).toBe("pending");
+    expect(created.task.owner?.name).toBe("writer");
+    expect(created.notified).toEqual(["writer"]);
+    expect(runtime.prompts.at(-1)?.sessionID).toBe(writer.member.sessionID);
+    expect(runtime.prompts.at(-1)?.text).toContain("was assigned to you");
+
+    // A member may create tasks for itself, but not assign anyone else.
+    const own = await service.createTask(writer.member.sessionID, {
+      subject: "Mine",
+      owner: "writer",
+    });
+    expect(own.task.owner?.name).toBe("writer");
+    await expect(
+      service.createTask(writer.member.sessionID, {
+        subject: "Not mine",
+        owner: "lead",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_FORBIDDEN" });
+  });
+
+  test("one completion wakes an owner once for multiple ready dependents", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+    const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    const depA = await service.createTask("ses_lead", {
+      subject: "A",
+      blockedBy: [blocker.task.id],
+      owner: "writer",
+    });
+    const depB = await service.createTask("ses_lead", {
+      subject: "B",
+      blockedBy: [blocker.task.id],
+      owner: "writer",
+    });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: blocker.task.id,
+      revision: blocker.task.revision,
+      action: "claim",
+    });
+
+    const completed = await service.updateTask(reviewer.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+    });
+    expect(completed.notified).toEqual(["writer"]);
+    const wakePrompts = runtime.prompts.filter(
+      (p) =>
+        p.sessionID === writer.member.sessionID &&
+        p.text.includes("is now ready"),
+    );
+    expect(wakePrompts).toHaveLength(1);
+    expect(wakePrompts[0]?.text).toContain(depA.task.id);
+    expect(wakePrompts[0]?.text).toContain(depB.task.id);
+  });
+
+  test("removing a member releases its pending pre-assigned tasks too", async () => {
+    const { store, service } = setup();
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+    const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    const dependent = await service.createTask("ses_lead", {
+      subject: "Dependent",
+      blockedBy: [blocker.task.id],
+      owner: "writer",
+    });
+
+    const removed = await service.removeMember("ses_lead", "writer");
+    expect(removed.releasedTasks).toEqual([dependent.task.id]);
+    const team = await store.get("ses_lead");
+    const task = team?.tasks.find((t) => t.id === dependent.task.id);
+    expect(task?.status).toBe("pending");
+    expect(task?.owner).toBeUndefined();
+  });
+
+  test("blocked reassign does not wake; non-owner cannot claim a pre-assigned task", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+    const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    const dependent = await service.createTask("ses_lead", {
+      subject: "Dependent",
+      blockedBy: [blocker.task.id],
+    });
+
+    const promptsBefore = runtime.prompts.length;
+    const reassigned = await service.updateTask("ses_lead", {
+      id: dependent.task.id,
+      revision: dependent.task.revision,
+      action: "reassign",
+      owner: "writer",
+    });
+    expect(reassigned.task.status).toBe("pending");
+    expect(reassigned.task.owner?.name).toBe("writer");
+    expect(reassigned.notified).toBeUndefined();
+    expect(runtime.prompts).toHaveLength(promptsBefore);
+
+    // Another member cannot claim the writer's pre-assigned task once ready.
+    const ready = await service.createTask("ses_lead", {
+      subject: "Ready",
+      owner: "writer",
+    });
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: ready.task.id,
+        revision: ready.task.revision,
+        action: "claim",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_FORBIDDEN" });
+    const claimed = await service.updateTask(writer.member.sessionID, {
+      id: ready.task.id,
+      revision: ready.task.revision,
+      action: "claim",
+    });
+    expect(claimed.task.status).toBe("in_progress");
   });
 
   test("wakes a waiter on a teammate event", async () => {
@@ -1911,8 +2053,8 @@ describe("team service", () => {
     expect(unparseable.errors?.[0]?.message).toContain("not valid JSON");
   });
 
-  test("completion gate blocks a schema member whose reply is invalid", async () => {
-    const { runtime, service } = setup();
+  test("schema member completion requires a valid result payload", async () => {
+    const { runtime, store, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
       name: "reviewer",
       task: "Return a summary",
@@ -1930,20 +2072,7 @@ describe("team service", () => {
       action: "claim",
     });
 
-    // No reply yet: gated.
-    await expect(
-      service.updateTask(reviewer.member.sessionID, {
-        id: claimed.task.id,
-        revision: claimed.task.revision,
-        action: "complete",
-      }),
-    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
-
-    // Invalid reply: gated, task stays in progress at the same revision.
-    runtime.lastReplies.set(
-      reviewer.member.sessionID,
-      JSON.stringify({ summary: 42 }),
-    );
+    // No payload (and no reply yet): gated, with guidance to retry with result.
     await expect(
       service.updateTask(reviewer.member.sessionID, {
         id: claimed.task.id,
@@ -1952,22 +2081,82 @@ describe("team service", () => {
       }),
     ).rejects.toMatchObject({
       code: "RESULT_INVALID",
+      details: {
+        errors: [
+          {
+            path: "",
+            message:
+              "Missing result payload for schema-gated completion; supply result in the complete call.",
+          },
+        ],
+      },
+    });
+
+    // A valid pre-existing reply no longer substitutes for the payload.
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "done" }),
+    );
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+
+    // Invalid payload: gated, task stays in progress at the same revision,
+    // and nothing is stored.
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: { summary: 42 },
+      }),
+    ).rejects.toMatchObject({
+      code: "RESULT_INVALID",
       details: { errors: [{ path: "/summary" }] },
     });
     const afterGate = await service.getTask("ses_lead", created.task.id);
     expect(afterGate.task.status).toBe("in_progress");
     expect(afterGate.task.revision).toBe(claimed.task.revision);
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult).toBeUndefined();
 
-    // The lead may still complete on the member's behalf (explicit override).
-    const leadCompleted = await service.updateTask("ses_lead", {
+    // Corrected payload at the same revision completes and is stored.
+    const completed = await service.updateTask(reviewer.member.sessionID, {
       id: claimed.task.id,
       revision: claimed.task.revision,
       action: "complete",
+      result: { summary: "done" },
+    });
+    expect(completed.task.status).toBe("completed");
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult).toEqual({
+      value: { summary: "done" },
+      taskID: created.task.id,
+      completedAt: 100,
+    });
+
+    // The lead may still complete on the member's behalf (explicit override,
+    // no payload required, nothing stored).
+    const second = await service.createTask("ses_lead", { subject: "Second" });
+    const claimedSecond = await service.updateTask(reviewer.member.sessionID, {
+      id: second.task.id,
+      revision: second.task.revision,
+      action: "claim",
+    });
+    const leadCompleted = await service.updateTask("ses_lead", {
+      id: claimedSecond.task.id,
+      revision: claimedSecond.task.revision,
+      action: "complete",
     });
     expect(leadCompleted.task.status).toBe("completed");
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult?.taskID).toBe(
+      created.task.id,
+    );
   });
 
-  test("completion gate passes once the reply validates", async () => {
+  test("schema member completes with a payload in the natural ordering", async () => {
     const { runtime, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
       name: "reviewer",
@@ -1985,21 +2174,38 @@ describe("team service", () => {
       revision: created.task.revision,
       action: "claim",
     });
+    // What a real teammate's latest text looks like at completion time:
+    // prose accompanying the tool call (or nothing at all).
     runtime.lastReplies.set(
       reviewer.member.sessionID,
-      JSON.stringify({ summary: "done" }),
+      "Work is finished; completing the task now.",
     );
 
     const completed = await service.updateTask(reviewer.member.sessionID, {
       id: claimed.task.id,
       revision: claimed.task.revision,
       action: "complete",
+      result: { summary: "done" },
     });
     expect(completed.task.status).toBe("completed");
+
+    const summary = await service.list("ses_lead");
+    expect(summary.members[0]?.hasStoredResult).toBe(true);
+
+    // The final reply produced afterwards does not replace the stored payload.
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      "All done — summary is in the completion result.",
+    );
+    const result = await service.getResult("ses_lead", "reviewer");
+    expect(result.valid).toBe(true);
+    expect(result.json).toEqual({ summary: "done" });
+    expect(result.source).toBe("completion_payload");
+    expect(result.taskID).toBe(created.task.id);
   });
 
   test("completion gate defers to authoritative task errors", async () => {
-    const { runtime, service } = setup();
+    const { store, service } = setup();
     const schema = {
       type: "object",
       required: ["summary"],
@@ -2021,18 +2227,16 @@ describe("team service", () => {
       action: "claim",
     });
     const pending = await service.createTask("ses_lead", { subject: "Later" });
-    // No valid reply anywhere below: previously RESULT_INVALID masked the
-    // real task errors; the gate must not run for these calls at all.
-    runtime.lastReplies.set(
-      reviewer.member.sessionID,
-      JSON.stringify({ summary: 42 }),
-    );
+    // A schema-invalid payload below must not mask the real task errors:
+    // ineligible completions validate nothing and store nothing.
+    const invalid = { summary: 42 };
 
     await expect(
       service.updateTask(reviewer.member.sessionID, {
         id: "task-999",
         revision: 1,
         action: "complete",
+        result: invalid,
       }),
     ).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     // Another member completing the reviewer's task is forbidden (the other
@@ -2042,6 +2246,7 @@ describe("team service", () => {
         id: claimed.task.id,
         revision: claimed.task.revision,
         action: "complete",
+        result: invalid,
       }),
     ).rejects.toMatchObject({ code: "TASK_FORBIDDEN" });
     await expect(
@@ -2049,6 +2254,7 @@ describe("team service", () => {
         id: pending.task.id,
         revision: pending.task.revision,
         action: "complete",
+        result: invalid,
       }),
     ).rejects.toMatchObject({ code: "TASK_NOT_IN_PROGRESS" });
     await expect(
@@ -2056,21 +2262,24 @@ describe("team service", () => {
         id: claimed.task.id,
         revision: claimed.task.revision - 1,
         action: "complete",
+        result: invalid,
       }),
     ).rejects.toMatchObject({ code: "TASK_STALE_REVISION" });
 
-    // The eligible completion is still gated by the invalid reply.
+    // The eligible completion is gated by the invalid payload.
     await expect(
       service.updateTask(reviewer.member.sessionID, {
         id: claimed.task.id,
         revision: claimed.task.revision,
         action: "complete",
+        result: invalid,
       }),
     ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult).toBeUndefined();
   });
 
-  test("completion gate revalidates task premises under the lock", async () => {
-    const { runtime, service } = setup();
+  test("a stale-revision payload completion stores nothing", async () => {
+    const { store, service } = setup();
     const schema = {
       type: "object",
       required: ["summary"],
@@ -2088,44 +2297,466 @@ describe("team service", () => {
       revision: created.task.revision,
       action: "claim",
     });
-    runtime.lastReplies.set(
-      reviewer.member.sessionID,
-      JSON.stringify({ summary: "done" }),
-    );
 
-    let release!: () => void;
-    runtime.lastReplyGate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const completing = service.updateTask(reviewer.member.sessionID, {
-      id: claimed.task.id,
-      revision: claimed.task.revision,
-      action: "complete",
-    });
-    for (let index = 0; index < 100; index += 1) {
-      if (runtime.lastReplyRequests >= 1) break;
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
-    expect(runtime.lastReplyRequests).toBe(1);
-
-    // The reply fetch runs outside the lock: lead operations still proceed,
-    // and reassigning the task invalidates the gate's revision premise.
-    await service.createTask("ses_lead", { subject: "Meanwhile" });
+    // The lead reassigns the task (revision advances); the reviewer's
+    // in-flight completion at the old revision must not land or store.
     await service.updateTask("ses_lead", {
       id: claimed.task.id,
       revision: claimed.task.revision,
       action: "reassign",
       owner: "other",
     });
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: { summary: "done" },
+      }),
+    ).rejects.toMatchObject({ code: "TASK_STALE_REVISION" });
 
-    runtime.lastReplyGate = undefined;
-    release();
-    await expect(completing).rejects.toMatchObject({
-      code: "TASK_STALE_REVISION",
-    });
     const after = await service.getTask("ses_lead", claimed.task.id);
     expect(after.task.status).toBe("in_progress");
     expect(after.task.owner?.name).toBe("other");
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult).toBeUndefined();
+  });
+
+  test("a stored payload is bound to its task and cannot complete the next task", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+    const first = await service.createTask("ses_lead", { subject: "One" });
+    const claimedFirst = await service.updateTask(reviewer.member.sessionID, {
+      id: first.task.id,
+      revision: first.task.revision,
+      action: "claim",
+    });
+    const doneFirst = await service.updateTask(reviewer.member.sessionID, {
+      id: claimedFirst.task.id,
+      revision: claimedFirst.task.revision,
+      action: "complete",
+      result: { summary: "one" },
+    });
+    expect(doneFirst.task.status).toBe("completed");
+
+    // Duplicate completion of the finished task is rejected and the stored
+    // payload is not overwritten.
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: doneFirst.task.id,
+        revision: doneFirst.task.revision,
+        action: "complete",
+        result: { summary: "overwrite" },
+      }),
+    ).rejects.toMatchObject({ code: "TASK_NOT_IN_PROGRESS" });
+    expect(
+      (await store.get("ses_lead"))?.members[0]?.storedResult?.value,
+    ).toEqual({ summary: "one" });
+
+    // Neither the stored payload nor a stale valid reply completes task 2.
+    const second = await service.createTask("ses_lead", { subject: "Two" });
+    const claimedSecond = await service.updateTask(reviewer.member.sessionID, {
+      id: second.task.id,
+      revision: second.task.revision,
+      action: "claim",
+    });
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "one" }),
+    );
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimedSecond.task.id,
+        revision: claimedSecond.task.revision,
+        action: "complete",
+      }),
+    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+
+    const doneSecond = await service.updateTask(reviewer.member.sessionID, {
+      id: claimedSecond.task.id,
+      revision: claimedSecond.task.revision,
+      action: "complete",
+      result: { summary: "two" },
+    });
+    expect(doneSecond.task.status).toBe("completed");
+    const stored = (await store.get("ses_lead"))?.members[0]?.storedResult;
+    expect(stored?.value).toEqual({ summary: "two" });
+    expect(stored?.taskID).toBe(second.task.id);
+    const result = await service.getResult("ses_lead", "reviewer");
+    expect(result.json).toEqual({ summary: "two" });
+    expect(result.taskID).toBe(second.task.id);
+  });
+
+  test("non-object and null payloads validate against matching schemas", async () => {
+    const { service } = setup(3);
+    const lister = await service.spawn("ses_lead", {
+      name: "lister",
+      task: "List things",
+      resultSchema: {
+        type: "array",
+        items: { type: "string" },
+      },
+    });
+    const listTask = await service.createTask("ses_lead", { subject: "List" });
+    const claimedList = await service.updateTask(lister.member.sessionID, {
+      id: listTask.task.id,
+      revision: listTask.task.revision,
+      action: "claim",
+    });
+    const doneList = await service.updateTask(lister.member.sessionID, {
+      id: claimedList.task.id,
+      revision: claimedList.task.revision,
+      action: "complete",
+      result: ["a", "b"],
+    });
+    expect(doneList.task.status).toBe("completed");
+    const listResult = await service.getResult("ses_lead", "lister");
+    expect(listResult.valid).toBe(true);
+    expect(listResult.json).toEqual(["a", "b"]);
+
+    const nuller = await service.spawn("ses_lead", {
+      name: "nuller",
+      task: "Return null",
+      resultSchema: { type: "null" },
+    });
+    const nullTask = await service.createTask("ses_lead", { subject: "Null" });
+    const claimedNull = await service.updateTask(nuller.member.sessionID, {
+      id: nullTask.task.id,
+      revision: nullTask.task.revision,
+      action: "claim",
+    });
+    const doneNull = await service.updateTask(nuller.member.sessionID, {
+      id: claimedNull.task.id,
+      revision: claimedNull.task.revision,
+      action: "complete",
+      result: null,
+    });
+    expect(doneNull.task.status).toBe("completed");
+    const nullResult = await service.getResult("ses_lead", "nuller");
+    expect(nullResult.valid).toBe(true);
+    expect(nullResult.json).toBeNull();
+    expect(nullResult.source).toBe("completion_payload");
+  });
+
+  test("lead completion payload is validated and stored on the owner", async () => {
+    const { store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+
+    // Invalid lead payload fails loudly; omitting the payload is the override.
+    await expect(
+      service.updateTask("ses_lead", {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: { summary: 42 },
+      }),
+    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult).toBeUndefined();
+
+    const completed = await service.updateTask("ses_lead", {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+      result: { summary: "from lead" },
+    });
+    expect(completed.task.status).toBe("completed");
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult?.value).toEqual({
+      summary: "from lead",
+    });
+
+    // A payload with nowhere to store it (lead-owned task) is rejected.
+    const leadOwned = await service.createTask("ses_lead", { subject: "Lead task" });
+    const assigned = await service.updateTask("ses_lead", {
+      id: leadOwned.task.id,
+      revision: leadOwned.task.revision,
+      action: "reassign",
+      owner: "lead",
+    });
+    await expect(
+      service.updateTask("ses_lead", {
+        id: assigned.task.id,
+        revision: assigned.task.revision,
+        action: "complete",
+        result: { summary: "nowhere" },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect((await service.getTask("ses_lead", assigned.task.id)).task.status).toBe(
+      "in_progress",
+    );
+  });
+
+  test("result payloads on non-complete actions and malformed payloads are rejected", async () => {
+    const { service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+    const created = await service.createTask("ses_lead", { subject: "Summarize" });
+
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: created.task.id,
+        revision: created.task.revision,
+        action: "claim",
+        result: { summary: "early" },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: cyclic,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: { summary: "x".repeat(70_000) },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    const after = await service.getTask("ses_lead", created.task.id);
+    expect(after.task.status).toBe("in_progress");
+    expect(after.task.revision).toBe(claimed.task.revision);
+  });
+
+  test("completion payload size boundary is exact", async () => {
+    const { service } = setup();
+    const plain = await service.spawn("ses_lead", {
+      name: "plain",
+      task: "Plain work",
+    });
+    const created = await service.createTask("ses_lead", { subject: "Plain" });
+    const claimed = await service.updateTask(plain.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+
+    // Serialized (with JSON quotes) one byte over 64 KiB: rejected pre-lock.
+    const over = "x".repeat(64 * 1024 - 1);
+    expect(JSON.stringify(over).length).toBe(64 * 1024 + 1);
+    await expect(
+      service.updateTask(plain.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: over,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    // Exactly 64 KiB serialized: allowed.
+    const exact = "x".repeat(64 * 1024 - 2);
+    expect(JSON.stringify(exact).length).toBe(64 * 1024);
+    const completed = await service.updateTask(plain.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+      result: exact,
+    });
+    expect(completed.task.status).toBe("completed");
+  });
+
+  test("payload completion against a legacy async schema fails INVALID_RESULT_SCHEMA", async () => {
+    const { store, service } = setup();
+    const plain = await service.spawn("ses_lead", {
+      name: "plain",
+      task: "Plain work",
+    });
+    const created = await service.createTask("ses_lead", { subject: "Plain" });
+    const claimed = await service.updateTask(plain.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    const team = await store.get("ses_lead");
+    team!.members[0]!.resultSchema = { $async: true, type: "object" };
+    await store.put(team!);
+
+    await expect(
+      service.updateTask(plain.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: { summary: "done" },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RESULT_SCHEMA" });
+    const after = await service.getTask("ses_lead", created.task.id);
+    expect(after.task.status).toBe("in_progress");
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult).toBeUndefined();
+  });
+
+  test("payload completion wakes dependents; a failed payload wakes nobody", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+    const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    const dependent = await service.createTask("ses_lead", {
+      subject: "Dependent",
+      blockedBy: [blocker.task.id],
+    });
+    const team = await store.get("ses_lead");
+    const seeded = team!.tasks.find((t) => t.id === dependent.task.id)!;
+    seeded.owner = { sessionID: writer.member.sessionID, name: "writer" };
+    await store.put(team!);
+
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: blocker.task.id,
+      revision: blocker.task.revision,
+      action: "claim",
+    });
+    const promptsBefore = runtime.prompts.length;
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: { summary: 42 },
+      }),
+    ).rejects.toMatchObject({ code: "RESULT_INVALID" });
+    expect(runtime.prompts).toHaveLength(promptsBefore);
+
+    const completed = await service.updateTask(reviewer.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+      result: { summary: "done" },
+    });
+    expect(completed.notified).toEqual(["writer"]);
+  });
+
+  test("reopening a task clears only its own stored result", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+    async function completeOne(subject: string, summary: string) {
+      const created = await service.createTask("ses_lead", { subject });
+      const claimed = await service.updateTask(reviewer.member.sessionID, {
+        id: created.task.id,
+        revision: created.task.revision,
+        action: "claim",
+      });
+      return service.updateTask(reviewer.member.sessionID, {
+        id: claimed.task.id,
+        revision: claimed.task.revision,
+        action: "complete",
+        result: { summary },
+      });
+    }
+    const first = await completeOne("One", "one");
+    const second = await completeOne("Two", "two");
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult?.taskID).toBe(
+      second.task.id,
+    );
+
+    // Reopening the earlier task must not clear the later task's result.
+    await service.updateTask("ses_lead", {
+      id: first.task.id,
+      revision: first.task.revision,
+      action: "reopen",
+    });
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult?.taskID).toBe(
+      second.task.id,
+    );
+
+    await service.updateTask("ses_lead", {
+      id: second.task.id,
+      revision: second.task.revision,
+      action: "reopen",
+    });
+    expect((await store.get("ses_lead"))?.members[0]?.storedResult).toBeUndefined();
+
+    // With no stored payload, team_result falls back to the last reply.
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      JSON.stringify({ summary: "from reply" }),
+    );
+    const result = await service.getResult("ses_lead", "reviewer");
+    expect(result.source).toBe("last_reply");
+    expect(result.json).toEqual({ summary: "from reply" });
+  });
+
+  test("a no-schema member payload is stored; absent payload keeps the reply path", async () => {
+    const { runtime, service } = setup();
+    const plain = await service.spawn("ses_lead", {
+      name: "plain",
+      task: "Plain work",
+    });
+    const created = await service.createTask("ses_lead", { subject: "Plain" });
+    const claimed = await service.updateTask(plain.member.sessionID, {
+      id: created.task.id,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    const completed = await service.updateTask(plain.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+      result: { note: "free-form" },
+    });
+    expect(completed.task.status).toBe("completed");
+    runtime.lastReplies.set(plain.member.sessionID, "final prose");
+    const stored = await service.getResult("ses_lead", "plain");
+    expect(stored.source).toBe("completion_payload");
+    expect(stored.json).toEqual({ note: "free-form" });
+    expect(stored.valid).toBe(true);
   });
 
   test("validates schemas with $id and rejects async schemas", async () => {

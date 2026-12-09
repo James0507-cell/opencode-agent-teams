@@ -200,11 +200,16 @@ describe("task board", () => {
       10,
     );
     expect(first.writeScopes).toEqual(["src/auth"]);
-    expect(writeScopeWarnings(team)).toEqual([]);
+    // Pending pairs warn too (before either is claimed).
+    expect(writeScopeWarnings(team)).toEqual([
+      { taskA: "task-1", taskB: "task-3", scopes: ["src/auth"] },
+    ]);
 
     updateTask(team, { id: first.id, revision: 1, action: "claim" }, reviewer, 5);
     updateTask(team, { id: second.id, revision: 1, action: "claim" }, reviewer, 6);
-    expect(writeScopeWarnings(team)).toEqual([]);
+    expect(writeScopeWarnings(team)).toEqual([
+      { taskA: "task-1", taskB: "task-3", scopes: ["src/auth"] },
+    ]);
 
     updateTask(team, { id: third.id, revision: 1, action: "claim" }, reviewer, 7);
     expect(writeScopeWarnings(team)).toEqual([
@@ -237,7 +242,7 @@ describe("task board", () => {
     expect(deleted.status).toBe("deleted");
   });
 
-  test("blocks completion and reassignment when dependencies are unmet", () => {
+  test("blocks completion when dependencies are unmet; reassignment pre-assigns pending", () => {
     const team = setup();
     const one = createTask(team, { subject: "A" }, 2, 10);
     const two = createTask(
@@ -263,14 +268,26 @@ describe("task board", () => {
       8,
       10,
     );
-    expect(() =>
-      updateTask(
-        team,
-        { id: three.id, revision: 1, action: "reassign", owner: "reviewer" },
-        lead,
-        9,
-      ),
-    ).toThrow(TeamError);
+    // Reassigning a blocked task pre-assigns it: owner recorded, still
+    // pending (not claimable) until the blocker completes.
+    const preassigned = updateTask(
+      team,
+      { id: three.id, revision: 1, action: "reassign", owner: "reviewer" },
+      lead,
+      9,
+    );
+    expect(preassigned.status).toBe("pending");
+    expect(preassigned.owner?.name).toBe("reviewer");
+    expect(preassigned.revision).toBe(2);
+
+    updateTask(team, { id: two.id, revision: 2, action: "complete" }, reviewer, 10);
+    const claimed = updateTask(
+      team,
+      { id: three.id, revision: 2, action: "claim" },
+      reviewer,
+      11,
+    );
+    expect(claimed.status).toBe("in_progress");
   });
 
   test("rejects reopening a task with an active dependent", () => {
@@ -341,6 +358,145 @@ describe("task board", () => {
         reviewer,
         3,
       ),
+    ).toThrow(TeamError);
+  });
+
+  test("a failed edit does not half-mutate the task", () => {
+    const team = setup();
+    const task = createTask(team, { subject: "A" }, 2, 10);
+    expect(() =>
+      updateTask(
+        team,
+        {
+          id: task.id,
+          revision: 1,
+          action: "edit",
+          subject: "Changed",
+          description: "Changed too",
+          writeScopes: ["/absolute/bad"],
+        },
+        lead,
+        3,
+      ),
+    ).toThrow(TeamError);
+    const after = findTask(team, task.id)!;
+    expect(after.subject).toBe("A");
+    expect(after.description).toBe("");
+    expect(after.writeScopes).toEqual([]);
+    expect(after.revision).toBe(1);
+  });
+
+  test("reopening a deleted task reports TASK_DELETED", () => {
+    const team = setup();
+    const task = createTask(team, { subject: "A" }, 2, 10);
+    updateTask(team, { id: task.id, revision: 1, action: "claim" }, reviewer, 3);
+    updateTask(team, { id: task.id, revision: 2, action: "delete" }, reviewer, 4);
+    expect(() =>
+      updateTask(team, { id: task.id, revision: 3, action: "reopen" }, lead, 5),
+    ).toThrow(
+      expect.objectContaining({ code: "TASK_DELETED" }),
+    );
+  });
+
+  test("creator may edit/delete an unowned pending task; others may not", () => {
+    const team = setup();
+    const other: Actor = {
+      sessionID: "ses_other",
+      name: "other",
+      isLead: false,
+    };
+    const task = createTask(team, { subject: "A" }, 2, 10, reviewer);
+    expect(task.createdBy?.name).toBe("reviewer");
+    expect(() =>
+      updateTask(
+        team,
+        { id: task.id, revision: 1, action: "edit", subject: "Hijack" },
+        other,
+        3,
+      ),
+    ).toThrow(TeamError);
+    const edited = updateTask(
+      team,
+      { id: task.id, revision: 1, action: "edit", subject: "Renamed" },
+      reviewer,
+      4,
+    );
+    expect(edited.subject).toBe("Renamed");
+    const deleted = updateTask(
+      team,
+      { id: task.id, revision: 2, action: "delete" },
+      reviewer,
+      5,
+    );
+    expect(deleted.status).toBe("deleted");
+  });
+
+  test("records completion attribution and clears it on reopen", () => {
+    const team = setup();
+    const task = createTask(team, { subject: "A" }, 2, 10);
+    updateTask(team, { id: task.id, revision: 1, action: "claim" }, reviewer, 3);
+    const completed = updateTask(
+      team,
+      { id: task.id, revision: 2, action: "complete" },
+      lead,
+      4,
+    );
+    expect(completed.completedBy?.name).toBe("lead");
+    expect(completed.completedAt).toBe(4);
+    const reopened = updateTask(
+      team,
+      { id: task.id, revision: 3, action: "reopen" },
+      lead,
+      5,
+    );
+    expect(reopened.completedBy).toBeUndefined();
+    expect(reopened.completedAt).toBeUndefined();
+  });
+
+  test("only the pre-assigned owner (or lead) may claim an owned pending task", () => {
+    const team = setup();
+    const other: Actor = {
+      sessionID: "ses_other",
+      name: "other",
+      isLead: false,
+    };
+    const task = createTask(team, { subject: "A", owner: "reviewer" }, 2, 10);
+    expect(task.owner?.name).toBe("reviewer");
+    expect(task.status).toBe("pending");
+    expect(() =>
+      updateTask(team, { id: task.id, revision: 1, action: "claim" }, other, 3),
+    ).toThrow(TeamError);
+    const claimed = updateTask(
+      team,
+      { id: task.id, revision: 1, action: "claim" },
+      reviewer,
+      4,
+    );
+    expect(claimed.status).toBe("in_progress");
+  });
+
+  test("reassigning to a failed member is rejected", () => {
+    const team = setup();
+    team.members.push({
+      name: "broken",
+      sessionID: "ses_broken",
+      agent: "general",
+      description: "broken",
+      status: "failed",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const task = createTask(team, { subject: "A" }, 2, 10);
+    expect(() =>
+      updateTask(
+        team,
+        { id: task.id, revision: 1, action: "reassign", owner: "broken" },
+        lead,
+        3,
+      ),
+    ).toThrow(TeamError);
+    expect(() =>
+      createTask(team, { subject: "B", owner: "broken" }, 4, 10, lead),
     ).toThrow(TeamError);
   });
 
