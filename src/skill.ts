@@ -53,7 +53,7 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 
 - Workflow: \`team_task_list\` -> \`team_task_get\` -> \`team_task_update(action:"claim", revision)\` -> work -> \`team_task_update(action:"complete", revision)\` (schema-bearing members also pass \`result\`).
 - Every mutation needs the task \`generation\` and current \`revision\`.
-- Assigning a task with \`reassign\` wakes the new owner (and a completion wakes the owner of a newly-ready task) when \`wakeOnTaskReady\` is enabled, which is the default. For unowned ready tasks, send a message when a teammate should act on them.
+- Assigning a ready task (create with \`owner\`, or \`reassign\`) wakes the new owner, and a completion wakes the owner of a newly-ready dependent, when \`wakeOnTaskReady\` is enabled (the default). Blocked tasks can be pre-assigned: they stay pending with an owner, wake on unblock, and only that owner (or the lead) may claim them. For unowned ready tasks, send a message when a teammate should act on them.
 - Write scopes are advisory, not locks. Split write work into disjoint scopes.
 
 ## Messaging and waiting

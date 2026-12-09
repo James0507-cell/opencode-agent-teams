@@ -223,6 +223,9 @@ function normalizeTask(
   const createdAt = asNumber(task.createdAt) ?? now;
   const revision = asNumber(task.revision);
   const owner = normalizeOwner(task.owner);
+  const createdBy = normalizeOwner(task.createdBy);
+  const completedBy = normalizeOwner(task.completedBy);
+  const completedAt = asNumber(task.completedAt);
   const blockedBy = [
     ...new Set(
       asArray<unknown>(task.blockedBy)
@@ -252,6 +255,11 @@ function normalizeTask(
         ? (status as TeamTask["status"])
         : "pending",
     ...(owner ? { owner } : {}),
+    ...(createdBy ? { createdBy } : {}),
+    ...(completedBy ? { completedBy } : {}),
+    ...(completedAt !== undefined && completedAt >= 0
+      ? { completedAt }
+      : {}),
     blockedBy,
     writeScopes,
     createdAt,

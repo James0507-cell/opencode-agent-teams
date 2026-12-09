@@ -128,7 +128,9 @@ describe("team tools", () => {
     });
     expect(spawned.team.members).toBeUndefined();
     expect(spawned.team.lead).toBeUndefined();
-    expect(spawned.team.warnings).toBeUndefined();
+    // Warnings ride along on mutation results so the actor causing an
+    // overlap sees it without a follow-up team_list.
+    expect(spawned.team.warnings).toEqual([]);
 
     const created = parse(
       await call("team_task_create", { subject: "Review diff" }),
@@ -552,7 +554,7 @@ describe("team tools", () => {
     expect(runtime.removedSessions).toContain(second.member.sessionID);
   });
 
-  test("bounds list payloads while preserving full reads", async () => {
+  test("bounds list descriptions while preserving full arrays and reads", async () => {
     const { call } = setup();
     const description = "x".repeat(400);
     const scopes = Array.from({ length: 12 }, (_, index) => `src/${index}`);
@@ -570,8 +572,11 @@ describe("team tools", () => {
     );
     expect(brief.description).toHaveLength(240);
     expect(brief.descriptionTruncated).toBe(true);
-    expect(brief.writeScopes).toHaveLength(10);
-    expect(brief.writeScopesTruncated).toBe(true);
+    // Dependency/scope arrays are returned in full so list output can be
+    // fed back into edits without silently dropping entries.
+    expect(brief.writeScopes).toHaveLength(12);
+    expect(brief.writeScopesTruncated).toBeUndefined();
+    expect(brief.blockedByTruncated).toBeUndefined();
 
     const read = parse(
       await call("team_task_get", { id: created.task.id }),

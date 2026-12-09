@@ -121,6 +121,11 @@ export interface TeamTask {
   description: string;
   status: TaskStatus;
   owner?: TaskOwner;
+  /** Who created the task (creator may edit/delete an unowned pending task). */
+  createdBy?: TaskOwner;
+  /** Who completed the task, and when; cleared on reopen. */
+  completedBy?: TaskOwner;
+  completedAt?: number;
   blockedBy: string[];
   writeScopes: string[];
   createdAt: number;
@@ -189,6 +194,12 @@ export interface CreateTaskInput {
   description?: string;
   blockedBy?: string[];
   writeScopes?: string[];
+  /**
+   * Initial owner: a teammate name or "lead". The task starts pending;
+   * ownership becomes actionable (claim) only once dependencies complete.
+   * Setting another member as owner is lead-only (enforced by the service).
+   */
+  owner?: string;
 }
 
 export type TaskUpdateAction =
