@@ -1,6 +1,7 @@
 # Testing and validation
 
 **Last run:** 2026-12-09
+**Verified against:** `main` after PR #39 (`fix/issues-34-37-bugs`) and PR #40 (`fix/issues-27-30-residuals`), plus the #31–#38 follow-up — re-verify claims below against current `src/` before citing them; this file previously presented three already-fixed findings as live (#38).
 **Environment:** OpenCode 2.4.5, `@opencode/plugin` 2.4.5, Bun 1.4.5, Linux x86_64.
 
 ---
@@ -26,9 +27,11 @@ The `TeamRuntime` seam is the key testability decision: the coordinator is exerc
 bun install
 bun run typecheck
 bun test
-bun run test:coverage
+bun run test:coverage   # report only
+bun run coverage        # coverage gate: fails below the recorded src/ baseline (#33)
 bun run smoke
-bun run check
+bun run e2e             # real-server boot test (Phase A; --strict in CI, --live for Phase B)
+bun run check           # typecheck + tests + coverage gate + smoke
 ```
 
 ### 2.2 Current result
@@ -49,15 +52,16 @@ plugin smoke ok: opencode-agent-teams
 | Task board | `tests/task-board.test.ts` | create, IDs, generations, revisions, deps, cycles, claims, completion, reopen/delete dependents, reassign, stale revision/generation, canonical write scopes, limits, tombstones |
 | Messages | `tests/messages.test.ts` | retention cap, newest-first pruning, queued-message preservation, ordering |
 | Store | `tests/store.test.ts` | plugin storage adapter, memory clone, normalization, config clamps, optional worktree/seed fields |
-| Sync | `tests/sync.test.ts` | per-key serialization, independent keys, rejection isolation, waiter notify/timeout/abort |
+| Sync | `tests/sync.test.ts` | per-key serialization, independent keys, rejection isolation, acquire timeout with work abandonment (#28), waiter notify/timeout/abort |
 | Agent policy | `tests/agent-policy.test.ts` | allow/deny rule ordering, missing team tools, spawn rejection for `explore` |
-| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, missing-team-tool rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing, generation checks, send/remove race, input validation, worktree spawn/recovery/cleanup, context seeding and truncation, usage/budget, structured results |
+| Coordinator | `tests/service.test.ts` | spawn, primary-agent rejection, missing-team-tool rejection, lead-only spawn/interrupt, member cap, peer message, task flow, event wait, abort/timeout, assignment/message failure, concurrent first-team creation, removal, disband, hydration, message retention, event sequencing, generation checks, send/remove race, input validation, worktree spawn/recovery/cleanup, context seeding and truncation, usage/budget, structured results, lead-missing member cleanup (#34), resync seq guard + stale reconciliation + watch resync-on-drop (#35), post-commit re-interrupt (#36), budget-gated assignment/claim (#37), orphan sweep (#29), queued-cap + tombstone eviction (#30), multi-process lost-update characterization (ADR 0011) |
 | Tools | `tests/tools.test.ts` | registration order, permission resources/metadata, permission rejection, member removal denial, CAS errors, message inspection, payload truncation, destructive flags, input validation, disband, worktree/seed passthrough, team_result |
-| Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt, conversation formatting/truncation, worktree create/remove, location mapping |
+| Runtime adapter | `tests/runtime.test.ts` | agent/session lookup, not-found classification, child creation, prompt forwarding, interrupt, conversation formatting/truncation, worktree create/remove (incl. not-found-as-success), session/worktree listing for the orphan sweep, location mapping |
 | State projection | `tests/state.test.ts` | bounded DTO, caps, counts, warnings, no message bodies |
 | RPC | `tests/rpc.test.ts` | state via the memory store, `found: false`, Standard Schema validation, interrupt/remove/disband/send handlers, stale generations |
-| TUI | `tests/tui.test.ts` | plugin id/setup, plain-object RPC error formatting, unavailable detection; the panel itself is rendered manually |
-| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, fake-context `team_list` execution, RPC state/control registration/disposal, skill registration/disposal, adapter worktree wiring |
+| TUI | `tests/tui.test.ts` + `tests/tui-render.test.ts` | plugin id/setup, error formatting; dialog rendering and interactions in the @opentui test renderer: q/esc close incl. while busy, interrupt/remove/disband/message confirm + finally-reopen on failure, selection across remounts, long-roster scroll-into-view (#31) |
+| Plugin | `tests/plugin.test.ts` | stable ID, tool registration, disabled config, hydration storage failure, RPC registration failure tolerance (#37), fake-context `team_list` execution, RPC state/control registration/disposal, skill registration/disposal, adapter worktree wiring |
+| Real server | `scripts/e2e.ts` (not in `bun test`) | Phase A boot against pinned OpenCode 2.4.5: plugin load, RPC, real storage, session lifecycle; Phase B `--live` full model workflow (manual/nightly, #32) |
 
 ### 2.4 Test design notes
 
@@ -200,6 +204,25 @@ A third run spawned `tester2`, waited, waited again if the member was still runn
 
 After the second review wave (generation guards, validation, resync changes), a rerun spawned `tester3`, waited twice, and returned `status: "inactive"` with `capacity.running: 0` and a non-empty `generation` on the team summary. This confirms the plugin still loads, spawns, assigns, waits, and reconciles status after those changes.
 
+### 3.5 Improvement eval and predicate-wait live check (2026-12-09)
+
+`scripts/eval.ts` (`bun run eval`) runs scenarios in throwaway scratch projects under `/tmp/opencode`, once per arm (native subagent vs Agent Teams), with `opencode run --standalone --auto` on `opencode-go/deepseek-v4.1-flash`, and scores required-content checks. Single sample per cell; tasks are intentionally tiny, so wall-clock ratios measure coordination overhead, not steady-state throughput.
+
+| Scenario | Arm | Score | Seconds |
+|---|---|---|---|
+| single-lookup | team | 1.00 | 9.8 |
+| parallel-research | team | 1.00 | 61.2 |
+| parallel-research | native | 1.00 | 29.5 |
+| dependent-chain | team | 1.00 | 79.2 |
+| dependent-chain | native | 1.00 | 46.0 |
+
+All runs exited 0 with full check passes. On these trivial tasks the team arm took ~1.7–2.1× the native wall time, consistent with the coordination-overhead analysis in `docs/13`; it is not a quality regression measurement. The harness `toolEvents` counter is 0 for plain-text `opencode run` output (it only counts JSON event lines), so treat tool-call counts as unavailable in v1.
+
+Targeted live check of the new predicate wait: a scratch run instructed the model to `team_spawn` a `tester` teammate, then `team_wait({until:"member_idle", member:"tester"})`, then `team_list`. The model returned `{"satisfied": true, "timedOut": false, "status": "inactive"}` in one wait call, confirming the predicate arguments work end-to-end against the real plugin.
+
+Real-task validation of 0.4.0 (2026-12-09, scratch Git project, `opencode-go/deepseek-v4.1-flash`): the lead was instructed to delegate everything — an implementer teammate claimed and completed T1 ("Implement multiply with tests": `multiply(a,b)` in `src/calc.ts` plus `tests/calc.test.ts`), then a verifier teammate was reassigned T2 (blockedBy T1) and woke on assignment, independently re-read the files, ran `bun test`, and probed 22 edge cases before completing T2. The lead used one `team_wait({until:"all_tasks_completed"})` call and summarized correctly. Independent re-check after the run: `bun test` = 10 pass / 0 fail (27 assertions); only `src/calc.ts` modified and `tests/` added. Observed wart: each teammate's auto-report plus its `team_send` result delivered duplicate completion messages to the lead, costing two extra no-action lead turns — the known duplication upstream spawn-notify suppression would fix (see `docs/13`).
+
+
 ### 3.6 0.3.0 live QA
 
 A dedicated live QA pass on OpenCode 2.4.5 exercised the coordination surface. Agent policy, structured results, and usage were tested on the pre-merge `9546559` snapshot; those code paths are unchanged by the later merges.
@@ -279,6 +302,16 @@ cannot be tripped live; automated tests cover the guard.
 | Message failure path | Automated coverage; simulate a deleted target and confirm `failed` status live. |
 | Abort/timeout | Automated coverage; confirm `team_wait` resolves on abort and timeout live. |
 
+### 3.9 Heavy research validation (2026-12-09)
+
+Two 3-teammate heavy research runs (separate standalone servers in parallel, `opencode-go/deepseek-v4.1-flash`):
+
+- **Task A — architecture audit of this repo: success.** Three auditors produced `notes/service.md` (1,938 words), `notes/storage.md` (2,629), and `notes/surface.md` (2,907); the lead synthesized `RESEARCH.md`. Independent verification: all 66 path:line citations resolve to existing files/lines. The audit surfaced real issues beyond the known list at the time (2026-12-09). **All four headline findings are now fixed** (audit misdirection from presenting them as live is tracked in #38): spawn no longer holds the team lock across runtime I/O — it uses short locked phases with unlocked worktree/session/prompt between (`fix: stop holding the team lock across spawn runtime I/O`); restart `hydrate` no longer marks members `inactive` unconditionally — reconciliation is evidence-based and leaves no-timestamp `starting`/`running` members unchanged (`fix: reconcile hydrated member status from session evidence`, stale bounds added later in #35); the result-schema gate **is** coupled to the specific task/revision/generation (`fix: couple the completion gate to the task and revision`, `completionGateTarget` in `src/service.ts`); and TUI selection is anchored to member identity, not a positional index (`fix: anchor TUI selection to member identity`).
+- **Task B — web research (DSH / Claude Code teams / failure science): partial.** All three researchers delivered URL-dense notes (~8,000 words total) within ~5 minutes, but the lead never synthesized `COMPARISON.md`: its `all_tasks_completed` predicate waits (600s requested, clamped to 300s) repeated until the outer 1,500s timeout killed the run (exit 124). The board state was not recoverable after the kill, so the exact reason the predicate never satisfied is unproven; the likely cause is a task whose deliverable was written but not marked complete — completion is honor-system, and there is no artifact-based fallback. A separate single-agent recovery run synthesized `COMPARISON.md` (3,063 words) from the notes.
+
+Takeaways: parallel research production is strong (both tasks produced thousands of cited words in minutes), but the coordination tail is the weak point — a lead waiting on `all_tasks_completed` needs a timeout recovery path (check the board, nudge the owner, synthesize from artifacts), and stale ownership visibility (P1 in `docs/13`) would have diagnosed Task B live.
+
+
 ---
 
 ## 4. Requirement-to-test matrix
@@ -301,7 +334,7 @@ cannot be tripped live; automated tests cover the guard.
 | FR-14 Hydration without auto-resume | Service + store + live restart | Pass |
 | FR-19 Lead-only removal | Service + tools + live | Pass |
 | FR-20 Lead-only disband | Service + tools + live | Pass |
-| FR-21 Bounded message retention | Messages + service | Pass |
+| FR-21 Bounded message retention | Messages + service | Pass — terminal history capped by `maxMessages`; per-target queued mail capped at `maxMessages` with loud `MESSAGE_QUEUE_FULL` refusal, never silent drops (#30) |
 | FR-22 Message inspection/recovery | Tools + service | Pass |
 | FR-23 Event ordering guard | Service | Pass |
 | FR-24 Stale generation rejection | Task board + service | Pass |
@@ -319,7 +352,7 @@ cannot be tripped live; automated tests cover the guard.
 | NFR-1 Typecheck | `bun run typecheck` | Pass |
 | NFR-2 No-network unit tests | `bun test` | Pass |
 | NFR-3 Runtime seam | FakeRuntime | Pass |
-| NFR-4 Failure does not corrupt roster | Service failure paths + hydration tests | Pass |
+| NFR-4 Failure does not corrupt roster | Service failure paths + hydration tests | Pass — cleanup-first deletes; lead-missing paths interrupt/clean members before record deletion and retain the record on cleanup failure (#34) |
 | NFR-5 Plain JSON storage | Store normalization | Pass |
 | NFR-6 Model-visible tool errors | Tools `fail()` | Pass |
 | NFR-7 Permission rejection propagates | Tools `assertPermission` | Pass |
@@ -348,40 +381,13 @@ Use a scratch project and a cheap model.
 8. Restart the server, call `team_list`, and verify members show inactive and tasks persist.
 9. Every `team_task_update` must pass the task’s `generation` and current `revision`.
 
-### 3.5 Improvement eval and predicate-wait live check (2026-12-09)
-
-`scripts/eval.ts` (`bun run eval`) runs scenarios in throwaway scratch projects under `/tmp/opencode`, once per arm (native subagent vs Agent Teams), with `opencode run --standalone --auto` on `opencode-go/deepseek-v4.1-flash`, and scores required-content checks. Single sample per cell; tasks are intentionally tiny, so wall-clock ratios measure coordination overhead, not steady-state throughput.
-
-| Scenario | Arm | Score | Seconds |
-|---|---|---|---|
-| single-lookup | team | 1.00 | 9.8 |
-| parallel-research | team | 1.00 | 61.2 |
-| parallel-research | native | 1.00 | 29.5 |
-| dependent-chain | team | 1.00 | 79.2 |
-| dependent-chain | native | 1.00 | 46.0 |
-
-All runs exited 0 with full check passes. On these trivial tasks the team arm took ~1.7–2.1× the native wall time, consistent with the coordination-overhead analysis in `docs/13`; it is not a quality regression measurement. The harness `toolEvents` counter is 0 for plain-text `opencode run` output (it only counts JSON event lines), so treat tool-call counts as unavailable in v1.
-
-Targeted live check of the new predicate wait: a scratch run instructed the model to `team_spawn` a `tester` teammate, then `team_wait({until:"member_idle", member:"tester"})`, then `team_list`. The model returned `{"satisfied": true, "timedOut": false, "status": "inactive"}` in one wait call, confirming the predicate arguments work end-to-end against the real plugin.
-
-Real-task validation of 0.4.0 (2026-12-09, scratch Git project, `opencode-go/deepseek-v4.1-flash`): the lead was instructed to delegate everything — an implementer teammate claimed and completed T1 ("Implement multiply with tests": `multiply(a,b)` in `src/calc.ts` plus `tests/calc.test.ts`), then a verifier teammate was reassigned T2 (blockedBy T1) and woke on assignment, independently re-read the files, ran `bun test`, and probed 22 edge cases before completing T2. The lead used one `team_wait({until:"all_tasks_completed"})` call and summarized correctly. Independent re-check after the run: `bun test` = 10 pass / 0 fail (27 assertions); only `src/calc.ts` modified and `tests/` added. Observed wart: each teammate's auto-report plus its `team_send` result delivered duplicate completion messages to the lead, costing two extra no-action lead turns — the known duplication upstream spawn-notify suppression would fix (see `docs/13`).
-
-### 3.6 Heavy research validation (2026-12-09)
-
-Two 3-teammate heavy research runs (separate standalone servers in parallel, `opencode-go/deepseek-v4.1-flash`):
-
-- **Task A — architecture audit of this repo: success.** Three auditors produced `notes/service.md` (1,938 words), `notes/storage.md` (2,629), and `notes/surface.md` (2,907); the lead synthesized `RESEARCH.md`. Independent verification: all 66 path:line citations resolve to existing files/lines. The audit surfaced real issues beyond the known list, notably: `spawn` holds the team lock across unbounded runtime I/O (`src/service.ts:267`, `src/sync.ts:11`); restart `hydrate` marks members `inactive` unconditionally (`src/service.ts:193-197`), which the new `all_idle` predicate then trusts; the result-schema gate is not coupled to the specific task/revision (`src/service.ts:1381`); and TUI selection is a positional index over a re-sorted roster (`src/tui.tsx`).
-- **Task B — web research (DSH / Claude Code teams / failure science): partial.** All three researchers delivered URL-dense notes (~8,000 words total) within ~5 minutes, but the lead never synthesized `COMPARISON.md`: its `all_tasks_completed` predicate waits (600s requested, clamped to 300s) repeated until the outer 1,500s timeout killed the run (exit 124). The board state was not recoverable after the kill, so the exact reason the predicate never satisfied is unproven; the likely cause is a task whose deliverable was written but not marked complete — completion is honor-system, and there is no artifact-based fallback. A separate single-agent recovery run synthesized `COMPARISON.md` (3,063 words) from the notes.
-
-Takeaways: parallel research production is strong (both tasks produced thousands of cited words in minutes), but the coordination tail is the weak point — a lead waiting on `all_tasks_completed` needs a timeout recovery path (check the board, nudge the owner, synthesize from artifacts), and stale ownership visibility (P1 in `docs/13`) would have diagnosed Task B live.
-
 ---
 
 ## 6. Known gaps
 
 - The cost guard cannot trip live because the test provider reports `$0`; automated coverage exists.
-- Long-roster TUI scrolling remains manual QA.
-- No multi-process test (out of scope).
+- TUI dialog flows (including long-roster scrolling) are covered by render/interaction tests in the @opentui test renderer (#31); real-terminal appearance still warrants periodic manual QA.
+- Multi-process use is unsupported (ADR 0011); a characterization test pins the whole-record last-writer-wins lost update.
 - `team_wait` still wakes on team-wide activity (not only the caller's inbox); predicate `until` conditions filter *when* a wait returns, not which events wake the waiter.
 - Status is event-driven: `team_list` can show `running` until the next event is delivered. Durable sequences prevent regressions, not lag.
 
@@ -396,4 +402,4 @@ The repository runs this on every push and pull request (`.github/workflows/ci.y
 - run: bun run check
 ```
 
-A second job packs the plugin and asserts that `package/src/index.ts` is present in the tarball. Do not run live model tests in normal CI. Run them as a nightly/manual job with a scratch project and a budget cap.
+A second job packs the plugin and asserts that `package/src/index.ts` is present in the tarball. `bun run check` includes the coverage gate (`scripts/coverage.ts`, baseline in that file; #33). A separate workflow (`.github/workflows/e2e.yml`) installs the pinned `@opencode/cli@2.4.5` and runs the real-server boot test (`scripts/e2e.ts --strict`) on every push/PR; the live model workflow (`--live`, Phase B) is manual-only via workflow dispatch (needs seeded credentials; see the script header) — do not run live model tests in the default CI path.

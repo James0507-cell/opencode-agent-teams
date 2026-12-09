@@ -1,0 +1,4 @@
+# Solid JSX transform for @opentui/solid components (required by upstream
+# for testing and rendering .tsx under Bun; see @opentui/solid README).
+[test]
+preload = ["@opentui/solid/preload"]

@@ -1,0 +1,76 @@
+name: E2E (real server)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-boot:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      # Pinned host binary: @opencode/cli is the OpenCode 2 packaging channel.
+      # Bun blocks lifecycle scripts on global installs, so explicitly trust
+      # the package to run its postinstall (which installs the binary).
+      - name: Install pinned OpenCode 2.4.5
+        run: |
+          bun install -g @opencode/cli@2.4.5
+          bun pm -g trust @opencode/cli
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Assert pinned host version
+        run: |
+          export PATH="$HOME/.bun/bin:$PATH"
+          opencode --version
+          opencode --version | grep -q "2.4.5"
+      # Phase A: real-server boot/RPC/storage wiring, no model. Fails if host
+      # wiring breaks (plugin load, RPC registration, tool registration).
+      - run: bun run e2e -- --strict
+
+  e2e-live:
+    # Phase B (full model workflow) is manual-only: it needs model
+    # credentials and costs real tokens. Run via Actions > E2E > Run workflow.
+    # Requires repo secrets OPENCODE_E2E_AUTH_JSON_CONTENT (auth.json contents)
+    # and optionally OPENCODE_E2E_MODEL (defaults below). Verified locally via
+    # the OPENCODE_E2E_SEED_DB path; the secret auth.json path is best-effort.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Install pinned OpenCode 2.4.5
+        run: |
+          bun install -g @opencode/cli@2.4.5
+          bun pm -g trust @opencode/cli
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Seed model credentials
+        env:
+          OPENCODE_E2E_AUTH_JSON_CONTENT: ${{ secrets.OPENCODE_E2E_AUTH_JSON_CONTENT }}
+        run: |
+          if [ -z "$OPENCODE_E2E_AUTH_JSON_CONTENT" ]; then
+            echo "::error::OPENCODE_E2E_AUTH_JSON_CONTENT secret is not set; cannot run live phase."
+            exit 1
+          fi
+          printf '%s' "$OPENCODE_E2E_AUTH_JSON_CONTENT" > "$RUNNER_TEMP/auth.json"
+          echo "OPENCODE_E2E_AUTH_JSON=$RUNNER_TEMP/auth.json" >> "$GITHUB_ENV"
+      - name: Run live workflow (Phase B)
+        env:
+          OPENCODE_E2E_MODEL: ${{ vars.OPENCODE_E2E_MODEL || 'opencode-go/deepseek-v4.1-flash' }}
+        run: bun run e2e -- --strict --live

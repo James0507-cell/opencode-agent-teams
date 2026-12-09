@@ -100,7 +100,7 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
 - RPC state and control handlers are unit-tested.
-- The dialog was opened in a real terminal (tmux, 170×48) on a session with a finished teammate: centered layout, roster/stats rendering, the `s` message flow (close → prompt → send → reopen with the message count incremented), and `q`/`esc` close plus reopen were exercised live. Long-team scrolling remains manual QA.
+- The dialog was opened in a real terminal (tmux, 170×48) on a session with a finished teammate: centered layout, roster/stats rendering, the `s` message flow (close → prompt → send → reopen with the message count incremented), and `q`/`esc` close plus reopen were exercised live. Long-team scrolling is now covered by `tests/tui-render.test.ts` (rendered at a height that fits the bounded scrollbox).
 - Flicker check: two captures of an idle dialog 6 seconds apart (three polls) were byte-identical in the dialog lines, including the fixed-width `updated HH:MM:SS` clock.
 
 ## 5. Limitations
@@ -111,5 +111,5 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 - The TUI shows retained message counts only.
 - A remote server may host multiple locations; the dialog passes the root session's location with every RPC call.
 - The control RPC methods assert configured `team` permissions when the host permission handler is injected, but the RPC host has no caller identity: under the default allow policy, anyone with server access who knows a `teamID` (the lead session ID, broadcast in summaries) can act as lead. Confirmations are a UI safeguard, and server access remains the authorization boundary.
-- Interrupt, remove, disband, and message flows close the dialog for their nested host dialogs and reopen it in a `finally` (including on RPC failure, with the error toast shown over the reopened dialog); selection is preserved across the remount. Closing with `q`/`esc` works even while an action is busy and suppresses the reopen. The selected member row is scrolled into view on navigation. Nested-flow reopen/confirm/scroll behavior needs live-terminal QA (no Solid render harness in tests).
+- Interrupt, remove, disband, and message flows close the dialog for their nested host dialogs and reopen it in a `finally` (including on RPC failure, with the error toast shown over the reopened dialog); selection is preserved across the remount. Closing with `q`/`esc` works even while an action is busy and suppresses the reopen. The selected member row is scrolled into view on navigation. Nested-flow reopen/confirm/scroll behavior is covered by render/interaction tests in the @opentui test renderer (`tests/tui-render.test.ts`, #31); real-terminal appearance still benefits from periodic manual QA.
 - Suppressing TUI entry points when `enabled: false` depends on the host propagating plugin options to the TUI part (`context.options`); the server part is disabled regardless, so worst case the dialog opens and reports RPC unavailable.
