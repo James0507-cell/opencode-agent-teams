@@ -2210,8 +2210,131 @@ describe("team service", () => {
     }
 
     const after = await store.get("ses_lead");
-    expect(after?.members[0]?.status).toBe("inactive");
+    // Unknown is not idle: with no session evidence the stored status is
+    // preserved instead of guessing the member finished.
+    expect(after?.members[0]?.status).toBe("running");
     expect(after?.members[0]?.removedAt).toBeUndefined();
+  });
+
+  test("hydrate keeps a busy member running so all_idle does not falsely satisfy", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.sessions.set(reviewer.member.sessionID, {
+      ...runtime.sessions.get(reviewer.member.sessionID)!,
+      time: { busy: 2000, idle: 1000 },
+    });
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    expect((await store.get("ses_lead"))?.members[0]?.status).toBe("running");
+    const waiting = await restarted.wait("ses_lead", {
+      timeoutMs: 1_000,
+      until: "all_idle",
+    });
+    expect(waiting.satisfied).toBe(false);
+    expect(waiting.timedOut).toBe(true);
+  });
+
+  test("hydrate restores failed and inactive states from session data", async () => {
+    const { runtime, store, service } = setup(4);
+    const failed = await service.spawn("ses_lead", {
+      name: "failed",
+      task: "Fail",
+    });
+    const finished = await service.spawn("ses_lead", {
+      name: "finished",
+      task: "Finish",
+    });
+    const stale = await service.spawn("ses_lead", {
+      name: "stale",
+      task: "Stale outcome",
+    });
+
+    runtime.sessions.set(failed.member.sessionID, {
+      ...runtime.sessions.get(failed.member.sessionID)!,
+      outcome: "failed",
+      time: { busy: 100, idle: 200 },
+    });
+    runtime.sessions.set(finished.member.sessionID, {
+      ...runtime.sessions.get(finished.member.sessionID)!,
+      outcome: "succeeded",
+      time: { busy: 100, idle: 200 },
+    });
+    // No timestamps: a possibly stale outcome must not demote a running member.
+    runtime.sessions.set(stale.member.sessionID, {
+      ...runtime.sessions.get(stale.member.sessionID)!,
+      outcome: "succeeded",
+    });
+
+    const team = await store.get("ses_lead");
+    team!.members.find((member) => member.name === "finished")!.lastError =
+      "old error";
+    await store.put(team!);
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    const after = await store.get("ses_lead");
+    expect(
+      after?.members.find((member) => member.name === "failed")?.status,
+    ).toBe("failed");
+    const finishedMember = after?.members.find(
+      (member) => member.name === "finished",
+    );
+    expect(finishedMember?.status).toBe("inactive");
+    expect(finishedMember?.lastError).toBeUndefined();
+    expect(
+      after?.members.find((member) => member.name === "stale")?.status,
+    ).toBe("running");
+  });
+
+  test("hydrate keeps a budget-failed member failed even when its session is busy", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    await service.handleEvent({
+      type: "session.usage.updated",
+      created: 200,
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0.02,
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    });
+    runtime.sessions.get(reviewer.member.sessionID)!.cost = 0.02;
+    runtime.sessions.get(reviewer.member.sessionID)!.time = {
+      busy: 20,
+      idle: 10,
+    };
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberCostUsd: 0.01 },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.status).toBe("failed");
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.lastError).toContain("Cost cap exceeded");
   });
 
   test("removes team storage when the lead session is deleted", async () => {

@@ -20,7 +20,7 @@ import {
 } from "./store";
 import { delay, sharedTeamLocks, sharedTeamNotifier, type TeamNotifier } from "./sync";
 import { pruneMessages } from "./messages";
-import type { TeamRuntime } from "./runtime";
+import type { RuntimeSession, TeamRuntime } from "./runtime";
 import {
   optionalBoolean,
   optionalEnum,
@@ -181,18 +181,20 @@ export class TeamService {
           "[agent-teams] could not verify teammate session",
           member.sessionID,
         );
+        // No evidence about the session: leave the stored status alone
+        // rather than reporting a possibly busy member as idle.
+        continue;
       }
       if (check.missing) {
         this.markMemberRemoved(team, member);
         dirty = true;
         continue;
       }
-      if (check.session && this.applyUsage(member, check.session)) {
+      if (!check.session) continue;
+      if (this.applyUsage(member, check.session)) {
         dirty = true;
       }
-      if (member.status === "starting" || member.status === "running") {
-        member.status = "inactive";
-        member.updatedAt = this.now();
+      if (this.reconcileStatusFromSession(member, check.session)) {
         dirty = true;
       }
     }
@@ -1743,51 +1745,7 @@ export class TeamService {
         const session = check.session;
         if (!session) continue;
         if (this.applyUsage(member, session)) dirty = true;
-        // A budget-failed member keeps its status/error through resync too.
-        if (member.budgetExceeded === true && this.isOverBudget(member)) {
-          continue;
-        }
-        const hasTime =
-          session.time?.busy !== undefined || session.time?.idle !== undefined;
-        const busy =
-          session.time?.busy !== undefined &&
-          (session.time.idle === undefined ||
-            session.time.busy > session.time.idle);
-
-        if (busy) {
-          if (member.status !== "running") {
-            member.status = "running";
-            member.updatedAt = this.now();
-            dirty = true;
-          }
-          if (member.lastError) {
-            member.lastError = undefined;
-            dirty = true;
-          }
-        } else if (
-          !hasTime &&
-          (member.status === "running" || member.status === "starting")
-        ) {
-          // No timestamp to prove the session is idle; do not trust a possibly
-          // stale outcome over the current running status.
-          continue;
-        } else if (session.outcome === "failed") {
-          if (member.status !== "failed") {
-            member.status = "failed";
-            member.updatedAt = this.now();
-            dirty = true;
-          }
-        } else if (session.outcome) {
-          if (member.status !== "inactive") {
-            member.status = "inactive";
-            member.updatedAt = this.now();
-            dirty = true;
-          }
-          if (member.lastError) {
-            member.lastError = undefined;
-            dirty = true;
-          }
-        }
+        if (this.reconcileStatusFromSession(member, session)) dirty = true;
       }
 
       if (dirty) {
@@ -2082,6 +2040,65 @@ export class TeamService {
         "The calling session is not an active member of this team.",
       );
     }
+  }
+
+  /**
+   * Reconcile a member's stored status with its session snapshot (used by
+   * both restart hydration and event-stream resync). Only session evidence
+   * changes status: a busy timestamp keeps the member `running`, an explicit
+   * failed/succeeded/interrupted outcome maps to `failed`/`inactive`, and
+   * with no timestamp at all a `starting`/`running` member is left unchanged
+   * rather than reported idle on a guess. A budget-failed member keeps its
+   * status and cap error while it is still over budget.
+   */
+  private reconcileStatusFromSession(
+    member: TeamMember,
+    session: RuntimeSession,
+  ): boolean {
+    if (member.budgetExceeded === true && this.isOverBudget(member)) {
+      return false;
+    }
+    let dirty = false;
+    const hasTime =
+      session.time?.busy !== undefined || session.time?.idle !== undefined;
+    const busy =
+      session.time?.busy !== undefined &&
+      (session.time.idle === undefined || session.time.busy > session.time.idle);
+
+    if (busy) {
+      if (member.status !== "running") {
+        member.status = "running";
+        member.updatedAt = this.now();
+        dirty = true;
+      }
+      if (member.lastError) {
+        member.lastError = undefined;
+        dirty = true;
+      }
+    } else if (
+      !hasTime &&
+      (member.status === "running" || member.status === "starting")
+    ) {
+      // No timestamp to prove the session is idle; do not trust a possibly
+      // stale outcome over the current running status.
+    } else if (session.outcome === "failed") {
+      if (member.status !== "failed") {
+        member.status = "failed";
+        member.updatedAt = this.now();
+        dirty = true;
+      }
+    } else if (session.outcome) {
+      if (member.status !== "inactive") {
+        member.status = "inactive";
+        member.updatedAt = this.now();
+        dirty = true;
+      }
+      if (member.lastError) {
+        member.lastError = undefined;
+        dirty = true;
+      }
+    }
+    return dirty;
   }
 
   /** Refresh a member's cached cost/tokens from session info and re-arm the cap. */
