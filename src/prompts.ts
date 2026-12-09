@@ -34,7 +34,8 @@ Your session: ${member.sessionID}
 ${
   member.worktree
     ? `Workspace: isolated Git worktree
-Your worktree: ${member.worktree}
+Your worktree: ${member.worktree}${member.worktreeBranch ? `
+Your branch: ${member.worktreeBranch}` : ""}
 The lead and other teammates work in a different checkout${team.location ? ` (${team.location})` : ""}; uncommitted changes are not shared. Commit your work before reporting completion.`
     : "Shared workspace: yes"
 }

@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config";
-import { TeamService, waitSatisfied } from "../src/service";
+import { TeamService, waitSatisfied, worktreeName } from "../src/service";
 import { MemoryTeamStore, PluginStorageTeamStore, createTeamRecord } from "../src/store";
 import { TeamError, type TeamConfig } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
@@ -3070,7 +3070,7 @@ describe("team service", () => {
   });
 
   test("reports worktree removal failures during disband", async () => {
-    const { runtime, service } = setup();
+    const { runtime, store, service } = setup();
     const one = await service.spawn("ses_lead", {
       name: "one",
       task: "One",
@@ -3092,6 +3092,11 @@ describe("team service", () => {
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toContain(one.member.name);
     expect(result.errors[0]).toContain("simulated worktree remove failure");
+    // Cleanup failed, so the record survives for a retry.
+    expect(await store.get("ses_lead")).toBeDefined();
+    const retry = await service.disband("ses_lead", { removeWorktrees: true });
+    expect(retry.errors).toEqual([]);
+    expect(await store.get("ses_lead")).toBeUndefined();
   });
 
   test("deletes child sessions only when disband requests it", async () => {
@@ -3129,6 +3134,125 @@ describe("team service", () => {
     expect(result.errors).toEqual([]);
     expect(runtime.removedSessions.filter((id) => id === one.member.sessionID)).toHaveLength(1);
     expect(runtime.removedSessions).toContain(two.member.sessionID);
+  });
+
+  test("disband cleans up before deleting the record and stays retryable", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", { name: "one", task: "One" });
+    await service.spawn("ses_lead", { name: "two", task: "Two" });
+    runtime.failNextRemoveSession = true;
+
+    const first = await service.disband("ses_lead", { deleteSessions: true });
+    expect(first.errors).toHaveLength(1);
+    expect(first.deletedSessions.sort()).toEqual(["two"]);
+    // Record (the cleanup inventory) survives the failed cleanup.
+    expect(await store.get("ses_lead")).toBeDefined();
+
+    const retry = await service.disband("ses_lead", { deleteSessions: true });
+    expect(retry.errors).toEqual([]);
+    expect(retry.deletedSessions.sort()).toEqual(["one", "two"]);
+    expect(await store.get("ses_lead")).toBeUndefined();
+  });
+
+  test("disband deletes removed members' kept sessions too", async () => {
+    const { runtime, service } = setup();
+    const one = await service.spawn("ses_lead", { name: "one", task: "One" });
+    await service.spawn("ses_lead", { name: "two", task: "Two" });
+    await service.removeMember("ses_lead", "one");
+
+    const result = await service.disband("ses_lead", { deleteSessions: true });
+    expect(result.deletedSessions.sort()).toEqual(["one", "two"]);
+    expect(runtime.removedSessions).toContain(one.member.sessionID);
+    expect(result.errors).toEqual([]);
+  });
+
+  test("a failed session deletion on remove can be retried", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.failNextRemoveSession = true;
+
+    const removed = await service.removeMember("ses_lead", "reviewer", {
+      deleteSession: true,
+    });
+    expect(removed.sessionDeleteError).toBeDefined();
+    const pending = (await store.get("ses_lead"))?.members[0];
+    expect(pending?.status).toBe("removed");
+    expect(pending?.sessionDeletePending).toBe(true);
+    expect(pending?.sessionDeleted).toBeUndefined();
+    expect(runtime.sessions.has(reviewer.member.sessionID)).toBe(true);
+
+    // A bare retry (no flags) honors the recorded pending deletion.
+    const retried = await service.removeMember("ses_lead", "reviewer");
+    expect(retried.sessionDeleteError).toBeUndefined();
+    expect(retried.member.sessionDeleted).toBe(true);
+    const after = (await store.get("ses_lead"))?.members[0];
+    expect(after?.sessionDeleted).toBe(true);
+    expect(after?.sessionDeletePending).toBeUndefined();
+    expect(runtime.removedSessions).toEqual([reviewer.member.sessionID]);
+    expect(runtime.sessions.has(reviewer.member.sessionID)).toBe(false);
+
+    // Nothing left to clean up: a further re-remove is not found.
+    await expect(
+      service.removeMember("ses_lead", "reviewer", { deleteSession: true }),
+    ).rejects.toMatchObject({ code: "MEMBER_NOT_FOUND" });
+  });
+
+  test("worktree spawns record and surface the branch", async () => {
+    const { runtime, service } = setup();
+    const spawned = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+      worktree: true,
+    });
+    const directory = runtime.createdWorktrees[0]!.directory;
+    expect(spawned.member.worktree).toBe(directory);
+    expect(spawned.member.worktreeBranch).toBe(
+      `wt/${runtime.createdWorktrees[0]!.name}`,
+    );
+    const listed = await service.list("ses_lead");
+    expect(listed.members[0]?.worktreeBranch).toBe(spawned.member.worktreeBranch);
+    expect(runtime.prompts[0]?.text).toContain(
+      `Your branch: ${spawned.member.worktreeBranch}`,
+    );
+  });
+
+  test("worktree names are injective for sanitisation-colliding names", () => {
+    const team = createTeamRecord("ses_lead", "T", 1, "gen-1");
+    expect(worktreeName(team, "a-b")).not.toBe(worktreeName(team, "a--b"));
+    expect(worktreeName(team, "a-b")).toBe(worktreeName(team, "a-b"));
+    expect(worktreeName(team, "reviewer")).toMatch(/^agent-teams-.*-h[0-9a-f]{8}$/);
+  });
+
+  test("equivalent location spellings match (trailing slash)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const leadService = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+      location: "/project/lead/",
+    });
+    const reviewer = await leadService.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+      worktree: true,
+    });
+    const worktree = reviewer.member.worktree!;
+    const memberService = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      newGeneration: () => "gen-2",
+      location: `${worktree}/`,
+    });
+    const summary = await memberService.list(reviewer.member.sessionID);
+    expect(summary.members[0]?.worktree).toBe(worktree);
   });
 
   test("hydrate reconciles missing sessions, releases tasks, and prunes messages", async () => {

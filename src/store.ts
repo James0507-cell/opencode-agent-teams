@@ -199,6 +199,13 @@ function normalizeMember(value: unknown, now: number): TeamMember | undefined {
     ...(resultSchema ? { resultSchema } : {}),
     ...(storedResult ? { storedResult } : {}),
     ...(worktree ? { worktree } : {}),
+    ...(asString(member.worktreeBranch)
+      ? { worktreeBranch: asString(member.worktreeBranch) }
+      : {}),
+    ...(member.sessionDeleted === true ? { sessionDeleted: true } : {}),
+    ...(member.sessionDeletePending === true
+      ? { sessionDeletePending: true }
+      : {}),
     ...(member.seededContext === true ? { seededContext: true } : {}),
     ...(member.seededContext === true &&
     contextSeedChars !== undefined &&

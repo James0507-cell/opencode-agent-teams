@@ -42,6 +42,7 @@ const TeamStateMemberSchema = Schema.Struct({
   descriptionTruncated: Schema.optionalKey(Schema.Boolean),
   cost: Schema.optionalKey(Schema.Number),
   worktree: Schema.optionalKey(Schema.String),
+  worktreeBranch: Schema.optionalKey(Schema.String),
   budgetExceeded: Schema.optionalKey(Schema.Boolean),
 });
 

@@ -48,6 +48,7 @@ export interface TeamStateMember {
   readonly descriptionTruncated?: boolean;
   readonly cost?: number;
   readonly worktree?: string;
+  readonly worktreeBranch?: string;
   readonly budgetExceeded?: boolean;
 }
 
@@ -178,6 +179,9 @@ export function projectTeamState(
         ...(description.truncated ? { descriptionTruncated: true } : {}),
         ...(member.cost !== undefined ? { cost: member.cost } : {}),
         ...(member.worktree ? { worktree: member.worktree } : {}),
+        ...(member.worktreeBranch
+          ? { worktreeBranch: member.worktreeBranch }
+          : {}),
         ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
       };
     });

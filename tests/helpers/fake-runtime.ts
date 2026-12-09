@@ -33,6 +33,7 @@ export class FakeRuntime implements TeamRuntime {
   failNextInterrupt = false;
   failNextWorktreeCreate = false;
   failNextWorktreeRemove = false;
+  failNextRemoveSession = false;
   failSessionGet = false;
   interruptResult = true;
   promptGate?: Promise<void>;
@@ -145,6 +146,10 @@ export class FakeRuntime implements TeamRuntime {
   }
 
   async removeSession(sessionID: string): Promise<void> {
+    if (this.failNextRemoveSession) {
+      this.failNextRemoveSession = false;
+      throw new Error("simulated session removal failure");
+    }
     this.removedSessions.push(sessionID);
     this.sessions.delete(sessionID);
   }
@@ -152,7 +157,7 @@ export class FakeRuntime implements TeamRuntime {
   async createWorktree(
     name: string,
     signal?: AbortSignal,
-  ): Promise<{ directory: string }> {
+  ): Promise<{ directory: string; branch: string }> {
     if (this.failNextWorktreeCreate) {
       this.failNextWorktreeCreate = false;
       throw new Error("simulated worktree create failure");
@@ -161,7 +166,7 @@ export class FakeRuntime implements TeamRuntime {
     const directory = `/tmp/agent-teams-worktrees/${name}-${this.nextWorktree}`;
     this.nextWorktree += 1;
     this.createdWorktrees.push({ name, directory });
-    return { directory };
+    return { directory, branch: `wt/${name}` };
   }
 
   async removeWorktree(

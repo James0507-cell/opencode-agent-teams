@@ -101,6 +101,12 @@ export interface TeamMember {
   };
   /** Directory of the isolated Git worktree, when spawned with `worktree: true`. */
   worktree?: string;
+  /** Git branch of the isolated worktree, when the host reports one at creation. */
+  worktreeBranch?: string;
+  /** True once a requested child-session deletion has succeeded. */
+  sessionDeleted?: boolean;
+  /** A requested child-session deletion is still owed (retryable via team_remove/disband). */
+  sessionDeletePending?: boolean;
   /** True when the assignment included an excerpt of the lead's conversation. */
   seededContext?: boolean;
   /** Characters of parent conversation text included in the assignment. */
@@ -249,6 +255,7 @@ export interface TeamSummary {
     hasResultSchema?: boolean;
     hasStoredResult?: boolean;
     worktree?: string;
+    worktreeBranch?: string;
     seededContext?: boolean;
     contextSeedChars?: number;
   }>;
