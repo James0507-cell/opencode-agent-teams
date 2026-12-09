@@ -1,8 +1,11 @@
 /**
- * Read-only Agent Teams panel for the OpenCode TUI.
+ * Agent Teams centered dialog for the OpenCode TUI.
  *
- * The panel asks the server part for a compact team DTO over RPC. It never
- * reads plugin storage and never mutates a team.
+ * The `/agent-teams` command opens a centered, xlarge dialog over the
+ * session. The dialog asks the server part for a compact team DTO over
+ * RPC; it never reads plugin storage directly. Controls go through the
+ * same RPC surface, and nested select/prompt dialogs replace this dialog
+ * (which reopens afterwards).
  */
 import { Plugin } from "@opencode/plugin/tui";
 import type { ResolvedTheme } from "@opencode/theme/tui";
@@ -11,7 +14,6 @@ import {
   Show,
   createEffect,
   createSignal,
-  on,
   onCleanup,
   onMount,
 } from "solid-js";
@@ -23,7 +25,6 @@ import {
 import type { TeamState, TeamStateMember, TeamStateTask } from "./state";
 import { errorText, looksUnavailable } from "./tui-error";
 
-const PANEL_NAME = "agent-teams";
 const REFRESH_MS = 2_000;
 const EVENT_REFRESH_DEBOUNCE_MS = 150;
 
@@ -32,7 +33,7 @@ type LoadResult =
   | { status: "ready"; output: TeamStateOutput }
   | { status: "error"; message: string; unavailable: boolean };
 
-interface TeamPanelActions {
+interface TeamDialogActions {
   interrupt(
     sessionID: string,
     name: string,
@@ -148,6 +149,34 @@ function taskLabel(task: TeamStateTask): string {
   }
 }
 
+function statusGlyph(member: TeamStateMember): string {
+  switch (member.status) {
+    case "running":
+      return "●";
+    case "starting":
+      return "◐";
+    case "failed":
+      return "✕";
+    case "removed":
+      return "✕";
+    default:
+      return "○";
+  }
+}
+
+function taskGlyph(task: TeamStateTask): string {
+  switch (task.status) {
+    case "in_progress":
+      return "▸";
+    case "completed":
+      return "✓";
+    case "deleted":
+      return "✕";
+    default:
+      return "○";
+  }
+}
+
 function costLabel(cost: number | undefined): string | undefined {
   if (cost === undefined) return undefined;
   return cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
@@ -161,9 +190,25 @@ function MemberRow(props: {
   const member = () => props.member;
   const cost = () => costLabel(member().cost);
   return (
-    <box flexDirection="row" width="100%" gap={0}>
-      <text fg={memberColor(props.theme, member())}>
-        {statusLabel(member()).padEnd(8)}
+    <box
+      flexDirection="row"
+      width="100%"
+      paddingLeft={1}
+      paddingRight={1}
+      backgroundColor={
+        props.selected ? props.theme.background.raised.base : undefined
+      }
+    >
+      <text fg={memberColor(props.theme, member())} width={2}>
+        {statusGlyph(member())}
+      </text>
+      <text
+        fg={memberColor(props.theme, member())}
+        width={10}
+        wrapMode="none"
+        truncate
+      >
+        {statusLabel(member())}
       </text>
       <text
         fg={
@@ -171,21 +216,33 @@ function MemberRow(props: {
             ? props.theme.text.feedback.info.base
             : props.theme.text.base
         }
+        width={20}
+        wrapMode="none"
+        truncate
       >
-        {props.selected ? "▸ " : "  "}
-        {member().name}
+        <b>{member().name}</b>
       </text>
-      <text fg={props.theme.text.muted}>
-        {"  "}
+      <text
+        fg={props.theme.text.muted}
+        flexGrow={1}
+        flexShrink={1}
+        wrapMode="none"
+        truncate
+      >
         {member().agent}
-        {cost() ? `  ${cost()}` : ""}
+        {member().worktree ? " · worktree" : ""}
       </text>
       <Show when={member().budgetExceeded}>
-        <text fg={props.theme.text.feedback.error.base}>{"  BUDGET"}</text>
+        <text fg={props.theme.text.feedback.error.base}>{"BUDGET  "}</text>
       </Show>
-      <Show when={member().worktree}>
-        <text fg={props.theme.text.muted}>{"  worktree"}</text>
-      </Show>
+      <text
+        fg={props.theme.text.muted}
+        width={9}
+        wrapMode="none"
+        truncate
+      >
+        {cost() ?? ""}
+      </text>
     </box>
   );
 }
@@ -196,19 +253,70 @@ function TaskRow(props: {
 }) {
   const task = () => props.task;
   return (
-    <box flexDirection="row" width="100%" gap={0}>
-      <text fg={taskColor(props.theme, task())}>{taskLabel(task())}</text>
-      <text fg={props.theme.text.muted}> {task().id} </text>
-      <text fg={props.theme.text.base} flexShrink={1}>
+    <box flexDirection="row" width="100%" paddingLeft={1} paddingRight={1}>
+      <text fg={taskColor(props.theme, task())} width={2}>
+        {taskGlyph(task())}
+      </text>
+      <text
+        fg={taskColor(props.theme, task())}
+        width={10}
+        wrapMode="none"
+        truncate
+      >
+        {taskLabel(task()).trim()}
+      </text>
+      <text
+        fg={props.theme.text.muted}
+        width={10}
+        wrapMode="none"
+        truncate
+      >
+        {task().id}
+      </text>
+      <text
+        fg={props.theme.text.base}
+        flexGrow={1}
+        flexShrink={1}
+        wrapMode="none"
+        truncate
+      >
         {task().subject}
       </text>
-      <text fg={props.theme.text.muted}>
-        {task().owner ? `  @${task().owner}` : "  @unassigned"}
-        {task().blockedByCount > 0
-          ? `  blocked:${task().blockedByCount}`
-          : ""}
+      <text fg={props.theme.text.muted} wrapMode="none" truncate>
+        {task().owner ? `@${task().owner}` : "@unassigned"}
+        {task().blockedByCount > 0 ? ` · blocked:${task().blockedByCount}` : ""}
       </text>
     </box>
+  );
+}
+
+function SectionHeader(props: {
+  title: string;
+  count?: string;
+  theme: ResolvedTheme;
+}) {
+  return (
+    <box flexDirection="row" width="100%" marginTop={1} marginBottom={0}>
+      <text fg={props.theme.text.feedback.info.base}>{"▎"}</text>
+      <text fg={props.theme.text.muted}>
+        <b>{props.title}</b>
+      </text>
+      <Show when={props.count}>
+        <text fg={props.theme.text.faint}>{"  "}{props.count}</text>
+      </Show>
+    </box>
+  );
+}
+
+function Divider(props: { theme: ResolvedTheme }) {
+  return (
+    <box
+      width="100%"
+      height={1}
+      marginTop={1}
+      marginBottom={1}
+      backgroundColor={props.theme.border.base}
+    />
   );
 }
 
@@ -218,7 +326,6 @@ function TeamBody(props: {
   refreshedAt: number | undefined;
   refreshing: boolean;
   selected: number;
-  focused: boolean;
 }) {
   const state = () => props.state;
   const hiddenMembers = () =>
@@ -233,39 +340,85 @@ function TeamBody(props: {
     props.refreshedAt
       ? new Date(props.refreshedAt).toLocaleTimeString()
       : "not yet";
+  // The host dialog sizes to content; bound the scroll area so long
+  // rosters/boards stay on screen instead of stretching the dialog.
+  const scrollHeight = () => {
+    const rows =
+      state().members.length +
+      state().tasks.length +
+      state().warnings.length +
+      4;
+    return Math.max(6, Math.min(24, rows));
+  };
 
   return (
-    <box flexDirection="column" width="100%" height="100%" gap={0}>
-      <box flexDirection="row" width="100%" gap={0}>
-        <text fg={props.theme.text.base}>
-          <b>{state().title}</b>
-        </text>
-        <text fg={props.theme.text.muted}>
-          {"  gen "}
-          {state().generation}
+    <box flexDirection="column" width="100%" gap={0}>
+      <box
+        flexDirection="row"
+        width="100%"
+        justifyContent="space-between"
+        gap={0}
+      >
+        <box flexDirection="row" gap={0}>
+          <text fg={props.theme.text.feedback.info.base}>
+            <b>{"◆ Agent Teams"}</b>
+          </text>
+          <text fg={props.theme.text.base}>
+            {"  "}
+            <b>{state().title}</b>
+          </text>
+          <text fg={props.theme.text.faint}>{"  gen "}{state().generation}</text>
+        </box>
+        <text fg={props.theme.text.faint} wrapMode="none" truncate>
+          {props.refreshing ? "refreshing…" : `updated ${updated()}`}
         </text>
       </box>
-      <text fg={props.theme.text.muted} width="100%" wrapMode="none" truncate>
-        members {limit()} running · tasks {state().taskCounts.pending} todo /{" "}
-        {state().taskCounts.in_progress} doing / {state().taskCounts.completed}{" "}
-        done · messages {messageCount(state())}
-      </text>
-      <text fg={props.theme.text.muted} width="100%" wrapMode="none" truncate>
-        {props.focused
-          ? "↑↓ select · i interrupt · x remove · s message · d disband · r refresh · f full · q close"
-          : "Focus the panel to use controls"}
-      </text>
+
+      <Divider theme={props.theme} />
+
+      <box flexDirection="row" width="100%" gap={0}>
+        <text fg={props.theme.text.muted}>{"MEMBERS  "}</text>
+        <text fg={props.theme.text.feedback.success.base}>{limit()}</text>
+        <text fg={props.theme.text.muted}>{" running    "}</text>
+        <text fg={props.theme.text.muted}>{"TASKS  "}</text>
+        <text fg={props.theme.text.feedback.info.base}>
+          {String(state().taskCounts.in_progress)}
+        </text>
+        <text fg={props.theme.text.muted}>{" doing · "}</text>
+        <text fg={props.theme.text.base}>{String(state().taskCounts.pending)}</text>
+        <text fg={props.theme.text.muted}>{" todo · "}</text>
+        <text fg={props.theme.text.feedback.success.base}>
+          {String(state().taskCounts.completed)}
+        </text>
+        <text fg={props.theme.text.muted}>{" done    "}</text>
+        <text fg={props.theme.text.muted}>{"MESSAGES  "}</text>
+        <text
+          fg={
+            state().messageCounts.queued > 0
+              ? props.theme.text.feedback.warning.base
+              : props.theme.text.base
+          }
+        >
+          {String(messageCount(state()))}
+        </text>
+        <Show when={state().messageCounts.queued > 0}>
+          <text fg={props.theme.text.feedback.warning.base}>
+            {" (" + state().messageCounts.queued + " queued)"}
+          </text>
+        </Show>
+      </box>
+
       <scrollbox
-        flexGrow={1}
+        height={scrollHeight()}
         width="100%"
         stickyScroll={true}
         stickyStart="top"
       >
-      <text fg={props.theme.text.muted} width="100%">
-        {" "}
-      </text>
-
-      <text fg={props.theme.text.muted}>Members</text>
+      <SectionHeader
+        title="MEMBERS"
+        count={String(state().memberCount)}
+        theme={props.theme}
+      />
       <Show
         when={state().members.length > 0}
         fallback={<text fg={props.theme.text.muted}>No teammates yet.</text>}
@@ -286,10 +439,11 @@ function TeamBody(props: {
         </text>
       </Show>
 
-      <text fg={props.theme.text.muted} width="100%">
-        {" "}
-      </text>
-      <text fg={props.theme.text.muted}>Tasks</text>
+      <SectionHeader
+        title="TASKS"
+        count={String(state().taskCounts.total)}
+        theme={props.theme}
+      />
       <Show
         when={state().tasks.length > 0}
         fallback={<text fg={props.theme.text.muted}>No tasks yet.</text>}
@@ -305,10 +459,11 @@ function TeamBody(props: {
       </Show>
 
       <Show when={state().warnings.length > 0}>
-        <text fg={props.theme.text.muted} width="100%">
-          {" "}
-        </text>
-        <text fg={props.theme.text.feedback.warning.base}>Write scopes</text>
+        <SectionHeader
+          title="WRITE-SCOPE OVERLAPS"
+          count={String(state().warnings.length)}
+          theme={props.theme}
+        />
         <For each={state().warnings}>
           {(warning) => (
             <text
@@ -330,10 +485,17 @@ function TeamBody(props: {
       </Show>
       </scrollbox>
 
-      <text fg={props.theme.text.muted} width="100%" wrapMode="none" truncate>
-        updated {updated()}
-        {props.refreshing ? " · refreshing…" : " · every 2s"}
-      </text>
+      <Divider theme={props.theme} />
+
+      <box flexDirection="row" width="100%" justifyContent="space-between">
+        <text fg={props.theme.text.muted} wrapMode="none" truncate>
+          <b>↑↓</b> select · <b>i</b> interrupt · <b>x</b> remove · <b>s</b>{" "}
+          message · <b>d</b> disband · <b>r</b> refresh
+        </text>
+        <text fg={props.theme.text.faint} wrapMode="none" truncate>
+          esc / q close · auto-refresh 2s
+        </text>
+      </box>
     </box>
   );
 }
@@ -360,14 +522,26 @@ function EmptyBody(props: {
             const result = props.result as Extract<LoadResult, { status: "ready" }>;
             if (!result.output.found) {
               return (
-                <box flexDirection="column" gap={0}>
+                <box
+                  flexDirection="column"
+                  alignItems="center"
+                  gap={1}
+                  paddingTop={2}
+                  paddingBottom={2}
+                  width="100%"
+                >
+                  <text fg={props.theme.text.feedback.info.base}>{"◆"}</text>
                   <text fg={props.theme.text.base}>
-                    No Agent Teams team for this session.
+                    <b>No team for this session yet</b>
                   </text>
-                  <text fg={props.theme.text.muted} wrapMode="word">
-                    A team is created by team_spawn or team_task_create from the
-                    lead (root) session. Open the panel on that session after the
-                    team exists.
+                  <text
+                    fg={props.theme.text.muted}
+                    wrapMode="word"
+                    width="70%"
+                  >
+                    A team is created by team_spawn or team_task_create from
+                    the lead (root) session. Open this dialog on that session
+                    after the team exists.
                   </text>
                 </box>
               );
@@ -384,11 +558,21 @@ function EmptyBody(props: {
       {(() => {
         const result = props.result as Extract<LoadResult, { status: "error" }>;
         return (
-          <box flexDirection="column" gap={0}>
-            <text fg={props.theme.text.feedback.error.base}>
-              {result.unavailable
-                ? "Agent Teams RPC unavailable."
-                : "Could not read team state."}
+          <box
+            flexDirection="column"
+            alignItems="center"
+            gap={1}
+            paddingTop={2}
+            paddingBottom={2}
+            width="100%"
+          >
+            <text fg={props.theme.text.feedback.error.base}>{"✕"}</text>
+            <text fg={props.theme.text.base}>
+              <b>
+                {result.unavailable
+                  ? "Agent Teams RPC unavailable"
+                  : "Could not read team state"}
+              </b>
             </text>
             <text fg={props.theme.text.muted} wrapMode="word">
               {result.unavailable
@@ -408,19 +592,17 @@ function EmptyBody(props: {
   );
 }
 
-function TeamPanel(props: {
+function TeamDialog(props: {
   sessionID: string;
   theme: ResolvedTheme;
   load: (sessionID: string) => Promise<LoadResult>;
   subscribe: (handler: () => void) => () => void;
-  focused: boolean;
-  focus: () => void;
   close: () => void;
-  toggleFullscreen: () => void;
+  reopen: () => void;
   keymap: PanelKeymap;
   dialog: PanelDialog;
   toast: PanelToast;
-  actions: TeamPanelActions;
+  actions: TeamDialogActions;
 }) {
   const [result, setResult] = createSignal<LoadResult>({ status: "loading" });
   const [refreshedAt, setRefreshedAt] = createSignal<number>();
@@ -432,7 +614,6 @@ function TeamPanel(props: {
   let requestSeq = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let scheduled: ReturnType<typeof setTimeout> | undefined;
-  let active = false;
 
   const toast = (
     message: string,
@@ -574,35 +755,45 @@ function TeamPanel(props: {
           },
         );
       }
+      // Nested dialogs replace this one; close first, reopen (remount +
+      // refresh) when the choice flow finishes or is cancelled.
+      props.close();
       const choice = await props.dialog.select<Choice>({
         title: `Remove ${member.name}`,
         placeholder: "Choose cleanup",
         options,
       });
-      if (!choice) return;
+      if (!choice) {
+        props.reopen();
+        return;
+      }
       await props.actions.remove(props.sessionID, member.name, team.generation, {
         deleteSession: choice === "delete" || choice === "deleteWorktree",
         removeWorktree:
           choice === "removeWorktree" || choice === "deleteWorktree",
       });
-      await refresh();
+      props.reopen();
       toast(`Removed ${member.name}.`, "success");
     });
 
   const sendTo = (target: string) =>
     run("Send", async () => {
+      props.close();
       const text = await props.dialog.prompt({
         title: `Message ${target}`,
         description: "Stored durably before delivery.",
         placeholder: "Message",
       });
-      if (!text?.trim()) return;
+      if (!text?.trim()) {
+        props.reopen();
+        return;
+      }
       const output = await props.actions.send(
         props.sessionID,
         target,
         text.trim(),
       );
-      await refresh();
+      props.reopen();
       toast(
         `Message to ${target} delivered${output.messageID ? ` (${output.messageID})` : ""}.`,
         "success",
@@ -623,6 +814,7 @@ function TeamPanel(props: {
       const team = requireTeam();
       if (!team) return;
       type Choice = "keep" | "sessions" | "all";
+      props.close();
       const choice = await props.dialog.select<Choice>({
         title: "Disband team",
         placeholder: "Choose cleanup",
@@ -644,7 +836,10 @@ function TeamPanel(props: {
           },
         ],
       });
-      if (!choice) return;
+      if (!choice) {
+        props.reopen();
+        return;
+      }
       const output = await props.actions.disband(
         props.sessionID,
         team.generation,
@@ -653,7 +848,7 @@ function TeamPanel(props: {
           removeWorktrees: choice === "all",
         },
       );
-      await refresh();
+      props.reopen();
       const errors = output.errors ?? [];
       toast(
         errors.length > 0
@@ -665,7 +860,7 @@ function TeamPanel(props: {
 
   props.keymap.layer(() => ({
     mode: "global",
-    enabled: () => props.focused && !busy(),
+    enabled: () => !busy(),
     commands: [
       {
         id: "agent-teams.select-up",
@@ -717,15 +912,8 @@ function TeamPanel(props: {
         run: refresh,
       },
       {
-        id: "agent-teams.fullscreen",
-        title: "Toggle fullscreen",
-        group: "Agent Teams",
-        bind: "f",
-        run: () => props.toggleFullscreen(),
-      },
-      {
         id: "agent-teams.close",
-        title: "Close panel",
+        title: "Close dialog",
         group: "Agent Teams",
         bind: "q",
         run: () => props.close(),
@@ -734,8 +922,6 @@ function TeamPanel(props: {
   }));
 
   onMount(() => {
-    active = true;
-    props.focus();
     void refresh();
     timer = setInterval(() => void refresh(), REFRESH_MS);
     const unsubscribe = props.subscribe(scheduleRefresh);
@@ -753,25 +939,13 @@ function TeamPanel(props: {
     if (selected() >= count) setSelected(Math.max(0, count - 1));
   });
 
-  // The host may reuse one panel component when the selected session changes.
-  createEffect(
-    on(
-      () => props.sessionID,
-      () => {
-        setSelected(0);
-        if (active) void refresh();
-      },
-      { defer: true },
-    ),
-  );
-
   return (
     <box
       flexDirection="column"
       width="100%"
-      height="100%"
-      paddingLeft={1}
-      paddingRight={1}
+      paddingLeft={2}
+      paddingRight={2}
+      paddingBottom={1}
       gap={0}
     >
       <Show
@@ -787,7 +961,6 @@ function TeamPanel(props: {
             refreshedAt={refreshedAt()}
             refreshing={refreshing()}
             selected={selectedIndex()}
-            focused={props.focused}
           />
         )}
       </Show>
@@ -804,7 +977,7 @@ export default Plugin.define({
   async setup(context) {
     const resolve = (sessionID: string) => {
       const teamID = context.data.session.root(sessionID);
-      if (!teamID) throw new Error("Could not resolve this panel's root session.");
+      if (!teamID) throw new Error("Could not resolve this dialog's root session.");
       return {
         teamID,
         rpc: context.client.rpc(TeamRpc),
@@ -813,7 +986,7 @@ export default Plugin.define({
       };
     };
 
-    const actions: TeamPanelActions = {
+    const actions: TeamDialogActions = {
       async interrupt(sessionID, name, generation) {
         const { teamID, rpc, location } = resolve(sessionID);
         return rpc.interrupt({ teamID, name, generation }, { location });
@@ -851,44 +1024,43 @@ export default Plugin.define({
       }
     };
 
-    // Panel contributions are additive; name selection happens in ui.panel.
-    const disposePanel = context.ui.slot({
-      append: "session.panel",
-      render: (input) =>
-        input.name !== PANEL_NAME ? null : (
-          <TeamPanel
-            sessionID={input.sessionID}
-            theme={context.theme}
-            load={load}
-            focused={input.focused}
-            focus={input.focus}
-            close={input.close}
-            toggleFullscreen={input.toggleFullscreen}
-            keymap={context.keymap}
-            dialog={context.ui.dialog}
-            toast={context.ui.toast}
-            actions={actions}
-            subscribe={(handler) =>
-              context.data.listen((event) => {
-                // OpenCode 2.4.5 emits session.status/session.idle. Tolerate a
-                // session.updated alias for hosts that add it without changing
-                // this plugin.
-                const type = event.details.type as string;
-                if (
-                  type === "session.status" ||
-                  type === "session.idle" ||
-                  type === "session.updated"
-                ) {
-                  handler();
-                }
-              })
-            }
-          />
-        ),
-    });
+    const subscribe = (handler: () => void) =>
+      context.data.listen((event) => {
+        // OpenCode 2.4.5 emits session.status/session.idle. Tolerate a
+        // session.updated alias for hosts that add it without changing
+        // this plugin.
+        const type = event.details.type as string;
+        if (
+          type === "session.status" ||
+          type === "session.idle" ||
+          type === "session.updated"
+        ) {
+          handler();
+        }
+      });
 
-    // Global command so the panel is reachable from the palette and keymap
-    // without claiming a default keybinding.
+    // Centered dialog over the session. show() resets the presentation to
+    // medium/not-centered, so set the size/centering right after showing.
+    const openDialog = (sessionID: string) => {
+      context.ui.dialog.show(() => (
+        <TeamDialog
+          sessionID={sessionID}
+          theme={context.theme}
+          load={load}
+          subscribe={subscribe}
+          close={() => context.ui.dialog.clear()}
+          reopen={() => openDialog(sessionID)}
+          keymap={context.keymap}
+          dialog={context.ui.dialog}
+          toast={context.ui.toast}
+          actions={actions}
+        />
+      ));
+      context.ui.dialog.set({ size: "xlarge", centered: true });
+    };
+
+    // Global command so the dialog is reachable from the palette and
+    // slash commands without claiming a default keybinding.
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -896,25 +1068,28 @@ export default Plugin.define({
           id: "agent-teams.open",
           title: "Agent Teams",
           description:
-            "Inspect the current session's Agent Teams members and tasks.",
+            "Inspect the current session's Agent Teams members and tasks in a centered dialog.",
           group: "Agent Teams",
           palette: true,
           slash: { name: "agent-teams", aliases: ["teams"] },
           run: () => {
-            if (!context.ui.panel.open(PANEL_NAME)) {
+            const route = context.ui.router.current();
+            const sessionID =
+              route.type === "session"
+                ? route.sessionID
+                : context.ui.tabs.list().find((tab) => tab.active)?.sessionID;
+            if (!sessionID) {
               context.ui.toast.show({
                 title: "Agent Teams",
-                message: "Open a session before opening the team panel.",
+                message: "Open a session before opening Agent Teams.",
                 variant: "warning",
               });
+              return;
             }
+            openDialog(sessionID);
           },
         },
       ],
     }));
-
-    return () => {
-      disposePanel();
-    };
   },
 });

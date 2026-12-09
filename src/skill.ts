@@ -87,9 +87,9 @@ Teams multiply token use roughly linearly per teammate, so scale effort to the t
 
 ## TUI
 
-- The user can open \`/agent-teams\` (or \`/teams\`) in the TUI.
-- With the panel focused: \`↑\`/\`↓\` select, \`i\` interrupt, \`x\` remove, \`s\` message, \`d\` disband, \`r\` refresh, \`f\` fullscreen, \`q\` close.
-- Destructive panel actions use confirmation dialogs.
+- The user can open \`/agent-teams\` (or \`/teams\`) in the TUI; it shows a centered dialog over the session.
+- With the dialog open: \`↑\`/\`↓\` select, \`i\` interrupt, \`x\` remove, \`s\` message, \`d\` disband, \`r\` refresh, \`q\`/\`esc\` close.
+- Destructive dialog actions use confirmation dialogs.
 
 ## Safety and cleanup
 

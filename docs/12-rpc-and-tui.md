@@ -1,4 +1,4 @@
-# RPC and TUI panel
+# RPC and TUI dialog
 
 The plugin now ships three parts from one package:
 
@@ -6,7 +6,7 @@ The plugin now ships three parts from one package:
 |---|---|---|
 | `.` | OpenCode server | Tools, storage, coordination, event handling. |
 | `./rpc` | Server + clients | Typed state and control contract. |
-| `./tui` | Terminal UI | Interactive Agent Teams session panel and commands. |
+| `./tui` | Terminal UI | Interactive centered Agent Teams dialog and commands. |
 
 ## 1. RPC contract
 
@@ -40,22 +40,20 @@ await rpc.interrupt(
 );
 ```
 
-## 2. TUI panel
+## 2. TUI dialog
 
 `src/tui.tsx` registers:
 
-- a `session.panel` contribution named `agent-teams`;
-- a global palette command **Agent Teams** (`agent-teams.open`) and slash commands `/agent-teams` (alias `/teams`);
+- a global palette command **Agent Teams** (`agent-teams.open`) and slash commands `/agent-teams` (alias `/teams`) that open a centered, xlarge dialog (`ui.dialog.show` followed by `ui.dialog.set({ size: "xlarge", centered: true })`) over the current session — there is no sidebar/session-panel contribution;
 - no default keybinding, so it cannot conflict with existing shortcuts.
 
-The panel:
+The dialog:
 
-- computes the root session with `context.data.session.root(sessionID)`;
+- resolves the current session from `ui.router.current()` (falling back to the active tab), then computes the root session with `context.data.session.root(sessionID)`;
 - requests the compact state over RPC;
 - polls every 2 seconds and refreshes on `session.status`/`session.idle` events;
-- shows title/generation, running capacity, task/message counts, member status/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings;
-- focuses itself when opened so the control layer is active;
-- provides keyboard controls when focused:
+- shows a header (title/generation, refresh time), a stats strip (running capacity, task doing/todo/done counts, message count with queued highlighted), member rows with status glyphs/cost/budget/worktree flags, tasks with owners and blockers, and write-scope warnings, in a height-bounded scroll area;
+- provides keyboard controls while open:
 
 | Key | Action |
 |---|---|
@@ -65,12 +63,11 @@ The panel:
 | `s` | Message the selected teammate |
 | `d` | Disband; choose session/worktree cleanup |
 | `r` | Refresh |
-| `f` | Toggle fullscreen |
-| `q` | Close the panel |
+| `q` / `esc` | Close the dialog |
 
-Removal, disband, and message prompts use host dialogs. The panel never renders message bodies or full task descriptions. Spawning and task-board edits remain model tools.
+Removal, disband, and message prompts use host dialogs: the team dialog closes first, the select/prompt dialog runs, and the team dialog reopens afterwards (remounting also refreshes state). The dialog never renders message bodies or full task descriptions. Spawning and task-board edits remain model tools.
 
-The controls use a focused, global keymap layer, so they do not intercept keys when focus is in the prompt or another panel.
+The controls use a global keymap layer that exists only while the dialog component is mounted, so they do not intercept keys when the dialog is closed.
 
 ## 3. Installation
 
@@ -97,17 +94,17 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 
 ## 4. Verification
 
-- Server suite: 185 tests / 715 expectations across 14 files.
+- Server suite: 199 tests / 774 expectations across 14 files, including TUI wiring tests asserting the command opens a centered xlarge dialog and warns without a session.
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
 - RPC state and control handlers are unit-tested.
-- The panel was opened in a real terminal; message, interrupt, remove, and disband controls were exercised live, alongside the no-team and one-member states. Long-team scrolling remains manual QA.
+- The dialog was opened in a real terminal (tmux, 170×48) on a session with a finished teammate: centered layout, roster/stats rendering, the `s` message flow (close → prompt → send → reopen with the message count incremented), and `q`/`esc` close plus reopen were exercised live. Long-team scrolling remains manual QA.
 
 ## 5. Limitations
 
-- Spawning and task-board edits remain model tools; the panel controls members and team lifecycle only.
+- Spawning and task-board edits remain model tools; the dialog controls members and team lifecycle only.
 - The DTO carries no message bodies or full task descriptions.
-- No live event stream for the panel: it polls plus event-triggered refresh.
+- No live event stream for the dialog: it polls plus event-triggered refresh.
 - The TUI shows retained message counts only.
-- A remote server may host multiple locations; the panel passes the root session's location with every RPC call.
+- A remote server may host multiple locations; the dialog passes the root session's location with every RPC call.
 - The control RPC methods are not permission-gated; confirmations are a UI safeguard, and server access is the authorization boundary.

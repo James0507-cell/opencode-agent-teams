@@ -45,7 +45,7 @@ It does **not** provide a named roster, sibling messaging, a shared task board, 
 - `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` — shared task board with `blockedBy`, revisions, ownership, and advisory `writeScopes`.
 - `team_result` — read a teammate's last reply and validate it against an optional JSON Schema.
 - `team_list` member entries include `cost`, `tokens`, `budgetExceeded`, and `hasResultSchema`.
-- An interactive TUI session panel named **Agent Teams**, backed by typed `team.state` and control RPC methods.
+- An interactive centered TUI dialog (**Agent Teams**), backed by typed `team.state` and control RPC methods.
 - A lead-facing `agent-teams` skill that explains when to use a team, the task/message/wait workflow, cleanup, and TUI controls.
 - Durable plugin storage, bounded message retention, restart reconciliation, member/task caps, and permission checks.
 
@@ -175,11 +175,11 @@ See [Tool contracts](docs/05-tool-contracts.md) for full semantics and schemas.
 
 ---
 
-## TUI panel
+## TUI dialog
 
-The package also exports a TUI part (`./tui`). It registers a session panel named **Agent Teams**, a palette command **Agent Teams**, and slash commands `/agent-teams` (alias `/teams`). There is no default keybinding. The panel shows the roster, capacity, task/message counts, member cost and budget flags, tasks with owners/blockers, and write-scope warnings.
+The package also exports a TUI part (`./tui`). The **Agent Teams** palette command and slash commands `/agent-teams` (alias `/teams`) open a centered dialog over the session (no sidebar panel, no default keybinding). The dialog shows a header with team title/generation, a stats strip (members running, tasks doing/todo/done, messages with queued highlighted), the roster with status glyphs, agent, cost and budget/worktree flags, tasks with owners/blockers, and write-scope warnings.
 
-When the panel is focused, the controls are:
+While the dialog is open, the controls are:
 
 | Key | Action |
 |---|---|
@@ -189,12 +189,11 @@ When the panel is focused, the controls are:
 | `s` | Send a message to the selected teammate |
 | `d` | Disband the team, choosing session/worktree cleanup |
 | `r` | Refresh |
-| `f` | Toggle fullscreen |
-| `q` | Close the panel |
+| `q` / `esc` | Close the dialog |
 
-Destructive actions use confirmation dialogs. Spawning and task-board edits remain model tools.
+Message/remove/disband swap the dialog for the host prompt/select dialog and reopen the team dialog afterwards. Destructive actions use confirmation dialogs. Spawning and task-board edits remain model tools.
 
-The panel asks the server part for a compact, bounded DTO over RPC, and sends control actions through the same typed RPC. It polls every two seconds and refreshes on session events; it never reads plugin storage directly. Destructive actions go through server-side service operations with confirmation dialogs.
+The dialog asks the server part for a compact, bounded DTO over RPC, and sends control actions through the same typed RPC. It polls every two seconds and refreshes on session events; it never reads plugin storage directly. Destructive actions go through server-side service operations with confirmation dialogs.
 
 Open it with `/agent-teams` (alias `/teams`) or `Ctrl+P` → **Agent Teams**.
 
@@ -274,7 +273,7 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 - **Usage is a cache.** `cost` and `tokens` come from session metadata events; use OpenCode's session data for authoritative billing. The cost cap is checked on usage events, so one in-flight turn can slightly exceed it before the interrupt lands.
 - **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.
-- **Interactive TUI panel.** The panel can interrupt, remove, message, and disband with confirmations; spawning and detailed task edits remain model tools, and message bodies are not rendered. The command, no-team state, one-member roster, and controls were verified in a real terminal; long-roster scrolling remains manual QA.
+- **Interactive TUI dialog.** The dialog can interrupt, remove, message, and disband with confirmations; spawning and detailed task edits remain model tools, and message bodies are not rendered. The command, no-team state, one-member roster, message flow, and close/reopen were verified in a real terminal; long-roster scrolling remains manual QA.
 - **Agent tool policy.** Spawn rejects agents whose permission ruleset denies the required team tools. `explore` is rejected; use `general` or another agent that allows `team_list`, `team_send`, `team_task_list`, `team_task_get`, and `team_task_update`.
 - **No true fork.** Teammates start as fresh child sessions. `seed_context: true` copies a truncated, text-only excerpt of the lead's recent conversation; it does not copy tool calls, files, snapshots, reasoning, or revert state. See [ADR 0007](docs/adr/0007-fork-via-context-handoff.md).
 - **Experimental API.** OpenCode V2 plugin APIs can change; pin the OpenCode version you test.
@@ -316,7 +315,7 @@ src/
   types.ts        Domain types
   state.ts        Bounded state projection for RPC/TUI
   rpc.ts          Typed state and control RPC contract
-  tui.tsx         Interactive TUI session panel and commands
+  tui.tsx         Interactive centered TUI dialog and commands
   tui-error.ts    Plain-object RPC error formatting
 docs/             Product, architecture, API, validation, roadmap
 tests/            Unit, coordinator, tool-layer, runtime-adapter, RPC, and plugin-wiring tests
