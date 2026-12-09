@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createOpenCodeRuntime, isNotFoundError } from "../src/runtime";
 
 type FakeContextMessage = {
@@ -213,6 +216,24 @@ describe("OpenCode runtime adapter", () => {
       { directory: "/project" },
     ]);
     expect(calls.worktreeList[0]).toEqual({ projectID: "prj_1" });
+  });
+
+  test("reports worktree creation time from the filesystem for the sweep grace bound (#29)", async () => {
+    const { ctx } = makeContext();
+    const dir = await mkdtemp(join(tmpdir(), "agent-teams-wt-"));
+    try {
+      (ctx.worktree as { list: unknown }).list = async () => [
+        { directory: dir, type: "worktree" },
+      ];
+      const runtime = createOpenCodeRuntime(ctx as any);
+      const entries = await runtime.listWorktrees?.();
+      expect(entries).toHaveLength(1);
+      expect(entries![0]!.directory).toBe(dir);
+      expect(entries![0]!.createdAt).toBeGreaterThan(0);
+      expect(Math.abs(Date.now() - entries![0]!.createdAt!)).toBeLessThan(60_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("recognizes tagged, nested, and HTTP not-found errors", async () => {
