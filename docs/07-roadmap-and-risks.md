@@ -1,6 +1,6 @@
 # Roadmap and risks
 
-**Status:** M1–M3 complete in 0.3.0 (observability, usage/cost, structured results, worktree isolation, context handoff). M4 ecosystem work remains future scope.
+**Status:** M1–M3 complete in 0.3.0 (observability, usage/cost, structured results, worktree isolation, context handoff); 0.4.0 adds lean coordination (brief mutation results, predicate waits, owner wake-ups, completion gate, eval harness — see `docs/13`). M4 ecosystem work remains future scope.
 
 ---
 

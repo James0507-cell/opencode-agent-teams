@@ -1,7 +1,7 @@
 # Product requirements
 
 **Product:** OpenCode Agent Teams
-**Status:** 0.3.0. The server core is hardened and live-validated on OpenCode 2.4.5, with usage/cost controls, structured results, an interactive RPC/TUI panel, optional worktree isolation, and context handoff. True fork remains unavailable in the 2.4.5 server plugin API.
+**Status:** 0.4.0. The server core is hardened and live-validated on OpenCode 2.4.5, with usage/cost controls, structured results with a completion gate, predicate waits, owner wake-ups, an interactive RPC/TUI panel, optional worktree isolation, and context handoff. True fork remains unavailable in the 2.4.5 server plugin API.
 
 ---
 

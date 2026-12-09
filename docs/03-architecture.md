@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** 0.3.0 — hardened coordination core plus usage/cost tracking, structured results, an interactive RPC/TUI panel, optional worktree isolation, and opt-in parent-context handoff. True fork remains unavailable in the 2.4.5 server plugin API (ADR 0007).
+**Status:** 0.4.0 — hardened coordination core plus usage/cost tracking, structured results with a completion gate, predicate waits, owner wake-ups on assignment/unblock, an interactive RPC/TUI panel, optional worktree isolation, and opt-in parent-context handoff. True fork remains unavailable in the 2.4.5 server plugin API (ADR 0007).
 
 ---
 

@@ -73,4 +73,4 @@ Optional worktree isolation depends on `ctx.location.project.id` and the host's 
 
 ## 6. Packaging
 
-The package is `private: true`, version 0.3.0, and exports TypeScript source from `src/index.ts`, `src/rpc.ts`, and `src/tui.tsx`. `bun pm pack` includes the source, docs, examples, and metadata; CI extracts the tarball entrypoint check. It is loaded from a local checkout, not from npm. Publishing requires a packaging decision, a build step if needed, and a packed-install smoke test; the existing `/tmp` packed-install smoke passed for the server part.
+The package is `private: true`, version 0.4.0, and exports TypeScript source from `src/index.ts`, `src/rpc.ts`, and `src/tui.tsx`. `bun pm pack` includes the source, docs, examples, and metadata; CI extracts the tarball entrypoint check. It is loaded from a local checkout, not from npm. Publishing requires a packaging decision, a build step if needed, and a packed-install smoke test; the existing `/tmp` packed-install smoke passed for the server part.

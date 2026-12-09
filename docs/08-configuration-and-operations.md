@@ -1,6 +1,6 @@
 # Configuration and operations
 
-This guide covers the plugin options, permission setup, lifecycle behavior, troubleshooting, and storage cleanup for `opencode-agent-teams` 0.3.0.
+This guide covers the plugin options, permission setup, lifecycle behavior, troubleshooting, and storage cleanup for `opencode-agent-teams` 0.4.0.
 
 ---
 
@@ -50,6 +50,7 @@ All options are optional. Invalid types fall back to defaults; numeric values ar
 | `waitTimeoutMs` | number | `30000` | 1000–300000 | Default `team_wait` timeout. |
 | `maxMemberCostUsd` | number | `0` | 0–1,000,000 | Per-member cost cap in USD. `0` disables the guard; reaching it fails/interrupts the member and refuses new sends. |
 | `maxSeedContextChars` | number | `20000` | 1000–100000 | Character cap for a `team_spawn({ seed_context: true })` parent-context excerpt. |
+| `wakeOnTaskReady` | boolean | `true` | — | Message a task's owner when the lead assigns/reassigns it to them, or when a completion unblocks a task they own. |
 
 ---
 

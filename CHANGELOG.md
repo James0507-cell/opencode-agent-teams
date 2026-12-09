@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.4.0] — 2026-12-09
+
+Lean coordination release: predicate waits, owner wake-ups, structured-result completion gate, effort/decomposition guidance, and a live eval harness. See `docs/13-improvement-research.md` for the research behind these changes.
 
 ### Changed
 
@@ -12,6 +14,10 @@ All notable changes to this project are documented here.
 - Completion gate: a member spawned with `result_schema` can only complete a task when its latest reply validates against the schema (`RESULT_INVALID` otherwise, task unchanged). The lead completing on a member's behalf remains an override.
 - Lead skill and teammate prompts now encode effort scaling (smallest team that fits, 2–3 by default), context-centric decomposition (feature and its tests stay with one teammate), task sizing, predicate waits, a blackbox verifier recipe with concrete criteria, and the `result_schema` completion gate.
 - `scripts/eval.ts` (`bun run eval`): live native-vs-team scenario harness with required-content scoring. First runs (2026-12-09, one sample per cell, trivial tasks): all arms scored 1.00; team wall time was ~1.7–2.1× native. See `docs/06-testing-and-validation.md` §3.5.
+
+### Tests
+
+- Expanded to 197 tests / 771 expectations across 14 files, including brief mutation results, predicate waits, owner wake-ups, the completion gate, config parsing, and skill content.
 
 ## [0.3.0] — 2026-12-08
 

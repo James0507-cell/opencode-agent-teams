@@ -1,6 +1,6 @@
 # Development log
 
-**Current release:** `0.3.0` (coordination + observability + cost controls)
+**Current release:** `0.4.0` (coordination + observability + cost controls + lean predicate waits, owner wake-ups, completion gate, eval harness)
 **Last verified:** 2026-12-08, OpenCode 2.4.5, Bun 1.4.5, Linux x86_64.
 
 ---

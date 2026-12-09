@@ -1,6 +1,6 @@
 # OpenCode Agent Teams
 
-**Status:** 0.3.0 — coordination surface plus observability and cost controls. The suite covers the domain layer, coordinator, tools, runtime adapter, RPC projection and controls, and TUI module. Live-tested against **OpenCode 2.4.5** for plugin load, spawn, peer messaging, the task board, interrupt, remove/disband, permission denial, restart (including SIGKILL), worktree isolation and cleanup, and the packaged install; see [Testing & validation](docs/06-testing-and-validation.md) for exact scope.
+**Status:** 0.4.0 — coordination surface plus observability, cost controls, lean predicate waits, owner wake-ups, and a structured-result completion gate. The suite covers the domain layer, coordinator, tools, runtime adapter, RPC projection and controls, and TUI module. Live-tested against **OpenCode 2.4.5** for plugin load, spawn, peer messaging, the task board, interrupt, remove/disband, permission denial, restart (including SIGKILL), worktree isolation and cleanup, and the packaged install; see [Testing & validation](docs/06-testing-and-validation.md) for exact scope.
 
 **Repository:** <https://github.com/James0507-cell/opencode-agent-teams>
 
