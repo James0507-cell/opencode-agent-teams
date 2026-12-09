@@ -65,6 +65,8 @@ The dialog:
 | `r` | Refresh |
 | `q` / `esc` | Close the dialog |
 
+Selection is anchored to the member's `sessionID`, not a roster index: the state DTO sorts removed members last, so a positional selection would silently retarget `i`/`x`/`s` after a removal elsewhere reorders the list. The highlight follows the anchored member (including onto its tombstone row); if the anchored member leaves the payload, no row is selected and interrupt/remove/message refuse until the user moves the selection again.
+
 Removal, disband, and message prompts use host dialogs: the team dialog closes first, the select/prompt dialog runs, and the team dialog reopens afterwards (remounting also refreshes state). The dialog never renders message bodies or full task descriptions. Spawning and task-board edits remain model tools.
 
 The controls use a global keymap layer that exists only while the dialog component is mounted, so they do not intercept keys when the dialog is closed.

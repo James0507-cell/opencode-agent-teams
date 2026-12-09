@@ -12,7 +12,6 @@ import type { ResolvedTheme } from "@opencode/theme/tui";
 import {
   For,
   Show,
-  createEffect,
   createSignal,
   onCleanup,
   onMount,
@@ -56,6 +55,51 @@ export function formatUpdatedTime(ms: number | undefined): string {
   const date = new Date(ms);
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/**
+ * Selection is anchored to a member's `sessionID`, never to a roster index:
+ * the state DTO sorts removed members last, so a removal elsewhere reorders
+ * the list under a positional index and destructive keys (`i`/`x`/`s`) would
+ * silently act on a different teammate. `undefined` means the user has not
+ * moved yet and the first row is selected.
+ */
+export function resolveSelectedIndex<M extends Pick<TeamStateMember, "sessionID">>(
+  members: readonly M[],
+  anchoredSessionID: string | undefined,
+): number {
+  if (members.length === 0) return -1;
+  if (anchoredSessionID === undefined) return 0;
+  return members.findIndex((member) => member.sessionID === anchoredSessionID);
+}
+
+/**
+ * The member destructive/message actions may target: the anchored member
+ * resolved by identity, or the first row before any movement. When an
+ * anchor is set but no longer in the payload (sliced out, team recreated),
+ * this refuses to guess another member and returns `undefined`.
+ */
+export function resolveSelectedMember<M extends Pick<TeamStateMember, "sessionID">>(
+  members: readonly M[],
+  anchoredSessionID: string | undefined,
+): M | undefined {
+  const index = resolveSelectedIndex(members, anchoredSessionID);
+  return index >= 0 ? members[index] : undefined;
+}
+
+/** Wrap-around selection movement; the only operation that re-anchors. */
+export function nextAnchoredSessionID<M extends Pick<TeamStateMember, "sessionID">>(
+  members: readonly M[],
+  anchoredSessionID: string | undefined,
+  delta: number,
+): string | undefined {
+  if (members.length === 0) return undefined;
+  const current = resolveSelectedIndex(members, anchoredSessionID);
+  if (current < 0) {
+    return (delta > 0 ? members[0] : members[members.length - 1])?.sessionID;
+  }
+  const next = (current + delta + members.length) % members.length;
+  return members[next]?.sessionID;
 }
 
 interface TeamDialogActions {
@@ -349,7 +393,7 @@ function TeamBody(props: {
   state: TeamState;
   theme: ResolvedTheme;
   refreshedAt: number | undefined;
-  selected: number;
+  selectedSessionID: string | undefined;
 }) {
   const state = () => props.state;
   const hiddenMembers = () =>
@@ -445,11 +489,14 @@ function TeamBody(props: {
         fallback={<text fg={props.theme.text.muted}>No teammates yet.</text>}
       >
         <For each={state().members}>
-          {(member, index) => (
+          {(member) => (
             <MemberRow
               member={member}
               theme={props.theme}
-              selected={index() === props.selected}
+              selected={
+                props.selectedSessionID !== undefined &&
+                member.sessionID === props.selectedSessionID
+              }
             />
           )}
         </For>
@@ -627,7 +674,8 @@ function TeamDialog(props: {
 }) {
   const [result, setResult] = createSignal<LoadResult>({ status: "loading" });
   const [refreshedAt, setRefreshedAt] = createSignal<number>();
-  const [selected, setSelected] = createSignal(0);
+  const [selectedSessionID, setSelectedSessionID] =
+    createSignal<string | undefined>(undefined);
   const [busy, setBusy] = createSignal(false);
 
   let disposed = false;
@@ -646,9 +694,8 @@ function TeamDialog(props: {
     return current.output.state;
   };
   const members = () => teamState()?.members ?? [];
-  const selectedIndex = () =>
-    Math.min(selected(), Math.max(0, members().length - 1));
-  const selectedMember = () => members()[selectedIndex()];
+  const selectedMember = () =>
+    resolveSelectedMember(members(), selectedSessionID());
   const activeMember = () => {
     const member = selectedMember();
     return member && member.status !== "removed" ? member : undefined;
@@ -691,12 +738,9 @@ function TeamDialog(props: {
   };
 
   const move = (delta: number) => {
-    const count = members().length;
-    if (count === 0) return;
-    setSelected((current) => {
-      const index = Math.min(current, count - 1);
-      return (index + delta + count) % count;
-    });
+    const list = members();
+    if (list.length === 0) return;
+    setSelectedSessionID(nextAnchoredSessionID(list, selectedSessionID(), delta));
   };
 
   const run = async (label: string, work: () => Promise<void>) => {
@@ -959,12 +1003,6 @@ function TeamDialog(props: {
     });
   });
 
-  // Keep the selection inside the current roster after removals/refreshes.
-  createEffect(() => {
-    const count = members().length;
-    if (selected() >= count) setSelected(Math.max(0, count - 1));
-  });
-
   return (
     <box
       flexDirection="column"
@@ -985,7 +1023,7 @@ function TeamDialog(props: {
             state={state()}
             theme={props.theme}
             refreshedAt={refreshedAt()}
-            selected={selectedIndex()}
+            selectedSessionID={selectedMember()?.sessionID}
           />
         )}
       </Show>

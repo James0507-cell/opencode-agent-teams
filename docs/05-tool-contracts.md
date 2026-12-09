@@ -207,7 +207,7 @@ Delivery is **acceptance-based**, not exactly-once. The target sees a user-role 
 - Event-driven; no polling.
 - With `until: "any"` (default), wakes on the next member status change, message delivery, or task mutation.
 - With a predicate `until`, unrelated events do not end the call; it returns with `satisfied: true` only when the condition held (`member_idle`: member `inactive`/`failed`/`removed`; `all_idle`: no member `starting`/`running`; `task_completed`: task `completed` or terminal `deleted`; `all_tasks_completed`: every visible task `completed`). If the condition already holds, it returns immediately.
-- Resolves on timeout with `timedOut: true`, `satisfied: false`.
+- Resolves on timeout with `timedOut: true`, `satisfied: false`. The tool description directs the lead to recover instead of blindly re-waiting: inspect `team_task_list` for the incomplete task and owner (a deliverable can be written while its task was never marked complete, frequently with the owner idle), nudge the owner to complete it, complete/reassign it as lead, or synthesize from the artifacts.
 - Honors the tool context's abort signal; an abort resolves with `timedOut: false`, `aborted: true`.
 - Returns a fresh team summary either way.
 - If the team is disbanded while waiting, returns `TEAM_NOT_FOUND`.

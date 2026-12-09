@@ -11,6 +11,8 @@ All notable changes to this project are documented here.
 ### Fixed
 
 - Restart hydration no longer marks busy teammates idle: `hydrate()` now reconciles member status from session evidence (busy timestamp stays `running`, explicit failed/succeeded outcomes apply, no evidence leaves status unchanged), matching event-stream resync. Previously a server restart mid-turn falsely satisfied `team_wait` `all_idle`/`member_idle` waits.
+- TUI selection is anchored to the member's session ID instead of a roster index, so a removal elsewhere (which re-sorts tombstones last in the state DTO) can no longer silently retarget interrupt/remove/message to a different teammate; when the anchored member leaves the payload the dialog selects nothing and refuses destructive actions until the user moves again.
+- `team_wait` timeout recovery guidance: the tool description, lead skill, and teammate prompts now direct a timed-out predicate wait to board inspection (find the incomplete task/owner — often a finished artifact whose task was never completed), owner nudges via `team_send`, lead completion/reassignment, or synthesis from artifacts; teammates are told to complete or release claimed tasks before ending their turn.
 - TUI dialog refresh flicker: polls returning an unchanged payload no longer re-render (payload dedupe via `payloadKey`), the `refreshing…` header toggle is gone, and the header clock is fixed-width `HH:MM:SS` advancing only on payload change. Idle dialogs are now pixel-stable across polls.
 
 ## [0.4.0] — 2026-12-09
