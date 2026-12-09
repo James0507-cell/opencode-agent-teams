@@ -3793,4 +3793,381 @@ describe("team service", () => {
     ]);
     expect(team?.nextMessageNumber).toBe(4);
   });
+
+  test("hydrate interrupts and cleans members before deleting a lead-missing team (#34)", async () => {
+    const { runtime, store, service } = setup();
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    const worktree = spawned.member.worktree!;
+    runtime.sessions.delete("ses_lead");
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.interrupts).toContain(spawned.member.sessionID);
+    expect(runtime.sessions.has(spawned.member.sessionID)).toBe(false);
+    expect(runtime.removedWorktrees).toContain(worktree);
+  });
+
+  test("hydrate keeps a lead-missing team record when member cleanup fails, then retries (#34)", async () => {
+    const { runtime, store, service } = setup();
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    runtime.sessions.delete("ses_lead");
+    runtime.failNextRemoveSession = true;
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    await restarted.hydrate();
+    // Session deletion failed: the record (cleanup inventory) is retained.
+    expect(await store.get("ses_lead")).toBeDefined();
+    expect(runtime.interrupts).toContain(spawned.member.sessionID);
+
+    await restarted.hydrate();
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.sessions.has(spawned.member.sessionID)).toBe(false);
+  });
+
+  test("resync and lead session.deleted event clean members of a lead-missing team (#34)", async () => {
+    const { runtime, store, service } = setup();
+    const first = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    runtime.sessions.delete("ses_lead");
+    await service.resync();
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.interrupts).toContain(first.member.sessionID);
+    expect(runtime.sessions.has(first.member.sessionID)).toBe(false);
+
+    runtime.sessions.set("ses_lead", { id: "ses_lead", title: "Lead session" });
+    const second = await service.spawn("ses_lead", {
+      name: "again",
+      task: "Again",
+    });
+    await service.handleEvent({
+      type: "session.deleted",
+      data: { sessionID: "ses_lead" },
+    });
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.interrupts).toContain(second.member.sessionID);
+    expect(runtime.sessions.has(second.member.sessionID)).toBe(false);
+  });
+
+  test("resync does not regress a seq-only failure to running on a stale busy snapshot (#35A)", async () => {
+    let now = 100_000;
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      now: () => now,
+      newGeneration: () => "gen-1",
+    });
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    await service.handleEvent({
+      type: "session.execution.failed",
+      durable: { seq: 5 },
+      data: {
+        sessionID: spawned.member.sessionID,
+        error: { message: "boom" },
+      },
+    });
+    let member = (await store.get("ses_lead"))!.members[0]!;
+    expect(member.status).toBe("failed");
+    expect(member.lastEventSeq).toBe(5);
+
+    // Stale busy snapshot predating the failure must not resurrect running.
+    runtime.sessions.get(spawned.member.sessionID)!.time = { busy: 99_999 };
+    await service.resync();
+    member = (await store.get("ses_lead"))!.members[0]!;
+    expect(member.status).toBe("failed");
+    expect(member.lastEventSeq).toBe(5);
+  });
+
+  test("dropped events while the stream stays connected trigger a resync after drain (#35B)", async () => {
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    class GatedStore extends MemoryTeamStore {
+      gated = false;
+      async get(teamID: string) {
+        if (this.gated) await gate;
+        return super.get(teamID);
+      }
+    }
+    const store = new GatedStore();
+    const runtime = new FakeRuntime();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    let listCalls = 0;
+    const originalList = store.list.bind(store);
+    store.list = async (...args: Parameters<MemoryTeamStore["list"]>) => {
+      listCalls += 1;
+      return originalList(...args);
+    };
+    const baselineLists = listCalls;
+
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    });
+    const controller = new AbortController();
+    store.gated = true;
+    const watching = service.watch(
+      {
+        event: {
+          subscribe: async function* (options?: { signal?: AbortSignal }) {
+            for (let index = 0; index < 1500; index += 1) {
+              yield {
+                type: "session.execution.started",
+                data: { sessionID: spawned.member.sessionID },
+              };
+            }
+            await new Promise<void>((resolve) => {
+              options?.signal?.addEventListener("abort", () => resolve(), {
+                once: true,
+              });
+            });
+          },
+        },
+      } as any,
+      controller.signal,
+    );
+
+    try {
+      for (let index = 0; index < 200; index += 1) {
+        if (errors.some((line) => line.includes("backlog overflow"))) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(errors.some((line) => line.includes("backlog overflow"))).toBe(true);
+      store.gated = false;
+      releaseGate();
+      // Resync must run while the subscription is still connected (no abort).
+      for (let index = 0; index < 200; index += 1) {
+        if (listCalls > baselineLists) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(listCalls).toBeGreaterThan(baselineLists);
+    } finally {
+      controller.abort();
+      await watching;
+      errorSpy.mockRestore();
+    }
+  }, 20_000);
+
+  test("stale starting members with no session activity reconcile to failed (#35C)", async () => {
+    let now = 100;
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const make = () =>
+      new TeamService({
+        store,
+        runtime,
+        config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+        now: () => now,
+        newGeneration: () => "gen-1",
+      });
+    const service = make();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+    const team = (await store.get("ses_lead"))!;
+    team.members[0]!.status = "starting";
+    team.members[0]!.updatedAt = 100;
+    await store.put(team);
+
+    now = 100 + 5 * 60_000; // fresh starting member: untouched
+    await make().hydrate();
+    expect((await store.get("ses_lead"))!.members[0]!.status).toBe("starting");
+
+    now = 100 + 24 * 3600 * 1000; // stale: never started
+    await make().hydrate();
+    const member = (await store.get("ses_lead"))!.members[0]!;
+    expect(member.status).toBe("failed");
+    expect(member.lastError).toContain("never started");
+  });
+
+  test("stale busy running members reconcile to failed unless usage is recent (#35C)", async () => {
+    let now = 100;
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const make = () =>
+      new TeamService({
+        store,
+        runtime,
+        config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+        now: () => now,
+        newGeneration: () => "gen-1",
+      });
+    const service = make();
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    runtime.sessions.get(spawned.member.sessionID)!.time = { busy: 100 };
+
+    now = 100 + 31 * 60_000;
+    // Recent usage refresh is liveness evidence: keep running.
+    let team = (await store.get("ses_lead"))!;
+    team.members[0]!.usageUpdatedAt = now - 60_000;
+    await store.put(team);
+    await make().resync();
+    expect((await store.get("ses_lead"))!.members[0]!.status).toBe("running");
+
+    // No recent usage either: busy-but-dead after the bound.
+    team = (await store.get("ses_lead"))!;
+    team.members[0]!.usageUpdatedAt = 100;
+    await store.put(team);
+    await make().resync();
+    const member = (await store.get("ses_lead"))!.members[0]!;
+    expect(member.status).toBe("failed");
+    expect(member.lastError).toContain("stale");
+  });
+
+  test("removal re-interrupts after the tombstone commit to stop in-flight prompts (#36)", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sending = service.send("ses_lead", {
+      to: "reviewer",
+      message: "racing message",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBeGreaterThanOrEqual(2);
+
+    await service.removeMember("ses_lead", "reviewer");
+    // Pre-persist interrupt + post-commit re-interrupt both landed before any
+    // worktree/session cleanup.
+    expect(
+      runtime.interrupts.filter((id) => id === reviewer.member.sessionID),
+    ).toHaveLength(2);
+    release();
+    await expect(sending).rejects.toMatchObject({
+      code: "MESSAGE_DELIVERY_FAILED",
+    });
+  });
+
+  test("over-budget members cannot be assigned tasks or claim them (#37)", async () => {
+    const { store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const spawned = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    await service.spawn("ses_lead", { name: "writer", task: "Write" });
+    const team = (await store.get("ses_lead"))!;
+    const reviewer = team.members.find((m) => m.name === "reviewer")!;
+    reviewer.cost = 0.02;
+    reviewer.status = "inactive";
+    reviewer.budgetExceeded = true;
+    await store.put(team);
+
+    await expect(
+      service.createTask("ses_lead", { subject: "Owned", owner: "reviewer" }),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+
+    const unowned = await service.createTask("ses_lead", { subject: "Free" });
+    await expect(
+      service.updateTask(spawned.member.sessionID, {
+        id: unowned.task.id,
+        revision: unowned.task.revision,
+        action: "claim",
+      }),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+
+    await expect(
+      service.updateTask("ses_lead", {
+        id: unowned.task.id,
+        revision: unowned.task.revision,
+        action: "reassign",
+        owner: "reviewer",
+      }),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+
+    // An under-budget member can still be assigned and claim.
+    const assigned = await service.updateTask("ses_lead", {
+      id: unowned.task.id,
+      revision: unowned.task.revision,
+      action: "reassign",
+      owner: "writer",
+    });
+    expect(assigned.task.owner?.name).toBe("writer");
+  });
+
+  test("disband retry does not re-remove worktrees already cleared (#37)", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", {
+      name: "alpha",
+      task: "A",
+      worktree: true,
+    });
+    await service.spawn("ses_lead", {
+      name: "beta",
+      task: "B",
+      worktree: true,
+    });
+    const alphaDir = runtime.createdWorktrees[0]!.directory;
+    const betaDir = runtime.createdWorktrees[1]!.directory;
+    const calls: string[] = [];
+    let failBeta = true;
+    const original = runtime.removeWorktree.bind(runtime);
+    runtime.removeWorktree = async (directory: string, signal?: AbortSignal) => {
+      calls.push(directory);
+      if (failBeta && directory === betaDir) {
+        failBeta = false;
+        throw new Error("simulated dirty worktree");
+      }
+      return original(directory, signal);
+    };
+
+    const first = await service.disband("ses_lead", { removeWorktrees: true });
+    expect(first.removedWorktrees).toEqual([alphaDir]);
+    expect(await store.get("ses_lead")).toBeDefined();
+    const alpha = (await store.get("ses_lead"))!.members.find(
+      (m) => m.name === "alpha",
+    )!;
+    expect(alpha.worktree).toBeUndefined();
+
+    const second = await service.disband("ses_lead", { removeWorktrees: true });
+    expect(second.errors).toEqual([]);
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(calls.filter((dir) => dir === alphaDir)).toHaveLength(1);
+    expect(calls.filter((dir) => dir === betaDir)).toHaveLength(2);
+  });
 });

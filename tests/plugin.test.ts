@@ -270,4 +270,23 @@ describe("plugin registration", () => {
     expect(tools).toHaveLength(13);
     if (cleanup) await cleanup();
   });
+
+  test("still registers tools when RPC registration throws (#37)", async () => {
+    const { ctx, tools } = createFakeContext();
+    ctx.rpc.register = async () => {
+      throw new Error("rpc domain unavailable");
+    };
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+
+    let cleanup: (() => void) | undefined;
+    try {
+      const result = await plugin.setup(ctx as any);
+      cleanup = typeof result === "function" ? result : undefined;
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(tools).toHaveLength(13);
+    if (cleanup) await cleanup();
+  });
 });

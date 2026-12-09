@@ -57,15 +57,22 @@ export default Plugin.define({
     // Older test hosts (and server builds without the RPC domain) may omit it.
     let disposeRpc: (() => Promise<void>) | undefined;
     if (ctx.rpc?.register) {
-      const registration = await ctx.rpc.register(
-        TeamRpc,
-        createTeamRpcHandlers(store, service, {
-          maxMembers: config.maxMembers,
-          permission: ctx.permission as unknown as PermissionLike,
-          maxMemberCostUsd: config.maxMemberCostUsd,
-        }),
-      );
-      disposeRpc = () => registration.dispose();
+      // Guarded like hydrate/skill above (#37): a present-but-throwing
+      // register (version skew) must not brick the whole plugin load — the
+      // tool surface works without the TUI RPC domain.
+      try {
+        const registration = await ctx.rpc.register(
+          TeamRpc,
+          createTeamRpcHandlers(store, service, {
+            maxMembers: config.maxMembers,
+            permission: ctx.permission as unknown as PermissionLike,
+            maxMemberCostUsd: config.maxMemberCostUsd,
+          }),
+        );
+        disposeRpc = () => registration.dispose();
+      } catch (error) {
+        console.error("[agent-teams] rpc registration failed", error);
+      }
     }
 
     // Give the lead agent a discoverable usage guide. Tool descriptions cover

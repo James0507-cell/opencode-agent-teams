@@ -61,6 +61,9 @@ function makeContext(conversation?: FakeContextMessage[]) {
         if ((input as { directory: string }).directory === "/broken") {
           throw new Error("worktree is dirty");
         }
+        if ((input as { directory: string }).directory === "/missing") {
+          throw { _tag: "WorktreeNotFoundError" };
+        }
       },
     },
     agent: {
@@ -245,6 +248,9 @@ describe("OpenCode runtime adapter", () => {
     await expect(runtime.removeWorktree("/broken")).rejects.toMatchObject({
       code: "WORKTREE_REMOVE_FAILED",
     });
+    // Already-removed is success (#37): cleanup retries must be idempotent,
+    // mirroring session removal.
+    await runtime.removeWorktree("/missing");
 
     const controller = new AbortController();
     controller.abort();
