@@ -10,6 +10,7 @@ All notable changes to this project are documented here.
 - `team_wait` accepts an `until` predicate (`all_idle`, `member_idle`, `task_completed`, `all_tasks_completed`) that loops internally until the condition holds, instead of returning on the first team event; results now include `satisfied`.
 - New `wakeOnTaskReady` option (default `true`): `team_task_update` messages the owner when a lead assigns/reassigns a task to them or when a completion unblocks a task they own; the result lists `notified` members. Delivery failures are logged, not fatal.
 - Completion gate: a member spawned with `result_schema` can only complete a task when its latest reply validates against the schema (`RESULT_INVALID` otherwise, task unchanged). The lead completing on a member's behalf remains an override.
+- Lead skill and teammate prompts now encode effort scaling (smallest team that fits, 2–3 by default), context-centric decomposition (feature and its tests stay with one teammate), task sizing, predicate waits, a blackbox verifier recipe with concrete criteria, and the `result_schema` completion gate.
 
 ## [0.3.0] — 2026-12-08
 

@@ -15,13 +15,23 @@ Use this skill when work benefits from a **named, durable team** rather than a o
 - The lead session is the team. Do not try to spawn a teammate from a child session.
 - Use \`general\` (or another agent whose policy allows \`team_list\`, \`team_send\`, \`team_task_list\`, \`team_task_get\`, and \`team_task_update\`). \`explore\` denies team tools and is rejected at spawn.
 
+## Team sizing and decomposition
+
+Teams multiply token use roughly linearly per teammate, so scale effort to the task:
+
+- Simple lookup or one focused question: native subagent, or a single teammate at most.
+- Default team size is 2–3 focused teammates. Go beyond that only when the slices are truly independent; three focused teammates usually beat five scattered ones.
+- Split work by **context boundary**, not by phase: the teammate who implements a feature should also own its tests, because they already hold the context. Splitting plan/implement/test/review of the same feature across teammates loses context at every handoff.
+- Size tasks as one clear deliverable each (a function, a test file, a review). Tasks that are too small drown in coordination overhead; tasks that are too large go unchecked for too long. For long work, aim for several tasks per teammate so progress is visible between completions.
+- Keep write work in disjoint scopes (or use worktrees). Two teammates editing the same file is the most common way parallel implementation wastes a session.
+
 ## Lead workflow
 
 1. Decide the smallest team that fits. Two or three focused teammates is better than a large roster.
 2. Create shared work with \`team_task_create\`. Use \`blocked_by\` for ordering and \`write_scopes\` for advisory file ownership.
 3. Spawn each teammate with a self-contained assignment: context, expected output, completion criteria, and the task-board workflow.
 4. Let teammates claim ready tasks themselves. The lead can reassign tasks when needed.
-5. Use \`team_wait\` instead of polling. It is any-event and may return on a start, status, usage, or task event; repeat it until required work is complete.
+5. Use \`team_wait\` instead of polling. Prefer a predicate, e.g. \`team_wait({ until: "all_tasks_completed" })\` or \`{ until: "member_idle", member: "reviewer" }\`, which blocks inside the one call until the condition holds. Plain \`team_wait\` is any-event: it may return on a start, status, or usage event, so repeat it or check the task board until required work is complete.
 6. Read final structured replies with \`team_result\`. Use \`team_list\`, \`team_message_list\`, and \`team_task_list\` to verify state.
 7. Interrupt, message, remove, or disband when the user asks or when work must stop.
 8. Remove teammates and disband the team when the user is done, unless they asked to keep sessions/worktrees.
@@ -32,7 +42,7 @@ Use this skill when work benefits from a **named, durable team** rather than a o
 
 - \`name\`: stable lowercase name used for messages, task owners, and TUI selection.
 - \`agent\`: normally \`general\`.
-- \`task\`: complete assignment. State that the teammate must check \`team_task_list\`, claim with the current revision, and complete the task.
+- \`task\`: complete assignment with an objective, expected output format, tool/source guidance, clear boundaries (what is out of scope), and completion criteria. Vague briefs cause duplicated work and gaps. State that the teammate must check \`team_task_list\`, claim with the current revision, and complete the task.
 - \`description\`: short roster label; defaults to the assignment prefix.
 - \`model\`: optional \`{ providerID, id, variant }\`.
 - \`result_schema\`: optional JSON Schema. Tell the teammate to return only JSON matching it; then call \`team_result\`.
@@ -43,20 +53,27 @@ Use this skill when work benefits from a **named, durable team** rather than a o
 
 - Workflow: \`team_task_list\` -> \`team_task_get\` -> \`team_task_update(action:"claim", revision)\` -> work -> \`team_task_update(action:"complete", revision)\`.
 - Every mutation needs the task \`generation\` and current \`revision\`.
-- Task readiness never starts an owner. Send a message when a teammate should act on an unblocked task.
+- Assigning a task with \`reassign\` wakes the new owner (and a completion wakes the owner of a newly-ready task) when \`wakeOnTaskReady\` is enabled, which is the default. For unowned ready tasks, send a message when a teammate should act on them.
 - Write scopes are advisory, not locks. Split write work into disjoint scopes.
 
 ## Messaging and waiting
 
 - \`team_send\` stores before delivery and supports \`queue\` or \`steer\`.
 - Messages are user-role prompts, not a native agent-message channel. Delivery is acceptance-based.
-- Task changes do not wake agents. Use \`team_send\` when another member must act.
-- \`team_wait\` wakes on team activity; a single call is not a completion guarantee. Re-read the roster/tasks or wait again.
+- Task changes generally do not wake agents, except owner notifications on assignment/unblock. Use \`team_send\` when another member must act.
+- \`team_wait\` with a predicate (\`until\`) blocks until that condition holds and reports \`satisfied\`. Plain \`team_wait\` is not a completion guarantee; re-read the roster/tasks or wait again.
 - Do not poll in a loop from a teammate; end the turn and let a follow-up wake it.
+
+## Verification
+
+- For consequential work, spawn a dedicated verifier teammate with a blackbox brief: the artifact to check, concrete pass criteria (e.g. "run the full test suite and report every failure"), and permission to run negative tests. Verifiers that are only told to "check it works" tend to rubber-stamp.
+- Do not split implementation and verification of the same feature across the plan/implement/test phases by default; a verifier is a separate, bounded check after the implementer finishes.
+- Cap verifier↔implementer iterations (two rounds is a good default), then decide as lead: accept, fix yourself, or escalate to the user with the remaining issues stated.
 
 ## Results and usage
 
 - \`team_result\` reads the last assistant reply and validates it against \`result_schema\`.
+- A member with a \`result_schema\` cannot complete its task until its latest reply validates; the lead completing on its behalf is the override.
 - Without a schema, it still returns text and parses JSON when possible.
 - \`team_list\` exposes cached \`cost\`, \`tokens\`, \`budgetExceeded\`, and \`hasResultSchema\`.
 - \`maxMemberCostUsd\` can fail/interrupt an over-budget member and refuse new sends. Usage is a cache, not billing.

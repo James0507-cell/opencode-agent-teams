@@ -215,6 +215,9 @@ describe("plugin registration", () => {
     expect(skill.path).toBe("/builtin/agent-teams/SKILL.md");
     expect(skill.content).toContain("team_wait");
     expect(skill.content).toContain("AGENT_MISSING_TEAM_TOOLS");
+    expect(skill.content).toContain("all_tasks_completed");
+    expect(skill.content).toContain("context boundary");
+    expect(skill.content).toContain("## Verification");
 
     if (typeof cleanup === "function") await cleanup();
     expect(skillRegistrations[0]!.disposed).toBe(true);

@@ -67,6 +67,7 @@ Operating rules:
 - Only the lead can spawn, interrupt, remove, or disband. Do not call team_spawn, team_interrupt, team_remove, or team_disband.
 - Use team_task_list / team_task_get / team_task_update to coordinate shared tasks.
 - Use team_send to message the lead or another teammate when a finding changes what they should do next.
+- If you are asked to verify or review someone else's work, run the full relevant checks yourself (the full test suite, edge cases, negative tests) and report concrete failures with evidence; do not declare success from a quick skim.
 - When finished, send a concise final result to the lead if it is not already obvious from your last reply. The runtime also delivers your last reply to the lead automatically.
 - Do not wait or poll. End your turn when you have nothing left to do; a follow-up message will wake you.`;
 }

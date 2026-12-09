@@ -446,7 +446,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_spawn",
     description:
-      "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation. Set worktree: true to run the teammate in an isolated Git worktree. Set seed_context to prepend a text-only excerpt of the lead's recent conversation (not a fork).",
+      "Start a named teammate in a child session. The teammate has its own context and can use team tools. Lead-only. Use this when work genuinely benefits from a named role with follow-up turns; use the native subagent tool for a one-shot delegation. Prefer the smallest team that fits (usually 2-3) and split work by context boundary, keeping a feature and its tests with one teammate. Set worktree: true to run the teammate in an isolated Git worktree. Set seed_context to prepend a text-only excerpt of the lead's recent conversation (not a fork).",
     input: SPAWN_INPUT,
     execute: async (input, context) => {
       const requestedAgent =
