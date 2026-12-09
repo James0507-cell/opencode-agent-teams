@@ -27,6 +27,8 @@ function makeContext(conversation?: FakeContextMessage[]) {
     worktreeRemoveOptions: [] as unknown[],
     vcsGet: [] as unknown[],
     vcsGetOptions: [] as unknown[],
+    sessionList: [] as unknown[],
+    worktreeList: [] as unknown[],
   };
 
   const ctx = {
@@ -48,6 +50,14 @@ function makeContext(conversation?: FakeContextMessage[]) {
       },
     },
     worktree: {
+      list: async (input: unknown, options: unknown) => {
+        calls.worktreeList.push(input);
+        void options;
+        return [
+          { directory: "/worktrees/agent-teams-a", type: "worktree" },
+          { directory: "/project", type: "root" },
+        ];
+      },
       create: async (input: unknown, options: unknown) => {
         calls.worktreeCreate.push(input);
         calls.worktreeCreateOptions.push(options);
@@ -80,6 +90,21 @@ function makeContext(conversation?: FakeContextMessage[]) {
       },
     },
     session: {
+      list: async (input: unknown, options: unknown) => {
+        calls.sessionList.push(input);
+        void options;
+        return {
+          data: [
+            {
+              id: "ses_child",
+              parentID: "ses_parent",
+              title: "Team worker: task",
+              time: { created: 1_700_000_000_000 },
+            },
+            { id: "ses_no_time", title: "plain" },
+          ],
+        };
+      },
       get: async (input: unknown) => {
         calls.sessionGet.push(input);
         const sessionID = (input as { sessionID: string }).sessionID;
@@ -167,6 +192,27 @@ describe("OpenCode runtime adapter", () => {
     });
     expect(await runtime.getSession("missing")).toBeUndefined();
     await expect(runtime.getSession("broken")).rejects.toThrow();
+  });
+
+  test("maps session and worktree inventories for the orphan sweep (#29)", async () => {
+    const { ctx, calls } = makeContext();
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    expect(await runtime.listSessions?.()).toEqual([
+      {
+        id: "ses_child",
+        parentID: "ses_parent",
+        title: "Team worker: task",
+        createdAt: 1_700_000_000_000,
+      },
+      { id: "ses_no_time", title: "plain" },
+    ]);
+    expect(calls.sessionList[0]).toEqual({ directory: "/project" });
+    expect(await runtime.listWorktrees?.()).toEqual([
+      { directory: "/worktrees/agent-teams-a" },
+      { directory: "/project" },
+    ]);
+    expect(calls.worktreeList[0]).toEqual({ projectID: "prj_1" });
   });
 
   test("recognizes tagged, nested, and HTTP not-found errors", async () => {

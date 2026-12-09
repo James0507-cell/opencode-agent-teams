@@ -1,5 +1,6 @@
 import {
   TeamError,
+  MAX_DELETED_TASKS_RETAINED,
   type Actor,
   type CreateTaskInput,
   type TaskOwner,
@@ -521,6 +522,27 @@ export function writeScopeWarnings(team: TeamRecord): Array<{
 
 export function visibleTasks(team: TeamRecord): TeamTask[] {
   return team.tasks.filter((task) => task.status !== "deleted");
+}
+
+/**
+ * Evict oldest deleted-task tombstones past the retention bound (#30).
+ * Task IDs come from the team's monotonic `nextTaskNumber`, so eviction can
+ * never recycle an ID; a later reference to an evicted ID resolves as
+ * not-found, exactly like a dependency on a missing task. Live tasks are
+ * never evicted (a deleted task cannot be a live task's dependency — the
+ * delete action refuses while non-deleted dependents exist).
+ */
+export function pruneDeletedTasks(
+  team: TeamRecord,
+  keep: number = MAX_DELETED_TASKS_RETAINED,
+): boolean {
+  const deleted = team.tasks.filter((task) => task.status === "deleted");
+  if (deleted.length <= keep) return false;
+  const evict = new Set(
+    deleted.slice(0, deleted.length - keep).map((task) => task.id),
+  );
+  team.tasks = team.tasks.filter((task) => !evict.has(task.id));
+  return true;
 }
 
 export function taskSummary(team: TeamRecord): {

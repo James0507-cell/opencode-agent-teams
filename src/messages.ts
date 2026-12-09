@@ -3,11 +3,13 @@ import type { TeamMessage } from "./types";
 /**
  * Bound terminal history without ever dropping an undelivered message.
  *
- * Queued messages are always retained, so effective retention is
- * max(queued count, maxMessages): a team with more queued mail than the
- * cap keeps all of it. Remaining slots are filled with the newest terminal
- * (`delivered`/`failed`) messages, so the retained history is the most
- * recent activity. The original order is preserved.
+ * Queued messages are always retained by this prune — the bound on queued
+ * mail itself is enforced at send time (#30: `TeamService.send` refuses
+ * with `MESSAGE_QUEUE_FULL` once a target holds `maxMessages` undelivered
+ * messages), so in practice the retained total is at most `maxMessages`
+ * per target's queue plus terminal history. Remaining slots are filled
+ * with the newest terminal (`delivered`/`failed`) messages, so the
+ * retained history is the most recent activity. Original order preserved.
  */
 export function pruneMessages(
   messages: readonly TeamMessage[],

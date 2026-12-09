@@ -4,6 +4,8 @@ import {
   type PromptInput,
   type RuntimeAgent,
   type RuntimeSession,
+  type RuntimeSessionSummary,
+  type RuntimeWorktreeEntry,
   type TeamRuntime,
 } from "../../src/runtime";
 import type { ToolContextLike } from "../../src/tools";
@@ -18,6 +20,8 @@ export class FakeRuntime implements TeamRuntime {
   readonly createdWorktrees: Array<{ name: string; directory: string }> = [];
   readonly removedWorktrees: string[] = [];
   readonly lastReplies = new Map<string, string>();
+  /** Per-session creation times for the orphan sweep; tests set old values to simulate crash leftovers. */
+  readonly sessionCreatedAt = new Map<string, number>();
   /** Per-session conversation text used by getConversationText. */
   readonly conversations = new Map<string, string>();
   /** Fallback conversation text for any session without a map entry. */
@@ -101,6 +105,7 @@ export class FakeRuntime implements TeamRuntime {
       agent: input.agent,
       ...(input.location ? { location: input.location } : {}),
     });
+    this.sessionCreatedAt.set(sessionID, Date.now());
     return { sessionID };
   }
 
@@ -158,6 +163,7 @@ export class FakeRuntime implements TeamRuntime {
     }
     this.removedSessions.push(sessionID);
     this.sessions.delete(sessionID);
+    this.sessionCreatedAt.delete(sessionID);
   }
 
   async createWorktree(
@@ -185,6 +191,24 @@ export class FakeRuntime implements TeamRuntime {
     }
     if (signal?.aborted) throw new Error("aborted");
     this.removedWorktrees.push(directory);
+  }
+
+  async listSessions(): Promise<RuntimeSessionSummary[]> {
+    return [...this.sessions.values()].map((session) => ({
+      id: session.id,
+      ...(session.parentID ? { parentID: session.parentID } : {}),
+      ...(session.title ? { title: session.title } : {}),
+      ...(this.sessionCreatedAt.has(session.id)
+        ? { createdAt: this.sessionCreatedAt.get(session.id)! }
+        : {}),
+    }));
+  }
+
+  async listWorktrees(): Promise<RuntimeWorktreeEntry[]> {
+    const removed = new Set(this.removedWorktrees);
+    return this.createdWorktrees
+      .filter((entry) => !removed.has(entry.directory))
+      .map((entry) => ({ directory: entry.directory }));
   }
 }
 

@@ -48,7 +48,7 @@ Optional worktree isolation depends on `ctx.location.project.id` and the host's 
 - `schemaVersion` is `1`. A record with any other schema version is rejected with `TEAM_SCHEMA_UNSUPPORTED` and is never overwritten by a v1 team.
 - Optional fields may be added without a version bump; `normalizeTeam` validates nested records, fills defaults, drops invalid entries, deduplicates IDs/names, and recomputes counters. Legacy records without a location are adopted only when their lead is visible from that location. `TeamMember.worktree` is optional and is cleared after a requested worktree removal succeeds.
 - Removing or renaming a required field, changing a status enum, or changing ID semantics requires a migration and a new ADR.
-- There is no multi-process CAS. One OpenCode server per team.
+- There is no multi-process CAS. One OpenCode server per team; pointing two servers at the same storage is unsupported and can silently lose updates ([ADR 0011](adr/0011-single-process-storage.md)).
 
 ## 4. Upgrade procedure
 

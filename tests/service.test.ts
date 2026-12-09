@@ -1,7 +1,14 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config";
 import { TeamService, waitSatisfied, worktreeName } from "../src/service";
-import { MemoryTeamStore, PluginStorageTeamStore, createTeamRecord } from "../src/store";
+import {
+  MemoryTeamStore,
+  PluginStorageTeamStore,
+  cloneTeam,
+  createTeamRecord,
+  type TeamStore,
+} from "../src/store";
+import { KeyedMutex, TeamNotifier } from "../src/sync";
 import { TeamError, type TeamConfig } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
 
@@ -4169,5 +4176,215 @@ describe("team service", () => {
     expect(await store.get("ses_lead")).toBeUndefined();
     expect(calls.filter((dir) => dir === alphaDir)).toHaveLength(1);
     expect(calls.filter((dir) => dir === betaDir)).toHaveLength(2);
+  });
+
+  test("startup sweep removes unrecorded plugin sessions and worktrees from a crashed spawn (#29)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      newGeneration: () => "gen-1",
+    });
+    const recorded = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+
+    // Simulated crash window: artifacts exist, no record points at them.
+    const orphan = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "Team ghost: crashed task",
+    });
+    runtime.sessionCreatedAt.set(orphan.sessionID, Date.now() - 3600_000);
+    const orphanWorktree = await runtime.createWorktree(
+      "agent-teams-ghost-gen-1-ses-lead-abc123",
+    );
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      newGeneration: () => "gen-1",
+    });
+    await restarted.hydrate();
+
+    expect(runtime.sessions.has(orphan.sessionID)).toBe(false);
+    expect(runtime.interrupts).toContain(orphan.sessionID);
+    expect(runtime.removedWorktrees).toContain(orphanWorktree.directory);
+    // Recorded members, the lead, and unrelated sessions are untouched.
+    expect(runtime.sessions.has(recorded.member.sessionID)).toBe(true);
+    expect(runtime.sessions.has("ses_lead")).toBe(true);
+    expect(runtime.sessions.has("ses_other_child")).toBe(true);
+  });
+
+  test("startup sweep leaves fresh spawns and non-plugin sessions alone (#29)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      newGeneration: () => "gen-1",
+    });
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+
+    // A just-created (possibly in-flight) plugin-shaped session: too fresh.
+    const fresh = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "Team fresh: just spawned",
+    });
+    // An old session that is not provably plugin-created: wrong title.
+    const userChat = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "User chat session",
+    });
+    runtime.sessionCreatedAt.set(userChat.sessionID, Date.now() - 3600_000);
+    // Plugin-shaped title but parented to a non-lead root: not ours to touch.
+    const foreign = await runtime.createChild({
+      parentID: "ses_other_root",
+      agent: "general",
+      title: "Team fake: not a team lead parent",
+    });
+    runtime.sessionCreatedAt.set(foreign.sessionID, Date.now() - 3600_000);
+
+    await service.hydrate();
+
+    expect(runtime.sessions.has(fresh.sessionID)).toBe(true);
+    expect(runtime.sessions.has(userChat.sessionID)).toBe(true);
+    expect(runtime.sessions.has(foreign.sessionID)).toBe(true);
+    expect(runtime.removedWorktrees).toEqual([]);
+  });
+
+  test("send refuses to exceed the per-target queued-message cap (#30)", async () => {
+    const { runtime, store, service } = setup(3, { maxMessages: 3 });
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const pending = [
+      service.send("ses_lead", { to: "reviewer", message: "one" }),
+      service.send("ses_lead", { to: "reviewer", message: "two" }),
+      service.send("ses_lead", { to: "reviewer", message: "three" }),
+    ];
+    for (let index = 0; index < 200; index += 1) {
+      const team = await store.get("ses_lead");
+      if (team?.messages.filter((m) => m.status === "queued").length === 3) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "four" }),
+    ).rejects.toMatchObject({ code: "MESSAGE_QUEUE_FULL" });
+
+    release();
+    await Promise.all(pending);
+    const team = await store.get("ses_lead");
+    expect(team?.messages.filter((m) => m.status === "queued")).toHaveLength(0);
+  });
+
+  test("deleted task tombstones are evicted past the retention bound, IDs never reused (#30)", async () => {
+    const { store, service } = setup();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+    for (let index = 0; index < 105; index += 1) {
+      const created = await service.createTask("ses_lead", {
+        subject: `cycle ${index}`,
+      });
+      await service.updateTask("ses_lead", {
+        id: created.task.id,
+        revision: created.task.revision,
+        action: "delete",
+      });
+    }
+    const team = (await store.get("ses_lead"))!;
+    expect(team.tasks).toHaveLength(100);
+    expect(team.tasks.every((task) => task.status === "deleted")).toBe(true);
+    expect(team.tasks[0]?.id).toBe("task-6");
+    expect(team.nextTaskNumber).toBe(106);
+
+    const next = await service.createTask("ses_lead", { subject: "after" });
+    expect(next.task.id).toBe("task-106");
+  });
+
+  test("removed member tombstones are evicted past the bound but names stay reserved (#30)", async () => {
+    const { store, service } = setup();
+    for (let index = 1; index <= 55; index += 1) {
+      const name = `worker-${index}`;
+      await service.spawn("ses_lead", { name, task: "Work" });
+      await service.removeMember("ses_lead", name);
+    }
+    const team = (await store.get("ses_lead"))!;
+    expect(team.members).toHaveLength(50);
+    expect(team.members.every((member) => member.status === "removed")).toBe(true);
+    expect(team.reservedNames).toEqual([
+      "worker-1",
+      "worker-2",
+      "worker-3",
+      "worker-4",
+      "worker-5",
+    ]);
+    // Evicted names still cannot be reused.
+    await expect(
+      service.spawn("ses_lead", { name: "worker-1", task: "Again" }),
+    ).rejects.toMatchObject({ code: "MEMBER_NAME_TAKEN" });
+  });
+
+  test("two instances sharing storage lose updates (ADR 0011 unsupported multi-process) (#27)", async () => {
+    // Characterization test: separate lock tables simulate separate server
+    // processes against one shared store. Whole-record last-writer-wins
+    // silently drops the other process's intervening commit. This pins the
+    // documented unsupported behavior; if the host ever gains conditional
+    // writes, this test must be rewritten with the fix.
+    const inner = new MemoryTeamStore();
+    class StaleViewStore implements TeamStore {
+      snapshot: ReturnType<typeof cloneTeam> | undefined;
+      async get(teamID: string) {
+        return this.snapshot ? cloneTeam(this.snapshot) : inner.get(teamID);
+      }
+      async put(team: Parameters<TeamStore["put"]>[0]) {
+        return inner.put(team);
+      }
+      async remove(teamID: string) {
+        return inner.remove(teamID);
+      }
+      async list() {
+        return inner.list();
+      }
+    }
+    const staleStore = new StaleViewStore();
+    const runtime = new FakeRuntime();
+    const makeService = (store: TeamStore) =>
+      new TeamService({
+        store,
+        runtime,
+        config: { ...DEFAULT_CONFIG, maxMembers: 8 },
+        now: () => 100,
+        newGeneration: () => "gen-1",
+        locks: new KeyedMutex({ acquireTimeoutMs: 0 }),
+        notifier: new TeamNotifier(),
+      });
+    const serviceA = makeService(staleStore);
+    const serviceB = makeService(inner);
+
+    await serviceA.spawn("ses_lead", { name: "w1", task: "One" });
+    staleStore.snapshot = (await inner.get("ses_lead"))!;
+
+    // Process B commits a second member against the shared store.
+    await serviceB.spawn("ses_lead", { name: "w2", task: "Two" });
+    expect((await inner.get("ses_lead"))!.members.map((m) => m.name)).toEqual([
+      "w1",
+      "w2",
+    ]);
+
+    // Process A now writes from its stale whole-record snapshot: w2 is lost.
+    await serviceA.createTask("ses_lead", { subject: "From A" });
+    const team = (await inner.get("ses_lead"))!;
+    expect(team.members.map((member) => member.name)).toEqual(["w1"]);
+    expect(team.tasks).toHaveLength(1);
   });
 });

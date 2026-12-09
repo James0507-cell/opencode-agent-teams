@@ -182,6 +182,13 @@ export interface TeamRecord {
   messages: TeamMessage[];
   nextTaskNumber: number;
   nextMessageNumber: number;
+  /**
+   * Names of evicted removed members (#30). A removed member's full record
+   * can be evicted once retained tombstones exceed the bound, but its name
+   * stays reserved forever in this compact list — names are never recycled
+   * within a team. Absent on records written before eviction existed.
+   */
+  reservedNames?: string[];
 }
 
 export interface Actor {
@@ -308,6 +315,16 @@ export type WaitUntil =
 /** Single source of truth for wait-timeout bounds across tool/service/RPC layers. */
 export const WAIT_TIMEOUT_MIN_MS = 1_000;
 export const WAIT_TIMEOUT_MAX_MS = 300_000;
+
+/**
+ * Retention bounds (#30): oldest deleted-task tombstones past this count are
+ * evicted entirely (task IDs come from a monotonic counter, so eviction can
+ * never recycle an ID), and removed-member tombstones past this count are
+ * evicted into `TeamRecord.reservedNames` so their names stay reserved.
+ * Queued messages are bounded per target by `maxMessages` at send time.
+ */
+export const MAX_DELETED_TASKS_RETAINED = 100;
+export const MAX_REMOVED_MEMBERS_RETAINED = 50;
 
 export interface WaitOptions {
   timeoutMs?: number;

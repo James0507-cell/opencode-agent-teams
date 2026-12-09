@@ -61,8 +61,8 @@ Reopening a completed task now requires the task owner or the lead, matching the
 ## Consequences
 
 - Capacity reflects active members, but removed tombstones and their sessions remain until the lead disbands the team or deletes the session. With `delete_session`/`delete_sessions`, the session and transcript are removed.
-- Names are never recycled within a team, which can grow the roster record. The *active* roster is capped by `maxMembers` (configuration range 1–32, default 8); tombstones accumulate beyond it without bound (amended 2026-12-09).
-- Terminal message history is bounded by `maxMessages` (queued mail is never pruned, so effective retention is max(queued, cap)); old delivered messages are gone, not archived. Operators who need a full audit must export or persist it externally.
+- Names are never recycled within a team. The *active* roster is capped by `maxMembers` (configuration range 1–32, default 8); tombstones accumulate beyond it without bound (amended 2026-12-09; superseded in part 2026-12-09: removed-member tombstones are now evicted past 50 retained into the compact `reservedNames` list, and deleted-task tombstones past 100 — names/IDs still never reused).
+- Terminal message history is bounded by `maxMessages` (queued mail is never pruned, so effective retention is max(queued, cap)); old delivered messages are gone, not archived. Operators who need a full audit must export or persist it externally. (Amended 2026-12-09: queued mail per target is now also capped at `maxMessages` — sends fail with `MESSAGE_QUEUE_FULL` rather than dropping mail.)
 - Reconciliation makes one `session.get` call per non-removed member at startup. The active roster is capped (see above), so this is bounded.
 - A transient session lookup failure leaves the member's stored status unchanged rather than guessing it finished; the next event or resync corrects it. This is safer than deleting roster state.
 - Queued messages are visible but not automatically delivered. The lead must inspect them with `team_message_list` and resend with `team_send`.

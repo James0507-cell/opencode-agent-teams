@@ -38,7 +38,7 @@ Reload OpenCode (`/reload`) or let the config watcher pick it up. The plugin dir
 
 ## 2. Options
 
-All options are optional. Invalid types fall back to defaults; numeric values are clamped. Unknown keys, coercions, clamps, and invalid values are reported once at startup (config warnings plus an effective-config line), and a bare-string plugin registration (no options object) silently gets defaults — register with an options object to configure. State and locks are single-process: do not run two OpenCode servers against the same project expecting coordinated writes (whole-record writes are last-writer-wins across processes); there is no cross-process CAS or storage etag in the host storage API.
+All options are optional. Invalid types fall back to defaults; numeric values are clamped. Unknown keys, coercions, clamps, and invalid values are reported once at startup (config warnings plus an effective-config line), and a bare-string plugin registration (no options object) silently gets defaults — register with an options object to configure. State and locks are single-process: do not run two OpenCode servers against the same project expecting coordinated writes (whole-record writes are last-writer-wins across processes and can silently lose updates); there is no cross-process CAS or storage etag in the host storage API. Multi-process use is unsupported by decision — see [ADR 0011](adr/0011-single-process-storage.md).
 
 | Option | Type | Default | Range | Meaning |
 |---|---|---|---|---|
@@ -46,7 +46,7 @@ All options are optional. Invalid types fall back to defaults; numeric values ar
 | `maxMembers` | number | `8` | 1–32 | Active (non-removed) teammates per team. |
 | `maxTasks` | number | `256` | 1–1024 | Non-deleted tasks per team. |
 | `maxMessageBytes` | number | `65536` | 1024–1,048,576 | Maximum UTF-8 bytes in one message. |
-| `maxMessages` | number | `200` | 10–5000 | Retained messages per team. Queued messages are never pruned. |
+| `maxMessages` | number | `200` | 10–5000 | Retained messages per team. Queued mail is never dropped, but a send to a target already holding this many undelivered messages fails loudly with `MESSAGE_QUEUE_FULL` instead of growing the queue. |
 | `defaultAgent` | string | `"general"` | — | Agent when `team_spawn` omits `agent`. |
 | `defaultDelivery` | `"steer"` \| `"queue"` | `"queue"` | — | Default `team_send` delivery. |
 | `waitTimeoutMs` | number | `30000` | 1000–300000 | Default `team_wait` timeout. |
@@ -149,6 +149,6 @@ team/<leadSessionID>
 
 The record contains the roster, tasks, and retained messages. `team_disband` removes the key and clears the in-memory index. Deleting the lead session also removes the key. Removing an individual member keeps a tombstone; it does not delete the team key.
 
-Storage values are not encrypted. Do not store secrets in task descriptions or messages. Terminal message history is capped by `maxMessages`; queued messages are never pruned (effective retention is max(queued, cap)), and deleted tasks/removed members are retained until disband. A seeded parent-context excerpt is sent to the child's model but is not written to plugin storage; only `seededContext` and `contextSeedChars` metadata are kept.
+Storage values are not encrypted. Do not store secrets in task descriptions or messages. Terminal message history is capped by `maxMessages`; queued messages are never dropped, but the queue per target is capped at `maxMessages` by refusing further sends (`MESSAGE_QUEUE_FULL`). Deleted-task tombstones are evicted past 100 retained and removed-member tombstones past 50 retained (their names move to a compact reserved-names list and stay unusable); at startup, unrecorded plugin sessions/worktrees left by a killed spawn are swept (see `docs/06`). A seeded parent-context excerpt is sent to the child's model but is not written to plugin storage; only `seededContext` and `contextSeedChars` metadata are kept.
 
 There is no migration command. `normalizeTeam` validates nested records, drops invalid entries, fills defaults, and recomputes ID counters. `schemaVersion` remains `1`; a future incompatible change needs an explicit migration.
