@@ -270,6 +270,9 @@ function normalizeMessage(
     ...(asNumber(message.deliveredAt) !== undefined
       ? { deliveredAt: asNumber(message.deliveredAt) }
       : {}),
+    ...(message.delivery === "steer" || message.delivery === "queue"
+      ? { delivery: message.delivery }
+      : {}),
   };
 }
 

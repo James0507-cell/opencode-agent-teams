@@ -656,6 +656,163 @@ describe("team service", () => {
     expect(team?.messages[0]?.status).toBe("failed");
   });
 
+  test("resend reuses the stable prompt id after an ambiguous failure", async () => {
+    const { runtime, store, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    runtime.prompts.length = 0;
+
+    runtime.acceptThenThrowNextPrompt = true;
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "check this" }),
+    ).rejects.toMatchObject({ code: "MESSAGE_DELIVERY_FAILED" });
+    // The host accepted the prompt before the failure surfaced.
+    expect(runtime.prompts).toHaveLength(1);
+    const firstPromptID = runtime.prompts[0]?.id;
+    expect(firstPromptID).toBeTruthy();
+    let team = await store.get("ses_lead");
+    expect(team?.messages[0]?.status).toBe("failed");
+    const messageID = team!.messages[0]!.id;
+
+    const resent = await service.resendMessage("ses_lead", messageID);
+    expect(resent.messageID).toBe(messageID);
+    expect(runtime.prompts).toHaveLength(2);
+    // Same stable prompt id: host dedup collapses the duplicate.
+    expect(runtime.prompts[1]?.id).toBe(firstPromptID);
+    team = await store.get("ses_lead");
+    expect(team?.messages[0]?.status).toBe("delivered");
+
+    // A fresh send of the same text is a different message/prompt (at-least-once).
+    await service.send("ses_lead", { to: "reviewer", message: "check this" });
+    expect(runtime.prompts[2]?.id).not.toBe(firstPromptID);
+  });
+
+  test("resend rejects delivered messages and non-sender actors", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const other = await service.spawn("ses_lead", {
+      name: "other",
+      task: "Other",
+    });
+    const sent = await service.send(reviewer.member.sessionID, {
+      to: "lead",
+      message: "hello",
+    });
+    await expect(
+      service.resendMessage(reviewer.member.sessionID, sent.messageID),
+    ).rejects.toMatchObject({ code: "MESSAGE_ALREADY_DELIVERED" });
+
+    // A failed message from reviewer cannot be resent by other, but the
+    // original sender and the lead may resend it.
+    runtime.failNextPrompt = true;
+    await expect(
+      service.send(reviewer.member.sessionID, {
+        to: "lead",
+        message: "fragile",
+      }),
+    ).rejects.toMatchObject({ code: "MESSAGE_DELIVERY_FAILED" });
+    const failedID = (await service.listMessages("ses_lead", { status: "failed" }))
+      .messages[0]!.id;
+    await expect(
+      service.resendMessage(other.member.sessionID, failedID),
+    ).rejects.toMatchObject({ code: "MESSAGE_FORBIDDEN" });
+    const resent = await service.resendMessage("ses_lead", failedID);
+    expect(resent.messageID).toBe(failedID);
+  });
+
+  test("sends resume idle targets and the spawn assignment", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    // Assignment prompt resumes the fresh session.
+    expect(runtime.prompts.at(-1)?.resume).toBe(true);
+
+    await service.handleEvent({
+      type: "session.idle",
+      created: 200,
+      data: { sessionID: reviewer.member.sessionID },
+    });
+    await service.send("ses_lead", { to: "reviewer", message: "wake up" });
+    expect(runtime.prompts.at(-1)?.resume).toBe(true);
+
+    await service.handleEvent({
+      type: "session.execution.started",
+      created: 201,
+      data: { sessionID: reviewer.member.sessionID },
+    });
+    await service.send("ses_lead", { to: "reviewer", message: "steer me" });
+    expect(runtime.prompts.at(-1)?.resume).toBe(false);
+
+    await service.send(reviewer.member.sessionID, {
+      to: "lead",
+      message: "to lead",
+    });
+    expect(runtime.prompts.at(-1)?.resume).toBe(true);
+  });
+
+  test("resend handles pruned ids, queued orphans, and budget refusal", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberCostUsd: 0.01 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+
+    await expect(
+      service.resendMessage("ses_lead", "msg-999"),
+    ).rejects.toMatchObject({ code: "MESSAGE_NOT_FOUND" });
+
+    // Queued orphan (crash between store and prompt): resend delivers it
+    // under the same stable prompt id.
+    const team = await store.get("ses_lead");
+    team!.messages.push({
+      id: "msg-orphan",
+      from: { sessionID: "ses_lead", name: "lead" },
+      to: { sessionID: reviewer.member.sessionID, name: "reviewer" },
+      text: "orphaned note",
+      status: "queued",
+      createdAt: 1,
+      delivery: "steer",
+    });
+    team!.nextMessageNumber = Math.max(team!.nextMessageNumber, 999);
+    await store.put(team!);
+    const resent = await service.resendMessage("ses_lead", "msg-orphan");
+    expect(resent.messageID).toBe("msg-orphan");
+    const orphanPrompt = runtime.prompts.at(-1)!;
+    expect(orphanPrompt.id).toContain("msg-orphan");
+    expect(orphanPrompt.delivery).toBe("steer");
+    expect((await store.get("ses_lead"))?.messages.find((m) => m.id === "msg-orphan")?.status).toBe("delivered");
+
+    // Budget refusal on resend leaves the stored status untouched.
+    runtime.failNextPrompt = true;
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "fragile" }),
+    ).rejects.toMatchObject({ code: "MESSAGE_DELIVERY_FAILED" });
+    const failedID = (await service.listMessages("ses_lead", { status: "failed" }))
+      .messages[0]!.id;
+    await service.handleEvent({
+      type: "session.usage.updated",
+      created: 300,
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0.05,
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    });
+    await expect(
+      service.resendMessage("ses_lead", failedID),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+    expect(
+      (await store.get("ses_lead"))?.messages.find((m) => m.id === failedID)?.status,
+    ).toBe("failed");
+  });
+
   test("marks a teammate failed when assignment delivery rejects", async () => {
     const { runtime, store, service } = setup();
     runtime.failNextPrompt = true;

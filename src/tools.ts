@@ -116,8 +116,13 @@ const SEND_INPUT: Record<string, unknown> = {
       description:
         "steer delivers before the receiver's next model call; queue waits until it finishes current work.",
     },
+    retry_id: {
+      type: "string",
+      description:
+        "Resend a stored failed/queued message by ID instead of sending a new one: reuses the original message and stable prompt ID so host dedup collapses an accept-then-error first attempt. When set, to/message are ignored. Original sender or lead only.",
+    },
   },
-  required: ["to", "message"],
+  required: [],
   additionalProperties: false,
 };
 
@@ -489,13 +494,28 @@ export function registerTeamTools(
   editor.add({
     name: "team_send",
     description:
-      "Send a durable message to the lead or another teammate. A running target receives steer/queue input; an idle target is resumed. Returns after inbox acceptance, not a reply.",
+      "Send a durable message to the lead or another teammate. A running target receives steer/queue input; an idle target is resumed. 'Delivered' means the host accepted it into the target inbox, not that it was read or acted on. If delivery fails ambiguously (the host may have accepted it), retry with retry_id=<messageID> to reuse the same stable prompt ID instead of sending a fresh duplicate. Returns after inbox acceptance, not a reply.",
     input: SEND_INPUT,
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["send"], {
         target: input.to,
+        ...(input.retry_id ? { retryID: input.retry_id } : {}),
       });
       return guarded(async () => {
+        if (typeof input.retry_id === "string" && input.retry_id) {
+          const result = await service.resendMessage(
+            context.sessionID,
+            input.retry_id,
+            { delivery: input.delivery, signal: context.signal },
+          );
+          return {
+            ok: true,
+            messageID: result.messageID,
+            to: result.to,
+            team: briefTeam(result.summary),
+            retried: true,
+          };
+        }
         const result = await service.send(context.sessionID, {
           to: input.to,
           message: input.message,
@@ -542,7 +562,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_message_list",
     description:
-      "List recent stored messages, optionally filtered by status, or read one message's full text by ID. Message history is bounded by the plugin's retention setting. Use this to inspect queued or failed messages and resend them.",
+      "List recent stored messages, optionally filtered by status, or read one message's full text by ID. Message history is bounded by the plugin's retention setting (queued messages are retained). To retry a failed/queued message, call team_send with retry_id=<id>: it reuses the same stable prompt ID so an accepted-then-errored original is deduped by the host. A fresh team_send with the same text creates a new message and may duplicate the original.",
     input: MESSAGE_LIST_INPUT,
     execute: async (input, context) =>
       guarded(async () => {

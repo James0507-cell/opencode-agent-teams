@@ -126,6 +126,8 @@ export interface TeamMessage {
   status: MessageStatus;
   createdAt: number;
   deliveredAt?: number;
+  /** Prompt delivery mode recorded at send time (used again on resend). */
+  delivery?: Delivery;
 }
 
 export interface TeamRecord {

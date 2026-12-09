@@ -37,6 +37,7 @@ import {
   TeamError,
   type Actor,
   type CreateTaskInput,
+  type Delivery,
   type MessageStatus,
   type SendInput,
   type SpawnInput,
@@ -567,6 +568,7 @@ export class TeamService {
           id: promptID(committedTeam.id, committedTeam.generation, `assignment_${member.sessionID}`),
           text: memberPrompt(committedTeam, member, task, parentContext),
           delivery: "queue",
+          resume: true,
           metadata: { teamID: committedTeam.id, teamMessage: "assignment" },
           signal,
         });
@@ -679,16 +681,69 @@ export class TeamService {
         text,
         status: "queued",
         createdAt: this.now(),
+        delivery: delivery ?? this.config.defaultDelivery,
       });
       current.messages = pruneMessages(current.messages, this.config.maxMessages);
       current.updatedAt = this.now();
       await this.store.put(current);
+      const targetMember =
+        currentTarget.name === "lead"
+          ? undefined
+          : this.findActiveMember(current, currentTarget.name);
       return {
         messageID: id,
         generation: current.generation,
         targetName: currentTarget.name,
         targetSessionID: currentTarget.sessionID,
+        text,
+        senderName: actor.name,
+        senderSessionID: actor.sessionID,
+        delivery: delivery ?? this.config.defaultDelivery,
+        // Idle (or not-yet-running) targets are resumed by the prompt;
+        // the lead is always resumable.
+        resume:
+          currentTarget.name === "lead" || targetMember?.status !== "running",
       };
+    });
+
+    return this.deliverStoredMessage(team, stored, signal);
+  }
+
+  /**
+   * Unlocked delivery tail shared by `send` and `resendMessage`: revalidate
+   * the target, prompt with the stable per-message prompt ID, and mark the
+   * stored record. When a mark fails, errors carry the record's actual
+   * stored status (read back) instead of a guess.
+   */
+  private async deliverStoredMessage(
+    team: TeamRecord,
+    stored: {
+      messageID: string;
+      generation: string;
+      targetName: string;
+      targetSessionID: string;
+      text: string;
+      senderName: string;
+      senderSessionID: string;
+      delivery: Delivery;
+      resume: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ messageID: string; to: string; summary: TeamSummary }> {
+    const failureDetails = async (
+      marked: boolean,
+    ): Promise<Record<string, unknown>> => ({
+      messageID: stored.messageID,
+      target: stored.targetName,
+      ...(marked
+        ? {}
+        : {
+            storedStatus: await this.storedMessageStatus(
+              team.id,
+              stored.generation,
+              stored.messageID,
+            ),
+          }),
     });
 
     const beforePrompt = await this.store.get(team.id);
@@ -700,7 +755,7 @@ export class TeamService {
         : this.findActiveMember(beforePrompt, stored.targetName)?.sessionID ===
           stored.targetSessionID);
     if (!targetStillValid) {
-      await this.markMessage(
+      const markedFailed = await this.markMessage(
         team.id,
         stored.generation,
         stored.messageID,
@@ -709,7 +764,7 @@ export class TeamService {
       throw new TeamError(
         "MESSAGE_DELIVERY_FAILED",
         `Message "${stored.messageID}" was stored but the target changed before delivery.`,
-        { messageID: stored.messageID, target: stored.targetName },
+        await failureDetails(markedFailed),
       );
     }
 
@@ -717,35 +772,38 @@ export class TeamService {
       await this.runtime.prompt({
         sessionID: stored.targetSessionID,
         id: promptID(team.id, stored.generation, stored.messageID),
-        text: `Agent ${initialActor.name} sent a message:\n\n${text}`,
-        delivery: delivery ?? this.config.defaultDelivery,
+        text: `Agent ${stored.senderName} sent a message:\n\n${stored.text}`,
+        delivery: stored.delivery,
+        resume: stored.resume,
         metadata: {
           teamID: team.id,
           teamGeneration: stored.generation,
           teamMessageID: stored.messageID,
-          senderSessionID: initialActor.sessionID,
-          senderName: initialActor.name,
+          senderSessionID: stored.senderSessionID,
+          senderName: stored.senderName,
         },
         signal,
       });
     } catch (error) {
-      await this.markMessage(
+      const markedFailed = await this.markMessage(
         team.id,
         stored.generation,
         stored.messageID,
         "failed",
       );
       this.notifier.notify(team.id);
+      const details = await failureDetails(markedFailed);
       if (signal?.aborted) {
         throw new TeamError(
           "ABORTED",
           `Message "${stored.messageID}" was stored but delivery was aborted.`,
+          details,
         );
       }
       throw new TeamError(
         "MESSAGE_DELIVERY_FAILED",
         `Message "${stored.messageID}" was stored but could not be delivered to "${stored.targetName}".`,
-        { cause: String(error) },
+        { ...details, cause: String(error) },
       );
     }
 
@@ -760,7 +818,7 @@ export class TeamService {
       throw new TeamError(
         "MESSAGE_DELIVERY_FAILED",
         `Message "${stored.messageID}" reached the inbox but its delivery record changed (team removed or member removed).`,
-        { messageID: stored.messageID, target: stored.targetName },
+        await failureDetails(false),
       );
     }
     const current = await this.store.get(team.id);
@@ -769,6 +827,110 @@ export class TeamService {
       to: stored.targetName,
       summary: this.summary(current ?? team),
     };
+  }
+
+  /** Actual stored status of a message, or "absent" if the record is gone. */
+  private async storedMessageStatus(
+    teamID: string,
+    generation: string,
+    messageID: string,
+  ): Promise<string> {
+    const team = await this.store.get(teamID);
+    if (!team || team.generation !== generation) return "absent";
+    return (
+      team.messages.find((item) => item.id === messageID)?.status ?? "absent"
+    );
+  }
+
+  /**
+   * Retry delivery of a stored failed/queued message under its ORIGINAL
+   * message ID and prompt ID, so host inbox dedup can collapse an
+   * accept-then-error first attempt instead of delivering a duplicate.
+   * Only the original sender or the lead may resend.
+   */
+  async resendMessage(
+    actorSessionID: string,
+    rawMessageID: string,
+    options?: { delivery?: SendInput["delivery"]; signal?: AbortSignal },
+  ): Promise<{ messageID: string; to: string; summary: TeamSummary }> {
+    assertEnabled(this.config);
+    throwIfAborted(options?.signal);
+    const messageID = requireString(rawMessageID, "messageID", {
+      maxLength: 128,
+    });
+    const delivery = optionalEnum(
+      options?.delivery,
+      ["steer", "queue"] as const,
+      "delivery",
+    );
+    const team = await this.resolveTeam(actorSessionID, false);
+    const expectedGeneration = team.generation;
+
+    const stored = await this.locks.run(team.id, async () => {
+      const current = await this.reload(team.id);
+      this.assertGeneration(current, expectedGeneration);
+      const actor = this.actorFor(current, actorSessionID);
+      const message = current.messages.find((item) => item.id === messageID);
+      if (!message) {
+        throw new TeamError(
+          "MESSAGE_NOT_FOUND",
+          `Message "${messageID}" was not found or was pruned.`,
+        );
+      }
+      if (!actor.isLead && message.from.sessionID !== actorSessionID) {
+        throw new TeamError(
+          "MESSAGE_FORBIDDEN",
+          `Only the original sender or the lead may resend message "${messageID}".`,
+        );
+      }
+      if (message.status === "delivered") {
+        throw new TeamError(
+          "MESSAGE_ALREADY_DELIVERED",
+          `Message "${messageID}" was already delivered.`,
+        );
+      }
+      const targetValid =
+        message.to.name === "lead"
+          ? current.leadSessionID === message.to.sessionID
+          : this.findActiveMember(current, message.to.name)?.sessionID ===
+            message.to.sessionID;
+      if (!targetValid) {
+        message.status = "failed";
+        current.updatedAt = this.now();
+        await this.store.put(current);
+        throw new TeamError(
+          "MESSAGE_DELIVERY_FAILED",
+          `Message "${messageID}" was stored but the target changed before delivery.`,
+          { messageID, target: message.to.name },
+        );
+      }
+      this.assertTargetBudget(current, message.to.name);
+      if (message.status === "failed") {
+        message.status = "queued";
+        current.updatedAt = this.now();
+        await this.store.put(current);
+      }
+      const targetMember =
+        message.to.name === "lead"
+          ? undefined
+          : this.findActiveMember(current, message.to.name);
+      return {
+        messageID: message.id,
+        generation: current.generation,
+        targetName: message.to.name,
+        targetSessionID: message.to.sessionID,
+        text: message.text,
+        senderName: message.from.name,
+        senderSessionID: message.from.sessionID,
+        // Preserve the original delivery mode unless the resend overrides it.
+        delivery:
+          delivery ?? message.delivery ?? this.config.defaultDelivery,
+        resume:
+          message.to.name === "lead" || targetMember?.status !== "running",
+      };
+    });
+
+    return this.deliverStoredMessage(team, stored, options?.signal);
   }
 
   async wait(
