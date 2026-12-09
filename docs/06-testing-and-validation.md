@@ -368,6 +368,8 @@ All runs exited 0 with full check passes. On these trivial tasks the team arm to
 
 Targeted live check of the new predicate wait: a scratch run instructed the model to `team_spawn` a `tester` teammate, then `team_wait({until:"member_idle", member:"tester"})`, then `team_list`. The model returned `{"satisfied": true, "timedOut": false, "status": "inactive"}` in one wait call, confirming the predicate arguments work end-to-end against the real plugin.
 
+Real-task validation of 0.4.0 (2026-12-09, scratch Git project, `opencode-go/deepseek-v4.1-flash`): the lead was instructed to delegate everything — an implementer teammate claimed and completed T1 ("Implement multiply with tests": `multiply(a,b)` in `src/calc.ts` plus `tests/calc.test.ts`), then a verifier teammate was reassigned T2 (blockedBy T1) and woke on assignment, independently re-read the files, ran `bun test`, and probed 22 edge cases before completing T2. The lead used one `team_wait({until:"all_tasks_completed"})` call and summarized correctly. Independent re-check after the run: `bun test` = 10 pass / 0 fail (27 assertions); only `src/calc.ts` modified and `tests/` added. Observed wart: each teammate's auto-report plus its `team_send` result delivered duplicate completion messages to the lead, costing two extra no-action lead turns — the known duplication upstream spawn-notify suppression would fix (see `docs/13`).
+
 ---
 
 ## 6. Known gaps
