@@ -110,7 +110,7 @@ All options are optional. Numeric values are clamped into safe ranges; invalid t
 | `maxMembers` | `8` | Maximum active (non-removed) teammates per team, 1–32. |
 | `maxTasks` | `256` | Maximum non-deleted tasks per team, 1–1024. |
 | `maxMessageBytes` | `65536` | Maximum UTF-8 bytes in one message, 1 KiB–1 MiB. |
-| `maxMessages` | `200` | Retained messages per team, 10–5000. Queued messages are never pruned. |
+| `maxMessages` | `200` | Retained messages per team, 10–5000. Queued mail is never dropped; sends beyond this many undelivered messages to one target fail with `MESSAGE_QUEUE_FULL`. |
 | `defaultAgent` | `general` | Agent used when `team_spawn` omits `agent`. |
 | `defaultDelivery` | `queue` | Default `team_send` delivery. |
 | `waitTimeoutMs` | `30000` | Default `team_wait` timeout, 1–300 seconds. |
@@ -244,7 +244,7 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 - `team_send` stores a message in plugin storage, then prompts the target session with sender framing. The message is marked `delivered` when the inbox accepts it, not when the model reads it.
 - `team_wait` is event-driven. The event router watches `session.status`, `session.idle`, `session.execution.*`, and `session.deleted`; durable event sequences keep stale events from regressing member status.
 - Tasks are stored in plugin storage and updated under a per-team in-process mutex with a revision check.
-- Terminal message history is capped by `maxMessages`; queued messages are never pruned (effective retention is the larger of the queued count and the cap), so a crash between storage and delivery remains visible through `team_message_list`.
+- Terminal message history is capped by `maxMessages`; queued messages are never dropped, but each target's queue is capped at `maxMessages` (further sends fail with `MESSAGE_QUEUE_FULL`) so a crash between storage and delivery remains visible through `team_message_list` without unbounded growth. Deleted-task and removed-member tombstones are likewise evicted past fixed bounds (100/50 retained; removed names stay reserved in a compact list).
 - On restart, members whose sessions are confirmed missing are marked removed and their in-progress tasks are released. A transient session lookup failure does not delete roster state, and work is never auto-resumed.
 - Removing a member attempts an interrupt, releases its in-progress tasks, and marks queued mail as failed. Removed names stay reserved so historical task owners remain unambiguous.
 
@@ -273,7 +273,7 @@ For write-heavy or conflicting work, pass `worktree: true` to `team_spawn`. The 
 - **No automatic replay.** Restart reconciliation marks missing members and fails their queued mail; it does not auto-resume work or resend messages.
 - **No team transfer.** The team is keyed by and led by the lead session. `team_disband` or deletion of the lead session removes shared state; there is no ownership transfer.
 - **Child sessions and worktrees outlive membership.** `team_remove` and `team_disband` do not delete child sessions unless `delete_session`/`delete_sessions` is true, and do not remove worktrees unless `remove_worktree`/`remove_worktrees` is true. Removed members lose team-tool access, but an inbox item already admitted by the host may still run later. Delete the session when that matters.
-- **Bounded history.** Delivered/failed messages beyond `maxMessages` are pruned. Queued messages are retained.
+- **Bounded history.** Delivered/failed messages beyond `maxMessages` are pruned; queued messages are retained but queues are capped per target (`MESSAGE_QUEUE_FULL`). Deleted tasks and removed members are evicted past retention bounds while task IDs (monotonic counters) and member names (reserved-names list) are never reused. At startup the plugin sweeps sessions/worktrees left unrecorded by a killed spawn.
 - **Usage is a cache.** `cost` and `tokens` come from session metadata events; use OpenCode's session data for authoritative billing. The cost cap is checked on usage events, so one in-flight turn can slightly exceed it before the interrupt lands.
 - **Not known to appear in the native subagent catalog.** Plugin-created child sessions are real child sessions with auto-reports, but the plugin keeps its own roster and does not rely on a native catalog entry.
 - **Auto-report noise.** A child's last reply wakes the lead whenever it finishes. Teammates should send concise final results.

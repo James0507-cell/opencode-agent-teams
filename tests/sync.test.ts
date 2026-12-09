@@ -44,6 +44,79 @@ describe("keyed mutex", () => {
     const next = await mutex.run("team", async () => "ok");
     expect(next).toBe("ok");
   });
+
+  test("a wedged holder times out queued waiters and their work never runs (#28)", async () => {
+    const mutex = new KeyedMutex({ acquireTimeoutMs: 25 });
+    let release!: () => void;
+    const held = mutex.run(
+      "team",
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    let waiterRan = false;
+    const waiter = mutex.run("team", async () => {
+      waiterRan = true;
+    });
+
+    await expect(waiter).rejects.toMatchObject({
+      code: "LOCK_ACQUIRE_TIMEOUT",
+    });
+    expect(waiterRan).toBe(false);
+
+    release();
+    await held;
+    // Give the abandoned chain entry a chance to (not) run its work.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(waiterRan).toBe(false);
+
+    // The chain is healthy again for later callers.
+    await expect(mutex.run("team", async () => "ok")).resolves.toBe("ok");
+  });
+
+  test("normal contention inside the bound still serializes correctly (#28)", async () => {
+    const mutex = new KeyedMutex({ acquireTimeoutMs: 1_000 });
+    const order: string[] = [];
+    const first = mutex.run("team", async () => {
+      order.push("first:start");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      order.push("first:end");
+    });
+    const second = mutex.run("team", async () => {
+      order.push("second:start");
+    });
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first:start", "first:end", "second:start"]);
+  });
+
+  test("acquire timeout does not bound work already inside the lock (#28)", async () => {
+    const mutex = new KeyedMutex({ acquireTimeoutMs: 25 });
+    const started = Date.now();
+    const result = await mutex.run("team", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return "done";
+    }, { acquireTimeoutMs: 25 });
+    expect(result).toBe("done");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(50);
+  });
+
+  test("a per-run timeout overrides the mutex default (#28)", async () => {
+    const mutex = new KeyedMutex({ acquireTimeoutMs: 0 });
+    let release!: () => void;
+    const held = mutex.run(
+      "team",
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await expect(
+      mutex.run("team", async () => "never", { acquireTimeoutMs: 20 }),
+    ).rejects.toMatchObject({ code: "LOCK_ACQUIRE_TIMEOUT" });
+    release();
+    await held;
+  });
 });
 
 describe("team notifier", () => {

@@ -380,6 +380,14 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
       Math.floor(asNumber(value.nextMessageNumber) ?? 1) - 1,
     ) + 1;
 
+  const reservedNames = [
+    ...new Set(
+      asArray<unknown>(value.reservedNames).filter(
+        (item): item is string => typeof item === "string" && item.length > 0,
+      ),
+    ),
+  ];
+
   return {
     schemaVersion: 1,
     id: value.id,
@@ -396,6 +404,7 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
     messages,
     nextTaskNumber: taskNumber,
     nextMessageNumber: messageNumber,
+    ...(reservedNames.length > 0 ? { reservedNames } : {}),
   };
 }
 

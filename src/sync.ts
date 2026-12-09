@@ -1,15 +1,48 @@
+import { TeamError } from "./types";
+
 /**
  * Serializes read-modify-write operations per team. OpenCode runs one server
  * process per installation, so an in-process mutex is sufficient for the MVP;
- * multi-process coordination is an explicit non-goal.
+ * multi-process coordination is an explicit non-goal (ADR 0011).
+ *
+ * Acquire timeout (#28): a caller that cannot ENTER the critical section
+ * within the bound fails with `LOCK_ACQUIRE_TIMEOUT` instead of queueing
+ * forever behind a wedged holder, and its work is abandoned (never runs
+ * late). The timeout bounds waiting only — a holder already inside the
+ * section is not interrupted. `0` disables the timeout.
  */
+export const DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS = 30_000;
+
+export interface KeyedMutexOptions {
+  acquireTimeoutMs?: number;
+}
+
 export class KeyedMutex {
   private readonly chains = new Map<string, Promise<unknown>>();
+  private readonly acquireTimeoutMs: number;
 
-  run<T>(key: string, work: () => Promise<T> | T): Promise<T> {
+  constructor(options: KeyedMutexOptions = {}) {
+    this.acquireTimeoutMs =
+      options.acquireTimeoutMs ?? DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS;
+  }
+
+  run<T>(
+    key: string,
+    work: () => Promise<T> | T,
+    options?: KeyedMutexOptions,
+  ): Promise<T> {
+    const timeoutMs = options?.acquireTimeoutMs ?? this.acquireTimeoutMs;
     const previous = this.chains.get(key) ?? Promise.resolve();
-    const next = previous.then(work, work);
-    const tail = next.then(
+    let abandoned = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const runWork = async (): Promise<T> => {
+      if (abandoned) return undefined as T;
+      // Work has started: the acquire bound no longer applies (#28).
+      if (timer !== undefined) clearTimeout(timer);
+      return work();
+    };
+    const executed = previous.then(runWork, runWork);
+    const tail = executed.then(
       () => undefined,
       () => undefined,
     );
@@ -17,7 +50,25 @@ export class KeyedMutex {
     void tail.finally(() => {
       if (this.chains.get(key) === tail) this.chains.delete(key);
     });
-    return next;
+    if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) return executed;
+
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        abandoned = true;
+        reject(
+          new TeamError(
+            "LOCK_ACQUIRE_TIMEOUT",
+            `Timed out after ${timeoutMs}ms waiting for the lock for team "${key}"; the lock holder may be wedged. Retry the operation.`,
+            { teamID: key, timeoutMs },
+          ),
+        );
+      }, timeoutMs);
+    });
+    const clearTimer = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    void executed.then(clearTimer, clearTimer);
+    return Promise.race([executed, timedOut]);
   }
 }
 

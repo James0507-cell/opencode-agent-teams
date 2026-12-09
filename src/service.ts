@@ -6,6 +6,7 @@ import {
   createTask,
   dependenciesSatisfied,
   findTask,
+  pruneDeletedTasks,
   taskSummary,
   updateTask,
   visibleTasks,
@@ -19,7 +20,13 @@ import {
   newGeneration,
   type TeamStore,
 } from "./store";
-import { delay, sharedTeamLocks, sharedTeamNotifier, type TeamNotifier } from "./sync";
+import {
+  delay,
+  sharedTeamLocks,
+  sharedTeamNotifier,
+  type KeyedMutex,
+  type TeamNotifier,
+} from "./sync";
 import { pruneMessages } from "./messages";
 import type { RuntimeSession, TeamRuntime } from "./runtime";
 import {
@@ -38,6 +45,7 @@ import {
 import {
   TeamError,
   memberOverBudget,
+  MAX_REMOVED_MEMBERS_RETAINED,
   WAIT_TIMEOUT_MAX_MS,
   WAIT_TIMEOUT_MIN_MS,
   type Actor,
@@ -76,6 +84,15 @@ const MAX_ASSIGNMENT_LENGTH = 100_000;
  */
 export const STALE_STARTING_RECONCILE_MS = 10 * 60_000;
 export const STALE_RUNNING_RECONCILE_MS = 30 * 60_000;
+
+/**
+ * Orphan-sweep grace (#29): a provably plugin-created but unrecorded session
+ * younger than this may belong to an in-flight spawn (phase 2 creates the
+ * session/worktree before phase 3 persists the member), so the sweep leaves
+ * it for a later startup. In-flight names additionally guarded by the
+ * process-wide spawn reservation set regardless of age.
+ */
+export const ORPHAN_SWEEP_GRACE_MS = 120_000;
 const ajv = new Ajv({ allErrors: true, strict: false, addUsedSchema: false });
 
 /** Per-field monotonic merge: stale usage snapshots never lower counters. */
@@ -137,6 +154,12 @@ export interface TeamServiceOptions {
   location?: string;
   /** Test seam for deterministic team generations. */
   newGeneration?: () => string;
+  /**
+   * Lock table seam. Production uses the process-wide shared table. Tests
+   * inject separate tables to simulate separate processes sharing storage
+   * (#27 characterization).
+   */
+  locks?: KeyedMutex;
 }
 
 export class TeamService {
@@ -148,7 +171,7 @@ export class TeamService {
   private readonly reconnectDelayMs: number;
   private readonly location?: string;
   private readonly newGeneration: () => string;
-  private readonly locks = sharedTeamLocks;
+  private readonly locks: KeyedMutex;
   private readonly sessionIndex = new Map<string, string>();
 
   constructor(options: TeamServiceOptions) {
@@ -162,6 +185,7 @@ export class TeamService {
       ? canonicalPath(options.location)
       : options.location;
     this.newGeneration = options.newGeneration ?? newGeneration;
+    this.locks = options.locks ?? sharedTeamLocks;
   }
 
   /** Rebuild the session -> team index after a restart. Never auto-resumes work. */
@@ -180,6 +204,173 @@ export class TeamService {
       // lookup cannot stall every other operation for the team (#28).
       const budgetInterrupts = await this.hydrateTeam(listed.id);
       await this.interruptBudgetMembers(budgetInterrupts);
+    }
+    await this.sweepOrphanedArtifacts();
+  }
+
+  /**
+   * Startup reconciliation sweep (#29): a hard kill between phase-2 creation
+   * (worktree/session) and phase-3 member commit leaves artifacts no team
+   * record points at. Inventory sessions/worktrees through the runtime seam
+   * and remove only what is provably plugin-created AND unrecorded:
+   * sessions parented to a known lead of this location with the spawn title
+   * pattern, and worktrees whose basename carries the `agent-teams-` prefix.
+   * Anything referenced by ANY team record (the worktree inventory is
+   * project-scoped, so other locations' recorded worktrees must be
+   * protected too), reserved by an in-flight spawn in this process, or
+   * younger than the grace bound is never touched. An artifact with no
+   * reported creation time has no age proof and is never touched either.
+   * Guards are re-read immediately before each removal so a spawn that
+   * commits during the sweep is protected. When the runtime cannot list
+   * (older hosts), the sweep skips silently.
+   */
+  private async sweepOrphanedArtifacts(): Promise<void> {
+    if (!this.runtime.listSessions && !this.runtime.listWorktrees) return;
+    let teams: TeamRecord[];
+    try {
+      teams = await this.store.list();
+    } catch (error) {
+      console.error("[agent-teams] orphan sweep skipped; could not list teams", error);
+      return;
+    }
+    const collectGuards = (list: TeamRecord[]) => {
+      const leadSessionIDs = new Set<string>();
+      const referencedSessions = new Set<string>();
+      const referencedWorktrees = new Set<string>();
+      for (const team of list) {
+        referencedSessions.add(team.leadSessionID);
+        if (
+          !this.location ||
+          !team.location ||
+          samePath(team.location, this.location)
+        ) {
+          leadSessionIDs.add(team.leadSessionID);
+        }
+        for (const member of team.members) {
+          referencedSessions.add(member.sessionID);
+          if (member.worktree) {
+            referencedWorktrees.add(canonicalPath(member.worktree));
+          }
+        }
+      }
+      const inFlightNames = new Set<string>();
+      for (const names of spawnReservations.values()) {
+        for (const name of names) inFlightNames.add(name);
+      }
+      return { leadSessionIDs, referencedSessions, referencedWorktrees, inFlightNames };
+    };
+    let guards = collectGuards(teams);
+    const refreshGuards = async (): Promise<boolean> => {
+      try {
+        guards = collectGuards(await this.store.list());
+        return true;
+      } catch (error) {
+        console.error(
+          "[agent-teams] orphan sweep skipped removal; could not re-list teams",
+          error,
+        );
+        return false;
+      }
+    };
+    const worktreeInFlight = (base: string): boolean => {
+      for (const name of guards.inFlightNames) {
+        if (base.startsWith(`agent-teams-${name}-`)) return true;
+      }
+      return false;
+    };
+    const now = this.now();
+    const removedSessions: string[] = [];
+    const removedWorktrees: string[] = [];
+
+    if (this.runtime.listSessions) {
+      let summaries: Awaited<ReturnType<NonNullable<TeamRuntime["listSessions"]>>>;
+      try {
+        summaries = await this.runtime.listSessions();
+      } catch (error) {
+        console.error("[agent-teams] orphan sweep could not list sessions; skipping session sweep", error);
+        summaries = [];
+      }
+      for (const session of summaries) {
+        if (guards.referencedSessions.has(session.id)) continue;
+        if (!session.parentID || !guards.leadSessionIDs.has(session.parentID)) continue;
+        const titleMatch = /^Team ([a-z][a-z0-9-]{0,31}): /.exec(session.title ?? "");
+        if (!titleMatch) continue;
+        if (guards.inFlightNames.has(titleMatch[1]!)) continue;
+        if (
+          session.createdAt === undefined ||
+          now - session.createdAt < ORPHAN_SWEEP_GRACE_MS
+        ) {
+          continue;
+        }
+        if (!(await refreshGuards())) break;
+        if (guards.referencedSessions.has(session.id)) continue;
+        if (!session.parentID || !guards.leadSessionIDs.has(session.parentID)) continue;
+        if (guards.inFlightNames.has(titleMatch[1]!)) continue;
+        console.error(
+          `[agent-teams] orphan sweep: removing unrecorded plugin session ${session.id} (parent ${session.parentID}, title "${session.title ?? ""}")`,
+        );
+        try {
+          await this.runtime.interrupt(session.id);
+        } catch (error) {
+          console.error(
+            `[agent-teams] orphan sweep: interrupt of ${session.id} failed; deleting session anyway`,
+            error,
+          );
+        }
+        try {
+          await this.runtime.removeSession(session.id);
+          removedSessions.push(session.id);
+        } catch (error) {
+          console.error(
+            `[agent-teams] orphan sweep: could not remove orphan session ${session.id}`,
+            error,
+          );
+        }
+      }
+    }
+
+    if (this.runtime.listWorktrees) {
+      let entries: Awaited<ReturnType<NonNullable<TeamRuntime["listWorktrees"]>>>;
+      try {
+        entries = await this.runtime.listWorktrees();
+      } catch (error) {
+        console.error("[agent-teams] orphan sweep could not list worktrees; skipping worktree sweep", error);
+        entries = [];
+      }
+      for (const entry of entries) {
+        if (guards.referencedWorktrees.has(canonicalPath(entry.directory))) continue;
+        const base =
+          entry.directory.split(/[\\/]/).filter(Boolean).pop() ?? "";
+        if (!base.startsWith("agent-teams-")) continue;
+        if (worktreeInFlight(base)) continue;
+        if (
+          entry.createdAt === undefined ||
+          now - entry.createdAt < ORPHAN_SWEEP_GRACE_MS
+        ) {
+          continue;
+        }
+        if (!(await refreshGuards())) break;
+        if (guards.referencedWorktrees.has(canonicalPath(entry.directory))) continue;
+        if (worktreeInFlight(base)) continue;
+        console.error(
+          `[agent-teams] orphan sweep: removing unrecorded plugin worktree ${entry.directory}`,
+        );
+        try {
+          await this.runtime.removeWorktree(entry.directory);
+          removedWorktrees.push(entry.directory);
+        } catch (error) {
+          console.error(
+            `[agent-teams] orphan sweep: could not remove orphan worktree ${entry.directory}`,
+            error,
+          );
+        }
+      }
+    }
+
+    if (removedSessions.length > 0 || removedWorktrees.length > 0) {
+      console.error(
+        `[agent-teams] orphan sweep removed ${removedSessions.length} session(s) and ${removedWorktrees.length} worktree(s) left by interrupted spawns`,
+      );
     }
   }
 
@@ -263,6 +454,8 @@ export class TeamService {
         current.messages = retained;
         dirty = true;
       }
+      if (pruneDeletedTasks(current)) dirty = true;
+      if (this.pruneRemovedMembers(current)) dirty = true;
 
       for (const check of checks) {
         const member = current.members.find(
@@ -516,10 +709,14 @@ export class TeamService {
       }
       const reservedName = requestedName
         ? validateMemberName(requestedName)
-        : nextMemberName(current.members, reserved);
+        : nextMemberName(current.members, new Set([
+            ...reserved,
+            ...(current.reservedNames ?? []),
+          ]));
       if (
         current.members.some((member) => member.name === reservedName) ||
-        reserved.has(reservedName)
+        reserved.has(reservedName) ||
+        (current.reservedNames?.includes(reservedName) ?? false)
       ) {
         throw new TeamError(
           "MEMBER_NAME_TAKEN",
@@ -679,12 +876,16 @@ export class TeamService {
             { occupied, limit: this.config.maxMembers },
           );
         }
-        if (current.members.some((item) => item.name === name)) {
+        if (
+          current.members.some((item) => item.name === name) ||
+          (current.reservedNames?.includes(name) ?? false)
+        ) {
           throw new TeamError(
             "MEMBER_NAME_TAKEN",
             `Teammate name "${name}" is already in use, including by a removed member.`,
           );
         }
+        this.pruneRemovedMembers(current);
         current.members.push(member);
         current.updatedAt = this.now();
         await this.store.put(current);
@@ -866,6 +1067,7 @@ export class TeamService {
         throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
       }
       this.assertTargetBudget(current, currentTarget.name);
+      this.assertTargetQueueSpace(current, currentTarget);
       const id = `msg-${current.nextMessageNumber}`;
       current.nextMessageNumber += 1;
       current.messages.push({
@@ -1100,6 +1302,7 @@ export class TeamService {
       }
       this.assertTargetBudget(current, message.to.name);
       if (message.status === "failed") {
+        this.assertTargetQueueSpace(current, message.to);
         message.status = "queued";
         current.updatedAt = this.now();
         await this.store.put(current);
@@ -1440,6 +1643,7 @@ export class TeamService {
       if (options?.deleteSession && !member.sessionDeleted) {
         member.sessionDeletePending = true;
       }
+      this.pruneRemovedMembers(current);
       current.updatedAt = this.now();
       await this.store.put(current);
       this.notifier.notify(current.id);
@@ -1766,6 +1970,7 @@ export class TeamService {
         this.config.maxTasks,
         actor,
       );
+      pruneDeletedTasks(current);
       await this.store.put(current);
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
@@ -2145,6 +2350,7 @@ export class TeamService {
           }
         }
       }
+      pruneDeletedTasks(current);
       await this.store.put(current);
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
@@ -3159,6 +3365,62 @@ export class TeamService {
         `Teammate "${targetName}" exceeded the configured cost cap and cannot receive more work until the cap is raised or the team is reset.`,
       );
     }
+  }
+
+  /**
+   * Bounded queued retention (#30): undelivered mail is never dropped, so
+   * instead the send fails loudly once a target already holds `maxMessages`
+   * queued messages. The lead can then wait for delivery, remove the member
+   * (which fails its queued mail), or raise `maxMessages` explicitly.
+   */
+  private assertTargetQueueSpace(
+    team: TeamRecord,
+    target: { sessionID: string; name: string },
+  ): void {
+    const cap = this.config.maxMessages;
+    let queued = 0;
+    for (const message of team.messages) {
+      if (message.to.sessionID === target.sessionID && message.status === "queued") {
+        queued += 1;
+      }
+    }
+    if (queued >= cap) {
+      throw new TeamError(
+        "MESSAGE_QUEUE_FULL",
+        `"${target.name}" already has ${queued} undelivered messages (cap ${cap}); undelivered mail is never dropped, so wait for delivery, remove the member, or raise maxMessages.`,
+        { target: target.name, queued, cap },
+      );
+    }
+  }
+
+  /**
+   * Evict oldest removed-member tombstones past the retention bound (#30),
+   * moving their names into `reservedNames` so names are never recycled.
+   * Members still owing cleanup (pending session deletion or a worktree not
+   * yet removed) are never evicted — their record is retry inventory.
+   */
+  private pruneRemovedMembers(team: TeamRecord): boolean {
+    const evictable = team.members.filter(
+      (member) =>
+        member.status === "removed" &&
+        !member.sessionDeletePending &&
+        member.worktree === undefined,
+    );
+    if (evictable.length <= MAX_REMOVED_MEMBERS_RETAINED) return false;
+    const evictIDs = new Set(
+      evictable
+        .slice(0, evictable.length - MAX_REMOVED_MEMBERS_RETAINED)
+        .map((member) => member.sessionID),
+    );
+    const names = new Set(team.reservedNames ?? []);
+    for (const member of team.members) {
+      if (evictIDs.has(member.sessionID)) names.add(member.name);
+    }
+    team.members = team.members.filter(
+      (member) => !evictIDs.has(member.sessionID),
+    );
+    team.reservedNames = [...names];
+    return true;
   }
 
   /**

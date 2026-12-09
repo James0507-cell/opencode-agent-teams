@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import type { Plugin } from "@opencode/plugin";
 import type { Agent } from "@opencode/schema/agent";
 import type { Model } from "@opencode/schema/model";
@@ -30,6 +31,22 @@ export interface RuntimeSession {
     busy?: number;
     idle?: number;
   };
+}
+
+/** Minimal session row for the startup orphan sweep (#29). */
+export interface RuntimeSessionSummary {
+  id: string;
+  parentID?: string;
+  title?: string;
+  /** Session creation time (ms epoch), when the host reports one. */
+  createdAt?: number;
+}
+
+/** Minimal worktree row for the startup orphan sweep (#29). */
+export interface RuntimeWorktreeEntry {
+  directory: string;
+  /** Directory creation time (ms epoch), when the host/filesystem reports one. */
+  createdAt?: number;
 }
 
 export interface CreateChildInput {
@@ -80,6 +97,13 @@ export interface TeamRuntime {
     signal?: AbortSignal,
   ): Promise<{ directory: string; branch?: string }>;
   removeWorktree(directory: string, signal?: AbortSignal): Promise<void>;
+  /**
+   * Inventory for the startup orphan sweep (#29). Optional: runtimes that
+   * cannot enumerate sessions/worktrees skip the sweep rather than guess.
+   * Entries must be scoped to this plugin instance's location/project.
+   */
+  listSessions?(signal?: AbortSignal): Promise<RuntimeSessionSummary[]>;
+  listWorktrees?(signal?: AbortSignal): Promise<RuntimeWorktreeEntry[]>;
 }
 
 export const CONVERSATION_TRUNCATION_MARKER =
@@ -356,7 +380,98 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         );
       }
     },
+
+    async listSessions(signal) {
+      const output = (await ctx.session.list(
+        { directory: ctx.location.directory as never },
+        signal ? { signal } : undefined,
+      )) as unknown;
+      const rows = sessionListRows(output);
+      return rows.map((row) => ({
+        id: row.id,
+        ...(row.parentID ? { parentID: row.parentID } : {}),
+        ...(row.title ? { title: row.title } : {}),
+        ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
+      }));
+    },
+
+    async listWorktrees(signal) {
+      const output = (await ctx.worktree.list(
+        { projectID: ctx.location.project.id as never },
+        signal ? { signal } : undefined,
+      )) as unknown;
+      const rows = worktreeListRows(output);
+      // Age proof for the sweep grace bound: directory birth time when the
+      // filesystem provides it, else change time. Undated rows (stat
+      // failure) are omitted from sweeping by the caller.
+      return Promise.all(
+        rows.map(async (row) => {
+          try {
+            const info = await stat(row.directory);
+            const createdAt =
+              info.birthtimeMs > 0 ? info.birthtimeMs : info.ctimeMs;
+            return Number.isFinite(createdAt) && createdAt > 0
+              ? { directory: row.directory, createdAt }
+              : row;
+          } catch {
+            return row;
+          }
+        }),
+      );
+    },
   };
+}
+
+function asRecordList(value: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(value)) {
+    return value.filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === "object" && item !== null,
+    );
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    if (Array.isArray(record.data)) return asRecordList(record.data);
+    if (Array.isArray(record.entries)) return asRecordList(record.entries);
+  }
+  return [];
+}
+
+function sessionListRows(
+  output: unknown,
+): Array<{ id: string; parentID?: string; title?: string; createdAt?: number }> {
+  const rows: Array<{
+    id: string;
+    parentID?: string;
+    title?: string;
+    createdAt?: number;
+  }> = [];
+  for (const row of asRecordList(output)) {
+    if (typeof row.id !== "string" || !row.id) continue;
+    const time = row.time as Record<string, unknown> | undefined;
+    const created = time?.created;
+    rows.push({
+      id: row.id,
+      ...(typeof row.parentID === "string" ? { parentID: row.parentID } : {}),
+      ...(typeof row.title === "string" ? { title: row.title } : {}),
+      ...(typeof created === "number" && Number.isFinite(created)
+        ? { createdAt: created }
+        : typeof created === "string" && Number.isFinite(Date.parse(created))
+          ? { createdAt: Date.parse(created) }
+          : {}),
+    });
+  }
+  return rows;
+}
+
+function worktreeListRows(output: unknown): Array<{ directory: string }> {
+  const rows: Array<{ directory: string }> = [];
+  for (const row of asRecordList(output)) {
+    if (typeof row.directory === "string" && row.directory) {
+      rows.push({ directory: row.directory });
+    }
+  }
+  return rows;
 }
 
 /**
