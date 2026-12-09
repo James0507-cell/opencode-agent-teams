@@ -12,8 +12,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const BASELINE_LINES_PCT = 91.59;
-const BASELINE_FUNCS_PCT = 96.61;
+const BASELINE_LINES_PCT = 91.64;
+const BASELINE_FUNCS_PCT = 96.84;
 
 const repoRoot = join(import.meta.dir, "..");
 const updateBaseline = process.argv.includes("--update-baseline");
