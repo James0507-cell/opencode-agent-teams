@@ -107,8 +107,39 @@ describe("team tools", () => {
     const directory = runtime.createdWorktrees[0]?.directory;
     expect(directory).toBeDefined();
     expect(body.member.worktree).toBe(directory);
-    expect(body.team.members[0].worktree).toBe(directory);
+    // Mutation results carry a brief team view; the roster comes from team_list.
+    expect(body.team.members).toBeUndefined();
+    expect(body.team.generation).toBeDefined();
+    const listed = parse(await call("team_list", {}));
+    expect(listed.team.members[0].worktree).toBe(directory);
     expect(runtime.createInputs[0]?.location).toEqual({ directory });
+  });
+
+  test("mutation results return a brief team view, not the full roster", async () => {
+    const { call } = setup();
+    const spawned = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review the diff" }),
+    );
+    expect(spawned.team).toMatchObject({
+      teamID: "ses_lead",
+      generation: expect.any(String),
+      capacity: { running: 1, limit: 8 },
+      tasks: { total: 0, pending: 0, in_progress: 0, completed: 0 },
+    });
+    expect(spawned.team.members).toBeUndefined();
+    expect(spawned.team.lead).toBeUndefined();
+    expect(spawned.team.warnings).toBeUndefined();
+
+    const created = parse(
+      await call("team_task_create", { subject: "Review diff" }),
+    );
+    expect(created.task.subject).toBe("Review diff");
+    expect(created.team.tasks).toMatchObject({ total: 1, pending: 1 });
+    expect(created.team.members).toBeUndefined();
+
+    const listed = parse(await call("team_list", {}));
+    expect(listed.team.members).toHaveLength(1);
+    expect(listed.team.warnings).toEqual([]);
   });
 
   test("exposes seed_context and returns seed metadata", async () => {
@@ -132,7 +163,9 @@ describe("team tools", () => {
     expect(body.member.contextSeedChars).toBe(
       "user: Build the auth flow".length,
     );
-    expect(body.team.members[0]).toMatchObject({
+    expect(body.team.members).toBeUndefined();
+    const listed = parse(await call("team_list", {}));
+    expect(listed.team.members[0]).toMatchObject({
       seededContext: true,
       contextSeedChars: "user: Build the auth flow".length,
     });

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Mutation tools (`team_spawn`, `team_send`, `team_interrupt`, `team_remove`, `team_task_create`, `team_task_update`) now return a brief team view (`teamID`, `generation`, `capacity`, task/message counts) instead of the full roster summary, keeping per-operation payloads proportional to the change. `team_list` and `team_wait` still return the full summary. See `docs/13-improvement-research.md`.
+
 ## [0.3.0] — 2026-12-08
 
 ### Added

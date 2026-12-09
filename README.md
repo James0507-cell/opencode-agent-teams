@@ -160,6 +160,8 @@ Tool inputs use `snake_case` (for example `blocked_by`, `write_scopes`, `timeout
 { "ok": true, "team": { "...": "..." } }
 ```
 
+Mutation tools (`team_spawn`, `team_send`, `team_interrupt`, `team_remove`, `team_task_create`, `team_task_update`) return a **brief** team view (`teamID`, `generation`, `capacity`, task/message counts) alongside the changed entity; the full roster summary is returned by `team_list` and `team_wait`. Call `team_list` when you need members or write-scope warnings.
+
 Worktree isolation is per spawn, not a global config option. `team_spawn({ worktree: true })` creates a fresh worktree, starts the child session there, and records the path on the member. Cleanup is opt-in: pass `remove_worktree: true` to `team_remove` or `remove_worktrees: true` to `team_disband`. Removal is non-forced, so a dirty worktree fails and the failure is reported rather than discarding uncommitted work. The plugin does not merge worktree branches.
 
 Errors are returned as model-visible results:

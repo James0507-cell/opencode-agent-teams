@@ -1,5 +1,10 @@
 import type { TeamService } from "./service";
-import { TeamError, type TeamConfig, type TeamTask } from "./types";
+import {
+  TeamError,
+  type TeamConfig,
+  type TeamSummary,
+  type TeamTask,
+} from "./types";
 import { optionalBoolean, requireString } from "./validation";
 
 export interface ToolContextLike {
@@ -315,6 +320,22 @@ const TASK_UPDATE_INPUT: Record<string, unknown> = {
   additionalProperties: false,
 };
 
+/**
+ * Compact team view returned by mutation tools. The changed entity is already
+ * in the result, so mutations return only identity/generation and counts;
+ * the full roster (members, warnings) stays available from `team_list` and
+ * `team_wait`. This keeps per-operation payloads O(change), not O(team).
+ */
+function briefTeam(summary: TeamSummary) {
+  return {
+    teamID: summary.teamID,
+    generation: summary.generation,
+    capacity: summary.capacity,
+    tasks: summary.tasks,
+    messages: summary.messages,
+  };
+}
+
 function ok(value: unknown): ToolResult {
   return {
     content: JSON.stringify(value),
@@ -436,7 +457,7 @@ export function registerTeamTools(
         return {
           ok: true,
           member: result.member,
-          team: result.summary,
+          team: briefTeam(result.summary),
         };
       });
     },
@@ -470,7 +491,7 @@ export function registerTeamTools(
           ok: true,
           messageID: result.messageID,
           to: result.to,
-          team: result.summary,
+          team: briefTeam(result.summary),
         };
       });
     },
@@ -553,7 +574,7 @@ export function registerTeamTools(
           ok: true,
           member: result.member,
           interrupted: result.interrupted,
-          team: result.summary,
+          team: briefTeam(result.summary),
         };
       });
     },
@@ -585,7 +606,8 @@ export function registerTeamTools(
           removeWorktree,
           generation,
         });
-        return { ok: true, ...result };
+        const { summary, ...rest } = result;
+        return { ok: true, ...rest, summary: briefTeam(summary) };
       });
     },
   });
@@ -634,7 +656,7 @@ export function registerTeamTools(
           blockedBy: input.blocked_by,
           writeScopes: input.write_scopes,
         });
-        return { ok: true, task: result.task, team: result.summary };
+        return { ok: true, task: result.task, team: briefTeam(result.summary) };
       });
     },
   });
@@ -696,7 +718,7 @@ export function registerTeamTools(
           writeScopes: input.write_scopes,
           owner: input.owner,
         });
-        return { ok: true, task: result.task, team: result.summary };
+        return { ok: true, task: result.task, team: briefTeam(result.summary) };
       });
     },
   });

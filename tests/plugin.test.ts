@@ -181,7 +181,24 @@ describe("plugin registration", () => {
         "/tmp/team-worktrees/agent-teams-reviewer-",
       ),
     ).toBe(true);
-    expect(parsed.team.members[0].worktree).toBe(parsed.member.worktree);
+    expect(parsed.team.members).toBeUndefined();
+    expect(parsed.team.generation).toBeDefined();
+    const list = tools.find((tool) => tool.name === "team_list");
+    const listed = JSON.parse(
+      (
+        await list!.execute(
+          {},
+          {
+            sessionID: "ses_lead",
+            agent: "build",
+            messageID: "msg_2",
+            id: "call_2",
+            signal: new AbortController().signal,
+          },
+        )
+      ).content,
+    );
+    expect(listed.team.members[0].worktree).toBe(parsed.member.worktree);
 
     if (typeof cleanup === "function") await cleanup();
   });
