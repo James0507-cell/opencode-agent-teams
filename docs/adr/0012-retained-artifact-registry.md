@@ -41,7 +41,11 @@ disposition or TTL.
   successfully fetched runtime inventory does not contain the artifact
   (per kind); a failed or unavailable inventory never GCs that kind.
   Guard re-reads (`refreshGuards`) share the registry snapshot, so
-  entries registered mid-sweep are visible to later checks.
+  entries registered mid-sweep are visible to later checks — but GC
+  eligibility is frozen to the identities in the sweep's *initial*
+  snapshot: an entry registered mid-sweep cannot be judged against an
+  inventory fetched before it existed, so it is deferred to the next
+  sweep rather than GC'd here.
 - **Pending tombstones are exempt from eviction.** The 50-tombstone bound
   applies to every tombstone except `sessionDeletePending` ones: their
   row is the retry inventory for an owed deletion. Lead-missing cleanup

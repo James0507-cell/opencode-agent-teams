@@ -283,6 +283,15 @@ export class TeamService {
       );
       return;
     }
+    // GC eligibility is frozen at this initial snapshot (#46 review): an
+    // entry registered mid-sweep cannot be judged against inventories
+    // fetched before it existed, so deferred entries wait for the next
+    // sweep instead of losing protection to the race.
+    const initialRetainedIdentities = new Set(
+      guards.retainedArtifacts.map(
+        (artifact) => `${artifact.kind}:${artifact.key}`,
+      ),
+    );
     const refreshGuards = async (): Promise<boolean> => {
       try {
         guards = await collectGuards(await this.store.list());
@@ -432,10 +441,18 @@ export class TeamService {
 
     // Registry GC (#47): when an inventory was fetched successfully, drop
     // per-kind entries for artifacts absent from it (deleted outside the
-    // plugin). Uses the latest guard snapshot, which refreshGuards re-read
-    // during the loops, so entries registered mid-sweep are shared here.
+    // plugin). Only entries present in the INITIAL guard snapshot are
+    // eligible: refreshGuards may have re-read newer entries during the
+    // loops, but an entry registered mid-sweep was not necessarily in the
+    // inventory snapshot taken at loop start, so judging it here could
+    // drop live protection. Deferred entries are GC'd by the next sweep.
     // A failed/absent inventory never GCs that kind.
     const staleArtifacts = guards.retainedArtifacts.filter((artifact) => {
+      if (
+        !initialRetainedIdentities.has(`${artifact.kind}:${artifact.key}`)
+      ) {
+        return false;
+      }
       if (artifact.kind === "session") {
         return sessionInventoryOK && !sessionInventory?.has(artifact.key);
       }
@@ -2917,6 +2934,9 @@ export class TeamService {
         if (artifacts.length > 0) {
           await this.store.putRetainedArtifacts(artifacts);
         }
+        // Prune here too (#46 review): the registry put above already
+        // protects this tombstone's artifacts if the prune evicts it.
+        this.pruneRemovedMembers(team);
         team.updatedAt = this.now();
         dirty = true;
       } else if (!budgetFailed) {

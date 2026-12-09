@@ -4990,6 +4990,129 @@ describe("team service", () => {
     expect(runtime.removedSessions).not.toContain(sid);
   });
 
+  test("sweep GC defers entries registered mid-sweep to the next sweep (#46 review)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const config = { ...DEFAULT_CONFIG, maxMembers: 3 };
+    const service = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    const recorded = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    // An aged orphan worktree forces a refreshGuards re-read during the
+    // worktree loop — after the mid-sweep registration below.
+    const orphanWt = await runtime.createWorktree(
+      "agent-teams-orphan-gen-1-xyz",
+    );
+    runtime.worktreeCreatedAt.set(
+      orphanWt.directory,
+      Date.now() - 3_600_000,
+    );
+
+    // Register a retained entry for a session created AFTER the sweep's
+    // session inventory was fetched (inside listWorktrees, which runs
+    // after it). The pre-fix GC judged the refreshed snapshot against
+    // that stale inventory and dropped the entry.
+    let injected = false;
+    let lateSessionID = "";
+    const originalListWorktrees = runtime.listWorktrees.bind(runtime);
+    runtime.listWorktrees = async () => {
+      const entries = await originalListWorktrees();
+      if (!injected) {
+        injected = true;
+        const late = await runtime.createChild({
+          parentID: "ses_lead",
+          agent: "general",
+          title: "Team late: registered mid-sweep",
+        });
+        lateSessionID = late.sessionID;
+        await store.putRetainedArtifacts([
+          {
+            kind: "session",
+            key: late.sessionID,
+            leadSessionID: "ses_lead",
+            name: "late",
+            retainedAt: Date.now(),
+          },
+        ]);
+      }
+      return entries;
+    };
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    await restarted.hydrate();
+
+    expect(injected).toBe(true);
+    expect(lateSessionID).not.toBe("");
+    // The sweep still did its job, and the mid-sweep entry survived GC.
+    expect(runtime.removedWorktrees).toContain(orphanWt.directory);
+    expect(runtime.sessions.has(recorded.member.sessionID)).toBe(true);
+    const keysAfterFirst = (await store.listRetainedArtifacts()).map(
+      (a) => `${a.kind}:${a.key}`,
+    );
+    expect(keysAfterFirst).toContain(`session:${lateSessionID}`);
+
+    // Deferred, not immortal: once the session is actually gone, the next
+    // sweep's initial snapshot includes the entry and GCs it.
+    runtime.sessions.delete(lateSessionID);
+    const restarted2 = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    await restarted2.hydrate();
+    const keysAfterSecond = (await store.listRetainedArtifacts()).map(
+      (a) => `${a.kind}:${a.key}`,
+    );
+    expect(keysAfterSecond).not.toContain(`session:${lateSessionID}`);
+  });
+
+  test("session.deleted events prune tombstones to the bound immediately (#46 review)", async () => {
+    const { store, service } = setup(100);
+    const sessionIDs: string[] = [];
+    for (let index = 1; index <= 55; index += 1) {
+      const spawned = await service.spawn("ses_lead", {
+        name: `worker-${index}`,
+        task: "Work",
+      });
+      sessionIDs.push(spawned.member.sessionID);
+    }
+    for (const sessionID of sessionIDs) {
+      await service.handleEvent({
+        type: "session.deleted",
+        data: { sessionID },
+      });
+    }
+
+    const team = (await store.get("ses_lead"))!;
+    expect(team.members).toHaveLength(50);
+    expect(team.members.every((m) => m.status === "removed")).toBe(true);
+    expect(team.reservedNames).toEqual([
+      "worker-1",
+      "worker-2",
+      "worker-3",
+      "worker-4",
+      "worker-5",
+    ]);
+    // Evicted tombstones' sessions stay registry-protected.
+    expect(
+      (await store.listRetainedArtifacts()).filter(
+        (a) => a.kind === "session",
+      ),
+    ).toHaveLength(55);
+  });
+
   test("verified-missing tombstones are marked deleted and evictable (#48)", async () => {
     const { runtime, store, service } = setup(100);
     const spawnedIDs: string[] = [];
