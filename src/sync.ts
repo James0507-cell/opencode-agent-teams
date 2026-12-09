@@ -13,6 +13,9 @@ import { TeamError } from "./types";
  */
 export const DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS = 30_000;
 
+/** Largest delay `setTimeout` accepts without overflowing to 1ms. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 export interface KeyedMutexOptions {
   acquireTimeoutMs?: number;
 }
@@ -31,7 +34,15 @@ export class KeyedMutex {
     work: () => Promise<T> | T,
     options?: KeyedMutexOptions,
   ): Promise<T> {
-    const timeoutMs = options?.acquireTimeoutMs ?? this.acquireTimeoutMs;
+    const requestedTimeoutMs =
+      options?.acquireTimeoutMs ?? this.acquireTimeoutMs;
+    // Clamp over-range values: setTimeout overflows above 2^31-1ms and
+    // would fire immediately. Non-positive/non-finite values keep the
+    // disabled semantics checked below.
+    const timeoutMs =
+      requestedTimeoutMs > 0 && Number.isFinite(requestedTimeoutMs)
+        ? Math.min(requestedTimeoutMs, MAX_TIMEOUT_MS)
+        : requestedTimeoutMs;
     const previous = this.chains.get(key) ?? Promise.resolve();
     let abandoned = false;
     let timer: ReturnType<typeof setTimeout> | undefined;

@@ -298,7 +298,7 @@ cannot be tripped live; automated tests cover the guard.
 |---|---|
 | Structured result + schema rejection | PASS live (valid and invalid cases). |
 | Cost guard trip and send refusal | BLOCKED live: the test provider reports `$0` cost for every session; automated tests cover the guard. |
-| TUI command + panel | PASS: command palette, slash command, roster, and message/interrupt/remove/disband controls verified in a real terminal; long-roster scrolling is manual. |
+| TUI command + panel | PASS: command palette, slash command, roster, and message/interrupt/remove/disband controls verified in a real terminal; automated render/interaction tests cover long-roster scroll-into-view, while real-terminal appearance still warrants periodic manual QA. |
 | Message failure path | Automated coverage; simulate a deleted target and confirm `failed` status live. |
 | Abort/timeout | Automated coverage; confirm `team_wait` resolves on abort and timeout live. |
 
