@@ -14,6 +14,7 @@
 | [10-development-log.md](10-development-log.md) | Completed work, verification, bugs, agent team, commits, next work. |
 | [11-usage-budget-and-results.md](11-usage-budget-and-results.md) | Member cost/tokens, the cost guard, and structured JSON results. |
 | [12-rpc-and-tui.md](12-rpc-and-tui.md) | Read-only RPC state contract and the Agent Teams TUI panel. |
+| [13-improvement-research.md](13-improvement-research.md) | External best-practice research (DSH, Claude Code teams, Anthropic, MAST, OpenCode upstream) mapped to a prioritized improvement roadmap. |
 | [adr/](adr/) | Architecture decision records. |
 
 ## Start here
