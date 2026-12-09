@@ -346,6 +346,9 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         if (signal?.aborted) {
           throw new TeamError("ABORTED", "Worktree removal was aborted.");
         }
+        // Already gone is success (#37): cleanup retries must be idempotent,
+        // mirroring removeSession above.
+        if (isNotFoundError(error)) return;
         throw new TeamError(
           "WORKTREE_REMOVE_FAILED",
           `Could not remove worktree "${directory}".`,

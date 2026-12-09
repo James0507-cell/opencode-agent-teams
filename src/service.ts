@@ -62,6 +62,20 @@ import {
 } from "./types";
 
 const MAX_ASSIGNMENT_LENGTH = 100_000;
+
+/**
+ * Staleness bounds for status reconciliation (#35). A `starting` member whose
+ * session shows no activity at all for this long was almost certainly killed
+ * between session creation and assignment delivery; a `running` member whose
+ * session busy timestamp, last status change, and last usage refresh are all
+ * older than this bound is a busy-but-dead session (e.g. the host was killed
+ * mid-tool-call and persisted the child as busy). Both are reconciled to
+ * `failed` with an explanatory `lastError` instead of wedging capacity,
+ * quota, and `team_wait` predicates forever. Bounds are deliberately
+ * generous so legitimately long turns that keep reporting usage are spared.
+ */
+export const STALE_STARTING_RECONCILE_MS = 10 * 60_000;
+export const STALE_RUNNING_RECONCILE_MS = 30 * 60_000;
 const ajv = new Ajv({ allErrors: true, strict: false, addUsedSchema: false });
 
 /** Per-field monotonic merge: stale usage snapshots never lower counters. */
@@ -161,11 +175,10 @@ export class TeamService {
       ) {
         continue;
       }
-      // Reload and apply under the shared lock so a concurrent mutation cannot
-      // be overwritten by a stale snapshot at startup.
-      const budgetInterrupts = await this.locks.run(listed.id, () =>
-        this.hydrateTeam(listed.id),
-      );
+      // Session lookups run unlocked (hydrateTeam snapshots first, then
+      // reloads and applies under the shared lock) so a slow or hung host
+      // lookup cannot stall every other operation for the team (#28).
+      const budgetInterrupts = await this.hydrateTeam(listed.id);
       await this.interruptBudgetMembers(budgetInterrupts);
     }
   }
@@ -191,8 +204,7 @@ export class TeamService {
         );
         return budgetInterrupts;
       }
-      await this.store.remove(team.id);
-      this.forgetTeam(team);
+      await this.cleanupLeadMissingTeam(team.id, team.generation, team.leadSessionID);
       return budgetInterrupts;
     }
     if (lead.unknown) {
@@ -203,19 +215,15 @@ export class TeamService {
       if (legacyLocation) return budgetInterrupts;
     }
 
-    this.indexTeam(team);
-    let dirty = false;
-    if (legacyLocation) {
-      team.location = this.location;
-      dirty = true;
-    }
-
-    const retained = pruneMessages(team.messages, this.config.maxMessages);
-    if (retained.length !== team.messages.length) {
-      team.messages = retained;
-      dirty = true;
-    }
-
+    // Snapshot member sessions outside the lock; the locked apply below
+    // reloads and re-validates, so a concurrent mutation cannot be
+    // overwritten by this stale snapshot.
+    const checks: Array<{
+      sessionID: string;
+      missing: boolean;
+      unknown: boolean;
+      session?: Awaited<ReturnType<TeamRuntime["getSession"]>>;
+    }> = [];
     for (const member of team.members) {
       if (member.status === "removed") continue;
       const check = await this.lookupSession(member.sessionID);
@@ -224,33 +232,166 @@ export class TeamService {
           "[agent-teams] could not verify teammate session",
           member.sessionID,
         );
-        // No evidence about the session: leave the stored status alone
-        // rather than reporting a possibly busy member as idle.
-        continue;
       }
-      if (check.missing) {
-        this.markMemberRemoved(team, member);
-        dirty = true;
-        continue;
-      }
-      if (!check.session) continue;
-      const usage = this.applyUsage(member, check.session);
-      if (usage.dirty) {
-        dirty = true;
-      }
-      if (usage.shouldInterrupt) {
-        budgetInterrupts.push({ teamID: team.id, sessionID: member.sessionID });
-      }
-      if (this.reconcileStatusFromSession(member, check.session)) {
-        dirty = true;
-      }
+      checks.push({
+        sessionID: member.sessionID,
+        missing: check.missing,
+        unknown: check.unknown,
+        ...(check.session ? { session: check.session } : {}),
+      });
     }
 
-    if (dirty) {
-      team.updatedAt = this.now();
-      await this.store.put(team);
-    }
+    await this.locks.run(team.id, async () => {
+      const current = await this.store.get(team.id);
+      if (!current || current.generation !== team.generation) return;
+      if (
+        this.location &&
+        current.location &&
+        !samePath(current.location, this.location)
+      ) {
+        return;
+      }
+      this.indexTeam(current);
+      let dirty = false;
+      if (legacyLocation && current.location === undefined) {
+        current.location = this.location;
+        dirty = true;
+      }
+
+      const retained = pruneMessages(current.messages, this.config.maxMessages);
+      if (retained.length !== current.messages.length) {
+        current.messages = retained;
+        dirty = true;
+      }
+
+      for (const check of checks) {
+        const member = current.members.find(
+          (item) => item.sessionID === check.sessionID,
+        );
+        if (!member || member.status === "removed") continue;
+        if (check.unknown) {
+          // No evidence about the session: leave the stored status alone
+          // rather than reporting a possibly busy member as idle.
+          continue;
+        }
+        if (check.missing) {
+          this.markMemberRemoved(current, member);
+          dirty = true;
+          continue;
+        }
+        if (!check.session) continue;
+        const usage = this.applyUsage(member, check.session);
+        if (usage.dirty) {
+          dirty = true;
+        }
+        if (usage.shouldInterrupt) {
+          budgetInterrupts.push({ teamID: current.id, sessionID: member.sessionID });
+        }
+        if (this.reconcileStatusFromSession(member, check.session)) {
+          dirty = true;
+        }
+      }
+
+      if (dirty) {
+        current.updatedAt = this.now();
+        await this.store.put(current);
+      }
+    });
     return budgetInterrupts;
+  }
+
+  /**
+   * Lead-missing teardown (#34): the lead session is gone, so the team can
+   * never be addressed again — but the record is still the only inventory of
+   * member sessions and worktrees. Interrupt every non-removed member and
+   * delete its session/worktree FIRST (outside the lock, generation-checked);
+   * only then delete the record. Cleanup failures keep the record so the
+   * next hydrate/resync retries instead of orphaning the artifacts.
+   */
+  private async cleanupLeadMissingTeam(
+    teamID: string,
+    generation: string,
+    leadSessionID: string,
+  ): Promise<void> {
+    const targets = await this.locks.run(teamID, async () => {
+      const current = await this.store.get(teamID);
+      if (
+        !current ||
+        current.generation !== generation ||
+        current.leadSessionID !== leadSessionID
+      ) {
+        return undefined;
+      }
+      return current.members
+        .filter((member) => member.status !== "removed")
+        .map((member) => ({
+          name: member.name,
+          sessionID: member.sessionID,
+          worktree: member.worktree,
+        }));
+    });
+    if (!targets) return;
+
+    console.error(
+      `[agent-teams] lead session ${leadSessionID} is gone; interrupting and cleaning up ${targets.length} member(s) before deleting team ${teamID} record`,
+      targets,
+    );
+    const errors: string[] = [];
+    let cleanupFailed = false;
+    for (const target of targets) {
+      try {
+        await this.runtime.interrupt(target.sessionID);
+      } catch (error) {
+        // Interrupt failures alone do not block record deletion (mirrors
+        // disband): the session is being deleted next anyway.
+        errors.push(`${target.name}: interrupt failed: ${String(error)}`);
+      }
+    }
+    for (const target of targets) {
+      try {
+        await this.runtime.removeSession(target.sessionID);
+      } catch (error) {
+        cleanupFailed = true;
+        errors.push(`${target.name}: session delete failed: ${String(error)}`);
+      }
+    }
+    const seenWorktrees = new Set<string>();
+    for (const target of targets) {
+      if (!target.worktree || seenWorktrees.has(target.worktree)) continue;
+      seenWorktrees.add(target.worktree);
+      try {
+        await this.runtime.removeWorktree(target.worktree);
+      } catch (error) {
+        cleanupFailed = true;
+        errors.push(`${target.name}: worktree remove failed: ${String(error)}`);
+      }
+    }
+    if (errors.length > 0) {
+      console.error(
+        "[agent-teams] lead-missing member cleanup reported errors",
+        errors,
+      );
+    }
+    if (cleanupFailed) {
+      console.error(
+        `[agent-teams] lead-missing cleanup incomplete for team ${teamID}; keeping the team record so cleanup can be retried on the next startup/resync`,
+      );
+      return;
+    }
+
+    await this.locks.run(teamID, async () => {
+      const current = await this.store.get(teamID);
+      if (
+        !current ||
+        current.generation !== generation ||
+        current.leadSessionID !== leadSessionID
+      ) {
+        return;
+      }
+      await this.store.remove(teamID);
+      this.forgetTeam(current);
+      this.notifier.notify(teamID);
+    });
   }
 
   async list(actorSessionID: string): Promise<TeamSummary> {
@@ -1313,6 +1454,21 @@ export class TeamService {
       };
     });
 
+    // Post-commit re-interrupt (#36): an in-flight delivery that passed its
+    // target revalidation before the tombstone committed may still prompt
+    // this member's retained session. Interrupting again AFTER the commit,
+    // outside the lock and before worktree/session cleanup, stops that turn.
+    if (!alreadyRemoved) {
+      try {
+        await this.runtime.interrupt(
+          removed.member.sessionID,
+          options?.signal,
+        );
+      } catch (error) {
+        if (!interruptError) interruptError = String(error);
+      }
+    }
+
     if (removed.pendingWorktree && !options?.signal?.aborted) {
       try {
         await this.runtime.removeWorktree(
@@ -1479,12 +1635,32 @@ export class TeamService {
         for (const member of pending) {
           if (!member.worktree || seenWorktrees.has(member.worktree)) continue;
           seenWorktrees.add(member.worktree);
+          const directory = member.worktree;
           try {
-            await this.runtime.removeWorktree(
-              member.worktree,
-              options.signal,
-            );
-            removedWorktrees.push(member.worktree);
+            await this.runtime.removeWorktree(directory, options.signal);
+            removedWorktrees.push(directory);
+            // Persist the per-member success immediately (#37): a retry after
+            // a later member's cleanup failure must not re-remove (and
+            // potentially re-fail on) worktrees already gone.
+            try {
+              await this.locks.run(team.id, async () => {
+                const current = await this.store.get(team.id);
+                const stored = current?.members.find(
+                  (item) => item.sessionID === member.sessionID,
+                );
+                if (current && stored && stored.worktree === directory) {
+                  stored.worktree = undefined;
+                  stored.updatedAt = this.now();
+                  current.updatedAt = this.now();
+                  await this.store.put(current);
+                }
+              });
+            } catch (error) {
+              cleanupFailed = true;
+              errors.push(
+                `${member.name} worktree: removed but could not persist cleared state: ${String(error)}`,
+              );
+            }
           } catch (error) {
             cleanupFailed = true;
             errors.push(`${member.name} worktree: ${String(error)}`);
@@ -1580,6 +1756,9 @@ export class TeamService {
           "Only the lead may create a task owned by someone else.",
         );
       }
+      // Budget gate (#37): assignment is "receiving work", so an over-budget
+      // member is refused exactly as send/resend refuse it.
+      if (ownerName) this.assertTargetBudget(current, ownerName);
       const task = createTask(
         current,
         { subject, description, blockedBy, writeScopes, owner: ownerName },
@@ -1918,6 +2097,23 @@ export class TeamService {
               resultPayload,
             )
           : undefined;
+      // Budget gate (#37): an over-budget member cannot claim work itself,
+      // and cannot be reassigned work by the lead — the same refusal send
+      // gives ("cannot receive more work until the cap is raised").
+      if (action === "reassign" && owner) {
+        this.assertTargetBudget(current, owner);
+      }
+      if (action === "claim" && !actor.isLead) {
+        const claimant = current.members.find(
+          (item) => item.sessionID === actor.sessionID,
+        );
+        if (claimant && this.isOverBudget(claimant)) {
+          throw new TeamError(
+            "MEMBER_BUDGET_EXCEEDED",
+            `Teammate "${claimant.name}" exceeded the configured cost cap and cannot receive more work until the cap is raised or the team is reset.`,
+          );
+        }
+      }
       const completedAt = this.now();
       const task = updateTask(
         current,
@@ -2096,6 +2292,7 @@ export class TeamService {
       typeof event.durable?.seq === "number" ? event.durable.seq : undefined;
     const at = typeof event.created === "number" ? event.created : undefined;
 
+    let leadRemoved: { generation: string; leadSessionID: string } | undefined;
     await this.locks.run(teamID, async () => {
       const team = await this.store.get(teamID);
       if (!team) {
@@ -2115,9 +2312,13 @@ export class TeamService {
 
       if (sessionID === team.leadSessionID) {
         if (nextStatus === "removed") {
-          await this.store.remove(teamID);
-          this.forgetTeam(team);
-          this.notifier.notify(teamID);
+          // Defer to cleanupLeadMissingTeam after the lock (#34): members
+          // must be interrupted/cleaned before the record (their only
+          // inventory) is deleted, and runtime I/O must not run under the lock.
+          leadRemoved = {
+            generation: team.generation,
+            leadSessionID: team.leadSessionID,
+          };
         }
         return;
       }
@@ -2206,6 +2407,13 @@ export class TeamService {
       if (dirty) await this.store.put(team);
       this.notifier.notify(teamID);
     });
+    if (leadRemoved) {
+      await this.cleanupLeadMissingTeam(
+        teamID,
+        leadRemoved.generation,
+        leadRemoved.leadSessionID,
+      );
+    }
   }
 
   /**
@@ -2244,13 +2452,11 @@ export class TeamService {
         );
         return;
       }
-      await this.locks.run(team.id, async () => {
-        const current = await this.store.get(team.id);
-        if (!current || current.generation !== team.generation) return;
-        await this.store.remove(team.id);
-        this.forgetTeam(current);
-        this.notifier.notify(team.id);
-      });
+      await this.cleanupLeadMissingTeam(
+        team.id,
+        team.generation,
+        team.leadSessionID,
+      );
       return;
     }
     if (lead.unknown) {
@@ -2264,6 +2470,7 @@ export class TeamService {
     const checks: Array<{
       sessionID: string;
       lastEventAt: number | undefined;
+      lastEventSeq: number | undefined;
       missing: boolean;
       session?: Awaited<ReturnType<TeamRuntime["getSession"]>>;
     }> = [];
@@ -2282,6 +2489,7 @@ export class TeamService {
       checks.push({
         sessionID: member.sessionID,
         lastEventAt: member.lastEventAt,
+        lastEventSeq: member.lastEventSeq,
         missing: check.missing,
         ...(check.session ? { session: check.session } : {}),
       });
@@ -2308,7 +2516,15 @@ export class TeamService {
           (item) => item.sessionID === check.sessionID,
         );
         if (!member || member.status === "removed") continue;
-        if (member.lastEventAt !== check.lastEventAt) continue;
+        // Guard on BOTH orderings (#35): a durable event with a sequence but
+        // no timestamp advances lastEventSeq without touching lastEventAt, so
+        // comparing timestamps alone let a stale snapshot regress status.
+        if (
+          member.lastEventAt !== check.lastEventAt ||
+          member.lastEventSeq !== check.lastEventSeq
+        ) {
+          continue;
+        }
 
         if (check.missing) {
           this.markMemberRemoved(current, member);
@@ -2363,6 +2579,27 @@ export class TeamService {
           durable?: { seq?: number };
         }> = [];
         let draining: Promise<void> | undefined;
+        // Dropped/failed events while the stream stays connected (#35): mark
+        // the connection dirty and resync once the queue has drained, instead
+        // of waiting for the subscription to end (which may never happen).
+        let resyncPending = false;
+        let resyncRunning = false;
+        const scheduleResync = (): void => {
+          if (resyncRunning || signal.aborted) {
+            resyncPending = true;
+            return;
+          }
+          resyncRunning = true;
+          resyncPending = false;
+          void this.resync(signal)
+            .catch((error) => {
+              console.error("[agent-teams] event-stream resync failed", error);
+            })
+            .finally(() => {
+              resyncRunning = false;
+              if (resyncPending && !signal.aborted) scheduleResync();
+            });
+        };
 
         const startDrain = (): void => {
           if (draining) return;
@@ -2372,12 +2609,17 @@ export class TeamService {
               try {
                 await this.handleEvent(next);
               } catch (error) {
+                resyncPending = true;
                 console.error("[agent-teams] event handling failed", error);
               }
             }
           })().finally(() => {
             draining = undefined;
-            if (queue.length > 0 && !signal.aborted) startDrain();
+            if (queue.length > 0 && !signal.aborted) {
+              startDrain();
+            } else if (resyncPending && !signal.aborted) {
+              scheduleResync();
+            }
           });
         };
 
@@ -2388,6 +2630,7 @@ export class TeamService {
             );
             if (ephemeral >= 0) queue.splice(ephemeral, 1);
             else queue.shift();
+            resyncPending = true;
             console.error(
               "[agent-teams] event backlog overflow; dropped oldest event",
             );
@@ -2630,12 +2873,14 @@ export class TeamService {
    * changes status: a busy timestamp keeps the member `running`, an explicit
    * failed/succeeded/interrupted outcome maps to `failed`/`inactive`, and
    * with no timestamp at all a `starting`/`running` member is left unchanged
-   * rather than reported idle on a guess. A budget-failed member keeps its
-   * status and cap error while it is still over budget.
+   * rather than reported idle on a guess — unless the member is stale by the
+   * bounds above (#35). A budget-failed member keeps its status and cap
+   * error while it is still over budget.
    */
   private reconcileStatusFromSession(
     member: TeamMember,
     session: RuntimeSession,
+    now: number = this.now(),
   ): boolean {
     if (member.budgetExceeded === true && this.isOverBudget(member)) {
       return false;
@@ -2647,15 +2892,59 @@ export class TeamService {
       session.time?.busy !== undefined &&
       (session.time.idle === undefined || session.time.busy > session.time.idle);
 
+    // Staleness reconciliation (#35): a `starting` member with no session
+    // activity at all was killed between creation and prompt delivery, and a
+    // `running` member whose busy timestamp is ancient with no recent status
+    // change or usage refresh is a busy-but-dead session. Neither distrust
+    // rule below may wedge the roster forever, so both fail loudly here.
+    if (
+      member.status === "starting" &&
+      !hasTime &&
+      session.outcome === undefined &&
+      now - member.updatedAt > STALE_STARTING_RECONCILE_MS
+    ) {
+      member.status = "failed";
+      member.updatedAt = now;
+      member.lastError =
+        "Teammate never started: the session shows no activity after creation, so the assignment prompt may not have been delivered. Remove and re-spawn, or send a new message.";
+      return true;
+    }
+    if (
+      member.status === "running" &&
+      busy &&
+      session.time?.busy !== undefined &&
+      now - session.time.busy > STALE_RUNNING_RECONCILE_MS &&
+      now - member.updatedAt > STALE_RUNNING_RECONCILE_MS &&
+      (member.usageUpdatedAt === undefined ||
+        now - member.usageUpdatedAt > STALE_RUNNING_RECONCILE_MS)
+    ) {
+      member.status = "failed";
+      member.updatedAt = now;
+      member.lastError =
+        "Teammate session appears stale: it has been busy with no new events for over 30 minutes, which usually means the host died mid-turn. Remove and re-spawn, or send a new message to retry.";
+      return true;
+    }
+
     if (busy) {
-      if (member.status !== "running") {
-        member.status = "running";
-        member.updatedAt = this.now();
-        dirty = true;
-      }
-      if (member.lastError) {
-        member.lastError = undefined;
-        dirty = true;
+      const busyAt = session.time?.busy;
+      if (
+        member.status === "failed" &&
+        busyAt !== undefined &&
+        busyAt < member.updatedAt
+      ) {
+        // The busy evidence predates the recorded failure (#35): a stale
+        // session snapshot must not regress `failed` back to `running`.
+        // A genuinely new turn has a busy timestamp at/after the failure.
+      } else {
+        if (member.status !== "running") {
+          member.status = "running";
+          member.updatedAt = this.now();
+          dirty = true;
+        }
+        if (member.lastError) {
+          member.lastError = undefined;
+          dirty = true;
+        }
       }
     } else if (
       !hasTime &&
