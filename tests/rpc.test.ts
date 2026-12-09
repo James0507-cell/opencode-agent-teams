@@ -181,6 +181,68 @@ describe("team control RPC handlers", () => {
     expect(runtime.interrupts).toContain("ses_child_1");
   });
 
+  test("destructive RPC actions assert team permissions when provided", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+
+    const calls: Array<{
+      sessionID: string;
+      action: string;
+      resources: string[];
+      metadata?: Record<string, unknown>;
+    }> = [];
+    const denying = {
+      assert: async (input: (typeof calls)[number]) => {
+        calls.push(input);
+        throw new Error("denied by policy");
+      },
+    };
+    const guarded = createTeamRpcHandlers(store, service, {
+      maxMembers: 4,
+      permission: denying as never,
+    });
+
+    await expect(
+      guarded.interrupt({ teamID: "ses_lead", name: "worker", generation: "gen-1" }),
+    ).rejects.toThrow("denied by policy");
+    expect(runtime.interrupts).toEqual([]);
+    await expect(
+      guarded.remove({ teamID: "ses_lead", name: "worker", generation: "gen-1" }),
+    ).rejects.toThrow("denied by policy");
+    await expect(
+      guarded.disband({ teamID: "ses_lead", generation: "gen-1" }),
+    ).rejects.toThrow("denied by policy");
+    await expect(
+      guarded.send({ teamID: "ses_lead", to: "worker", message: "hi" }),
+    ).rejects.toThrow("denied by policy");
+    expect(calls.map((c) => c.resources[0])).toEqual([
+      "interrupt",
+      "remove",
+      "disband",
+      "send",
+    ]);
+    expect(calls.every((c) => c.sessionID === "ses_lead" && c.action === "team")).toBe(
+      true,
+    );
+
+    // State reads stay assert-free.
+    const state = await guarded.state({ teamID: "ses_lead" });
+    expect(state.found).toBe(true);
+    expect(calls).toHaveLength(4);
+
+    // An allowing permission lets actions through unchanged.
+    const allowed = createTeamRpcHandlers(store, service, {
+      maxMembers: 4,
+      permission: { assert: async () => {} } as never,
+    });
+    const result = await allowed.interrupt({
+      teamID: "ses_lead",
+      name: "worker",
+      generation: "gen-1",
+    });
+    expect(result.interrupted).toBe(true);
+  });
+
   test("sends a message from the panel", async () => {
     const { runtime, service, handlers } = setup();
     const worker = await service.spawn("ses_lead", {
