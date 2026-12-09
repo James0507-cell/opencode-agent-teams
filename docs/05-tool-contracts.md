@@ -47,7 +47,7 @@ The plugin registers 13 tools: `team_spawn`, `team_list`, `team_send`, `team_wai
   "team": {
     "teamID": "ses_...",
     "generation": "a1b2c3d4e5f6",
-    "members": [],
+    "capacity": { "running": 1, "limit": 8 },
     "tasks": { "total": 0, "pending": 0, "in_progress": 0, "completed": 0 },
     "messages": { "queued": 0, "delivered": 0, "failed": 0 }
   }
@@ -335,7 +335,7 @@ When `id` is present, the other filters are ignored.
 
 `worktreeRemoved` and `worktreeRemoveError` appear only when `remove_worktree` was requested; `worktreeRemoved` is absent for members without a recorded worktree.
 
-The tool result wraps these fields under `ok`; `member` is the updated record and `summary` is the team summary.
+The tool result wraps these fields under `ok`; `member` is the updated record and `summary` is the brief team view (identity/generation, capacity, counts — no roster; use `team_list` for members).
 
 ### Semantics
 

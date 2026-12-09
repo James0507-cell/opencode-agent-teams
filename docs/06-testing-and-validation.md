@@ -34,12 +34,8 @@ bun run check
 ### 2.2 Current result
 
 ```text
-$ tsc --noEmit
-$ bun test
- 197 pass
- 0 fail
- 771 expect() calls
-Ran 197 tests across 14 files.
+$ tsc --noEmit        # clean
+$ bun test            # all pass (counts drift between runs — run the suite)
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```

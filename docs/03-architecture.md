@@ -46,7 +46,7 @@ src/
   types.ts        Domain types, config, errors, summary shapes.
   state.ts        Bounded state projection for RPC/TUI.
   rpc.ts          Typed `team.state` and control RPC contract.
-  tui.tsx         Interactive TUI session panel and commands.
+  tui.tsx         Interactive TUI centered dialog and commands.
   skill.ts        Lead-facing Agent Teams usage skill.
 ```
 
@@ -130,7 +130,7 @@ Session metadata events cause the coordinator to copy `cost` and token counters 
 
 ### 2.7 RPC and TUI
 
-The server registers `TeamRpc` (id `opencode.agent-teams`) after hydration. `state` takes the lead session ID and returns a bounded, versioned projection from `state.ts`; it never creates a team and contains no message bodies. `interrupt`, `remove`, `disband`, and `send` wrap the same service mutations as the model tools. The TUI part (`src/tui.tsx`) is a separate plugin id, registers a `session.panel` contribution plus palette and slash commands, and calls the RPC through the host client. It polls every two seconds, refreshes on session events, and provides focused keyboard controls for selecting, interrupting, removing, messaging, and disbanding; destructive actions use host confirmation dialogs. Spawning and task-board edits remain model tools.
+The server registers `TeamRpc` (id `opencode.agent-teams`) after hydration. `state` takes the lead session ID and returns a bounded, versioned projection from `state.ts`; it never creates a team and contains no message bodies. `interrupt`, `remove`, `disband`, and `send` wrap the same service mutations as the model tools (asserting configured `team` permissions when the host permission handler is injected). The TUI part (`src/tui.tsx`) is a separate plugin id and opens a centered dialog via palette/slash commands (there is no `session.panel` contribution), calling the RPC through the host client. It polls every two seconds, refreshes on session events, and provides focused keyboard controls for selecting, interrupting, removing, messaging, and disbanding; destructive actions use host confirmation dialogs. Spawning and task-board edits remain model tools.
 
 ---
 

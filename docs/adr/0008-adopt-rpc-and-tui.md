@@ -1,6 +1,6 @@
 # ADR 0008: Adopt a read-only RPC state contract and TUI panel
 
-**Status:** Accepted; partially superseded by [ADR 0010](0010-interactive-tui-controls.md) (controls are now interactive)
+**Status:** Accepted; partially superseded by [ADR 0010](0010-interactive-tui-controls.md) (controls are now interactive). The `session.panel` contribution below was later replaced by the centered dialog (palette/slash commands, no panel contribution) — see docs/12; the read-only RPC decision stands.
 **Date:** 2026-12-08
 
 ## Context

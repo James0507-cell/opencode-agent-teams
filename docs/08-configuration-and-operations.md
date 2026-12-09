@@ -103,7 +103,7 @@ Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`
 - **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.
 - **No transfer:** a team cannot be transferred to another lead. Disband and create a new team.
 
-Reads never resume work. After a restart, surviving members are reconciled from session evidence, confirmed-missing sessions are removed, and queued messages are not replayed. Inspect queued messages with `team_message_list` and retry them with `team_send({ retry_id })` (same stable prompt ID).
+Reads never resume work. After a restart, surviving members are reconciled from session evidence (busy members stay `running`), confirmed-missing sessions are removed, and queued messages are not replayed. Inspect queued messages with `team_message_list` and retry them with `team_send({ retry_id })` (same stable prompt ID).
 
 ---
 

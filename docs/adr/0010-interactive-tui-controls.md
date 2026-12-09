@@ -1,6 +1,6 @@
 # ADR 0010: Add interactive TUI controls
 
-**Status:** Accepted; extends [ADR 0008](0008-adopt-rpc-and-tui.md)
+**Status:** Accepted; extends [ADR 0008](0008-adopt-rpc-and-tui.md). The fullscreen (`f`) element below was later removed with the sidebar panel design — the shipped TUI is the centered dialog in docs/12 (no fullscreen toggle).
 **Date:** 2026-12-08
 
 ## Context

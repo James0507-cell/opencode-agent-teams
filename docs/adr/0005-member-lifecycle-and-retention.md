@@ -1,6 +1,6 @@
 # ADR 0005: Member lifecycle and bounded message retention
 
-**Status:** Accepted
+**Status:** Accepted (hydrate-demotion and roster-cap consequences amended 2026-12-09 — see notes inline)
 **Date:** 2026-12-08
 
 ## Context
@@ -43,7 +43,7 @@ On hydrate, the plugin:
 - verifies the lead session and removes a team whose lead is confirmed missing;
 - verifies every non-removed member's session;
 - marks confirmed-missing sessions removed and releases their tasks;
-- demotes surviving `starting`/`running` members to `inactive`;
+- reconciles surviving members from session evidence (busy timestamps stay `running`, explicit outcomes apply, no timestamp leaves `starting`/`running` unchanged) — amended 2026-12-09: the original unconditional demotion to `inactive` falsely satisfied idle waits for members still mid-turn;
 - leaves status untouched when the lookup fails transiently.
 
 On reconnect, the plugin fetches session state outside the team lock and applies it only if no newer event advanced the member. It uses `time.busy`/`time.idle` to detect a running session and `outcome` to recover a terminal state, so a reconnect can repair a missed busy or completion event. A terminal outcome is ignored when no timestamp exists and the member is still running/starting.
@@ -61,8 +61,8 @@ Reopening a completed task now requires the task owner or the lead, matching the
 ## Consequences
 
 - Capacity reflects active members, but removed tombstones and their sessions remain until the lead disbands the team or deletes the session. With `delete_session`/`delete_sessions`, the session and transcript are removed.
-- Names are never recycled within a team, which can grow the roster record. The *active* roster is capped by `maxMembers` (configuration range 1–32, default 8); tombstones accumulate beyond it without bound.
-- Message history is bounded; old delivered messages are gone, not archived. Operators who need a full audit must export or persist it externally.
+- Names are never recycled within a team, which can grow the roster record. The *active* roster is capped by `maxMembers` (configuration range 1–32, default 8); tombstones accumulate beyond it without bound (amended 2026-12-09).
+- Terminal message history is bounded by `maxMessages` (queued mail is never pruned, so effective retention is max(queued, cap)); old delivered messages are gone, not archived. Operators who need a full audit must export or persist it externally.
 - Reconciliation makes one `session.get` call per non-removed member at startup. The active roster is capped (see above), so this is bounded.
 - A transient session lookup failure leaves the member's stored status unchanged rather than guessing it finished; the next event or resync corrects it. This is safer than deleting roster state.
 - Queued messages are visible but not automatically delivered. The lead must inspect them with `team_message_list` and resend with `team_send`.

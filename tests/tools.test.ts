@@ -751,6 +751,93 @@ describe("team tools", () => {
     });
   });
 
+  test("permission denial rejects send and task-create before the guard", async () => {
+    const { call } = setup({}, async () => {
+      throw new Error("denied by policy");
+    });
+    await expect(
+      call("team_send", { to: "lead", message: "hi" }),
+    ).rejects.toThrow("denied by policy");
+    await expect(
+      call("team_task_create", { subject: "Nope" }),
+    ).rejects.toThrow("denied by policy");
+  });
+
+  test("team_task_update release, edit, reopen, and reassign at the tool surface", async () => {
+    const { call } = setup();
+    const spawned = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    const memberID = spawned.member.sessionID as string;
+    const created = parse(
+      await call("team_task_create", { subject: "Original" }),
+    );
+    const gen = created.task.generation as string;
+    const update = async (
+      input: Record<string, unknown>,
+      sessionID?: string,
+    ) =>
+      parse(
+        await call(
+          "team_task_update",
+          { id: "task-1", generation: gen, ...input },
+          sessionID,
+        ),
+      );
+
+    const claimed = await update({ revision: 1, action: "claim" }, memberID);
+    expect(claimed.ok).toBe(true);
+    expect(claimed.task.owner.name).toBe("reviewer");
+
+    const edited = await update(
+      { revision: 2, action: "edit", subject: "Renamed" },
+      memberID,
+    );
+    expect(edited.ok).toBe(true);
+    expect(edited.task.subject).toBe("Renamed");
+
+    const released = await update({ revision: 3, action: "release" }, memberID);
+    expect(released.ok).toBe(true);
+    expect(released.task.status).toBe("pending");
+    expect(released.task.owner).toBeUndefined();
+
+    const leadClaimed = await update({ revision: 4, action: "claim" });
+    expect(leadClaimed.ok).toBe(true);
+    const completed = await update({ revision: 5, action: "complete" });
+    expect(completed.task.status).toBe("completed");
+
+    const reopened = await update({ revision: 6, action: "reopen" });
+    expect(reopened.ok).toBe(true);
+    expect(reopened.task.status).toBe("pending");
+
+    const reassigned = await update({
+      revision: 7,
+      action: "reassign",
+      owner: "reviewer",
+    });
+    expect(reassigned.ok).toBe(true);
+    expect(reassigned.task.status).toBe("in_progress");
+    expect(reassigned.task.owner.name).toBe("reviewer");
+  });
+
+  test("team_wait any-mode resolves on the next team event", async () => {
+    const { service, call } = setup();
+    const spawned = parse(
+      await call("team_spawn", { name: "reviewer", task: "Review" }),
+    );
+    const waiting = call("team_wait", {});
+    await service.handleEvent({
+      type: "session.idle",
+      created: 200,
+      data: { sessionID: spawned.member.sessionID },
+    });
+    const result = parse(await waiting);
+    expect(result.ok).toBe(true);
+    expect(result.timedOut).toBe(false);
+    expect(result.aborted).toBe(false);
+    expect(result.satisfied).toBe(true);
+  });
+
   test("reads a structured result through the tool surface", async () => {
     const { runtime, call } = setup();
     const spawned = parse(

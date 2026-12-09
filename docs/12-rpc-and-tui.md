@@ -96,7 +96,7 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 
 ## 4. Verification
 
-- Server suite: 201 tests / 782 expectations across 14 files, including TUI wiring tests asserting the command opens a centered xlarge dialog, warns without a session, and that poll payloads are deduped by `payloadKey` with a fixed-width header clock.
+- Server suite: run `bun test` (counts intentionally not recorded here — they drift), including TUI wiring tests asserting the command opens a centered xlarge dialog, warns without a session, and that poll payloads are deduped by `payloadKey` with a fixed-width header clock.
 - TUI module import: default `setup` is a function.
 - `bun pm pack` includes `src/rpc.ts` and `src/tui.tsx`.
 - RPC state and control handlers are unit-tested.
