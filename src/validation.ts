@@ -127,7 +127,7 @@ export function optionalJsonObject(
   } catch {
     invalid(field, "a JSON-serializable object");
   }
-  if (serialized.length > maxBytes) {
+  if (new TextEncoder().encode(serialized).length > maxBytes) {
     invalid(field, `at most ${maxBytes} serialized bytes`);
   }
   return value as Record<string, unknown>;

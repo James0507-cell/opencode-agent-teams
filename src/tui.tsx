@@ -1038,6 +1038,14 @@ function TeamDialog(props: {
 export default Plugin.define({
   id: "opencode-agent-teams.tui",
   async setup(context) {
+    // A disabled install gets no TUI entry points either — when the host
+    // propagates plugin options to this part. (If it does not, the server
+    // part is still fully disabled and the dialog reports RPC unavailable.)
+    if (
+      (context.options as { enabled?: unknown } | undefined)?.enabled === false
+    ) {
+      return;
+    }
     const resolve = (sessionID: string) => {
       const teamID = context.data.session.root(sessionID);
       if (!teamID) throw new Error("Could not resolve this dialog's root session.");

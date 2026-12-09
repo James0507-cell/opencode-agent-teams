@@ -111,3 +111,4 @@ The plugin path in `cli.json` is the same absolute directory used in `opencode.j
 - The TUI shows retained message counts only.
 - A remote server may host multiple locations; the dialog passes the root session's location with every RPC call.
 - The control RPC methods are not permission-gated; confirmations are a UI safeguard, and server access is the authorization boundary.
+- Suppressing TUI entry points when `enabled: false` depends on the host propagating plugin options to the TUI part (`context.options`); the server part is disabled regardless, so worst case the dialog opens and reports RPC unavailable.

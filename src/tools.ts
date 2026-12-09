@@ -415,10 +415,22 @@ async function guarded(work: () => Promise<unknown>): Promise<ToolResult> {
     return ok(await work());
   } catch (error) {
     if (error instanceof TeamError) return fail(error);
-    throw error;
+    // Unexpected (non-domain) failures still get the structured envelope.
+    console.error("[agent-teams] unexpected tool error", error);
+    return fail(
+      new TeamError("INTERNAL", "Unexpected internal error while running the tool.", {
+        cause: String(error),
+      }),
+    );
   }
 }
 
+/**
+ * Permission asserts deliberately run OUTSIDE `guarded`: the host treats
+ * permission rejections as step-ending errors that must propagate, not
+ * as tool-result envelopes (see SECURITY.md). Domain failures inside
+ * `guarded` become structured `{code, message, details}` results.
+ */
 async function assertPermission(
   permission: PermissionLike,
   context: ToolContextLike,

@@ -641,14 +641,8 @@ export class TeamService {
       ["steer", "queue"] as const,
       "delivery",
     );
-    const team = await this.resolveTeam(actorSessionID, false);
-    const expectedGeneration = team.generation;
-    const initialTarget = this.resolveTarget(team, to);
-    const initialActor = this.actorFor(team, actorSessionID);
-    if (initialTarget.sessionID === initialActor.sessionID) {
-      throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
-    }
-    this.assertTargetBudget(team, initialTarget.name);
+    // Cheap input validation first, so callers fix the message they sent
+    // rather than a downstream budget/target refusal.
     const text = rawText.trim();
     if (!text) {
       throw new TeamError("MESSAGE_REQUIRED", "Message text cannot be empty.");
@@ -660,6 +654,14 @@ export class TeamService {
         `Message is ${bytes} bytes; the limit is ${this.config.maxMessageBytes}.`,
       );
     }
+    const team = await this.resolveTeam(actorSessionID, false);
+    const expectedGeneration = team.generation;
+    const initialTarget = this.resolveTarget(team, to);
+    const initialActor = this.actorFor(team, actorSessionID);
+    if (initialTarget.sessionID === initialActor.sessionID) {
+      throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
+    }
+    this.assertTargetBudget(team, initialTarget.name);
 
     const stored = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);

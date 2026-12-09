@@ -13,7 +13,7 @@ Use this skill when work benefits from a **named, durable team** rather than a o
 - Use OpenCode's native \`subagent\` tool for a single one-shot delegation whose result you only need once.
 - Use \`team_spawn\` when you need a named teammate, follow-up messages, sibling coordination, a shared task board, usage tracking, a structured final result, or an isolated worktree.
 - The lead session is the team. Do not try to spawn a teammate from a child session.
-- Use \`general\` (or another agent whose policy allows \`team_list\`, \`team_send\`, \`team_task_list\`, \`team_task_get\`, and \`team_task_update\`). \`explore\` denies team tools and is rejected at spawn.
+- Use \`general\` (or another agent whose policy allows the teammate workflow: \`team_list\`, \`team_send\`, \`team_message_list\`, \`team_task_create\`, \`team_task_list\`, \`team_task_get\`, and \`team_task_update\`). \`explore\` denies team tools and is rejected at spawn.
 
 ## Team sizing and decomposition
 

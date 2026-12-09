@@ -32,7 +32,11 @@ export interface TeamConfig {
   maxTasks: number;
   /** Maximum UTF-8 bytes in one peer message. */
   maxMessageBytes: number;
-  /** Maximum retained messages per team. Queued messages are never dropped. */
+  /**
+   * Retained terminal messages per team. Queued messages are never
+   * dropped, so effective retention is max(queued count, maxMessages);
+   * deleted tasks and removed members are likewise retained until disband.
+   */
   maxMessages: number;
   /** Per-member cost cap in USD; 0 disables the guard. */
   maxMemberCostUsd: number;
