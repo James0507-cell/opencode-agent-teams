@@ -254,6 +254,8 @@ sequenceDiagram
 
 The child's parent is the lead, so OpenCode automatically sends the child's last reply to the lead when it finishes. With `worktree: true`, the worktree path is stored on the member, returned in the summary, and included in the assignment prompt, which states that the lead uses a different checkout.
 
+Spawn does not hold the team lock across runtime I/O (agent lookup, seed-context read, worktree/session creation, assignment prompt). It runs in short locked phases around unlocked I/O: a reservation phase records the member name and capacity slot in-process so concurrent spawns cannot double-book either (released on every failure path), a commit phase persists the `starting` member after revalidating generation/lead/capacity/name, and a finalize phase transitions only a still-`starting` member to `running`/`failed` from the prompt outcome. A hung prompt or slow worktree creation therefore no longer freezes unrelated same-team operations or event handling.
+
 ### 4.2 Send and wait
 
 ```mermaid

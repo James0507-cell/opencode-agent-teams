@@ -667,6 +667,119 @@ describe("team service", () => {
     expect(team?.members[0]?.status).toBe("failed");
   });
 
+  test("a hung assignment prompt does not block other team operations", async () => {
+    const { runtime, service } = setup();
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const spawning = service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(1);
+
+    // createTask takes the team lock; it may not wait for the hung prompt.
+    const created = await service.createTask("ses_lead", { subject: "Unrelated" });
+    expect(created.task.subject).toBe("Unrelated");
+
+    runtime.promptGate = undefined;
+    release();
+    await spawning;
+  });
+
+  test("concurrent spawns cannot double-book a reserved name or slot", async () => {
+    const { runtime, store, service } = setup(1);
+    let release!: () => void;
+    runtime.createGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const spawning = service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.createStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.createStarted).toBe(1);
+
+    // The first spawn is still in flight (nothing persisted yet), but its
+    // reservation already owns the only slot and the name.
+    await expect(
+      service.spawn("ses_lead", { name: "other", task: "Other" }),
+    ).rejects.toMatchObject({ code: "TEAM_FULL" });
+    expect(runtime.createStarted).toBe(1);
+
+    release();
+    runtime.createGate = undefined;
+    const spawned = await spawning;
+    expect(spawned.member.name).toBe("reviewer");
+    expect((await store.get("ses_lead"))?.members).toHaveLength(1);
+  });
+
+  test("concurrent auto-named spawns get distinct names", async () => {
+    const { runtime, service } = setup(3);
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const first = service.spawn("ses_lead", { task: "First" });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const second = service.spawn("ses_lead", { task: "Second" });
+    // Let the second spawn reach its own gated prompt.
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(2);
+
+    runtime.promptGate = undefined;
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect([a.member.name, b.member.name].sort()).toEqual(["agent-1", "agent-2"]);
+    expect(a.member.status).toBe("running");
+    expect(b.member.status).toBe("running");
+  });
+
+  test("removing a starting member during its assignment prompt is not overwritten", async () => {
+    const { runtime, store, service } = setup();
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const spawning = service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(1);
+
+    await service.removeMember("ses_lead", "reviewer");
+
+    runtime.promptGate = undefined;
+    release();
+    await expect(spawning).rejects.toMatchObject({
+      code: "SPAWN_PROMPT_FAILED",
+    });
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.status).toBe("removed");
+  });
+
   test("does not persist a member when child session creation fails", async () => {
     const { runtime, store, service } = setup();
     runtime.failNextCreate = true;
