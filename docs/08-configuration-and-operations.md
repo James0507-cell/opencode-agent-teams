@@ -116,7 +116,7 @@ Reads never resume work. After a restart, surviving members are marked inactive,
 | Lead-only action rejected | `TEAM_LEAD_ONLY` | A teammate called spawn/interrupt/remove/disband/reassign. Use the lead session. |
 | Removed session denied | `NOT_A_TEAM_MEMBER` | The member was removed or the session is not in the team. Spawn a new teammate. |
 | Agent rejected | `AGENT_NOT_SUBAGENT` | The chosen agent is primary-only. Use mode `subagent` or `all`. |
-| Team is full | `TEAM_FULL` | `maxMembers` active members. Remove a member or raise the cap. |
+| Team is full | `TEAM_FULL` (with `{occupied, limit}` details) | `maxMembers` occupied slots (every non-removed member, including finished/failed). Remove a member or raise the cap. `NAME_EXHAUSTED` is a different failure: no default `agent-N` name is free. |
 | Name rejected | `MEMBER_NAME_TAKEN` | Names are unique, including removed members. Choose another name. |
 | Stale task update | `TASK_STALE_REVISION` | Re-read the task and pass its current generation and revision; details include `currentRevision`. |
 | Stale generation | `TEAM_GENERATION_CHANGED` / `TASK_GENERATION_MISMATCH` | The team was disbanded/re-created or the task belongs to an old incarnation. Re-read the roster/task. |

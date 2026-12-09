@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config";
-import { TeamService } from "../src/service";
+import { TeamService, waitSatisfied } from "../src/service";
 import { MemoryTeamStore, PluginStorageTeamStore, createTeamRecord } from "../src/store";
 import { TeamError, type TeamConfig } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
@@ -599,6 +599,119 @@ describe("team service", () => {
     });
     expect(timedOut.timedOut).toBe(true);
     expect(timedOut.satisfied).toBe(false);
+  });
+
+  test("wait predicates have exact, non-vacuous semantics", () => {
+    const team = createTeamRecord("ses_lead", "T", 1, "gen-1");
+    const member = (
+      name: string,
+      status: "starting" | "running" | "inactive" | "failed" | "removed",
+    ) => ({
+      name,
+      sessionID: `ses_${name}`,
+      agent: "general",
+      description: name,
+      status,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const task = (
+      id: string,
+      status: "pending" | "in_progress" | "completed" | "deleted",
+    ) => ({
+      id,
+      generation: "gen-1",
+      revision: 1,
+      subject: id,
+      description: "",
+      status,
+      blockedBy: [] as string[],
+      writeScopes: [] as string[],
+      createdAt: 1,
+      updatedAt: 1,
+    });
+
+    // member_idle: inactive only — failed/removed do not count.
+    team.members = [member("a", "failed")];
+    expect(waitSatisfied(team, "member_idle", "a", undefined)).toBe(false);
+    team.members = [member("a", "removed")];
+    expect(waitSatisfied(team, "member_idle", "a", undefined)).toBe(false);
+    team.members = [member("a", "inactive")];
+    expect(waitSatisfied(team, "member_idle", "a", undefined)).toBe(true);
+    expect(waitSatisfied(team, "member_idle", "ghost", undefined)).toBe(false);
+
+    // all_idle: empty roster never satisfies; failed blocks; removed ignored.
+    team.members = [];
+    expect(waitSatisfied(team, "all_idle", undefined, undefined)).toBe(false);
+    team.members = [member("a", "inactive"), member("b", "removed")];
+    expect(waitSatisfied(team, "all_idle", undefined, undefined)).toBe(true);
+    // Tombstone-only roster: nobody is working, so all_idle holds.
+    team.members = [member("a", "removed")];
+    expect(waitSatisfied(team, "all_idle", undefined, undefined)).toBe(true);
+    team.members = [member("a", "inactive"), member("b", "failed")];
+    expect(waitSatisfied(team, "all_idle", undefined, undefined)).toBe(false);
+    team.members = [member("a", "running")];
+    expect(waitSatisfied(team, "all_idle", undefined, undefined)).toBe(false);
+
+    // task_completed: completed only — deleted does not count.
+    team.tasks = [task("task-1", "deleted")];
+    expect(waitSatisfied(team, "task_completed", undefined, "task-1")).toBe(false);
+    team.tasks = [task("task-1", "completed")];
+    expect(waitSatisfied(team, "task_completed", undefined, "task-1")).toBe(true);
+
+    // all_tasks_completed: needs at least one visible task, all completed.
+    team.tasks = [];
+    expect(waitSatisfied(team, "all_tasks_completed", undefined, undefined)).toBe(false);
+    team.tasks = [task("task-1", "deleted")];
+    expect(waitSatisfied(team, "all_tasks_completed", undefined, undefined)).toBe(false);
+    team.tasks = [task("task-1", "completed"), task("task-2", "deleted")];
+    expect(waitSatisfied(team, "all_tasks_completed", undefined, undefined)).toBe(true);
+    team.tasks = [task("task-1", "pending")];
+    expect(waitSatisfied(team, "all_tasks_completed", undefined, undefined)).toBe(false);
+  });
+
+  test("wait rejects timeouts below the unified minimum", async () => {
+    const { service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    await expect(
+      service.wait("ses_lead", { timeoutMs: 500, until: "all_idle" }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+  });
+
+  test("capacity reports occupied slots separately from running", async () => {
+    const { service } = setup(2);
+    const a = await service.spawn("ses_lead", { name: "a", task: "A" });
+    await service.spawn("ses_lead", { name: "b", task: "B" });
+    await service.handleEvent({
+      type: "session.idle",
+      created: 200,
+      data: { sessionID: a.member.sessionID },
+    });
+
+    const listed = await service.list("ses_lead");
+    expect(listed.capacity).toEqual({ running: 1, occupied: 2, limit: 2 });
+    // The inactive member still pins its slot: enforcement counts occupied.
+    await expect(
+      service.spawn("ses_lead", { name: "c", task: "C" }),
+    ).rejects.toMatchObject({
+      code: "TEAM_FULL",
+      details: { occupied: 2, limit: 2 },
+    });
+  });
+
+  test("team_list surfaces the model a teammate was spawned with", async () => {
+    const { service } = setup();
+    await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+      model: { providerID: "prov", id: "model-1", variant: "high" },
+    });
+    const listed = await service.list("ses_lead");
+    expect(listed.members[0]?.model).toEqual({
+      providerID: "prov",
+      id: "model-1",
+      variant: "high",
+    });
   });
 
   test("interrupts a teammate as lead", async () => {

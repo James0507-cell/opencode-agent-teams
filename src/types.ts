@@ -210,6 +210,7 @@ export interface TeamSummary {
     name: string;
     sessionID: string;
     agent: string;
+    model?: ModelRef;
     status: MemberStatus;
     description: string;
     lastError?: string;
@@ -222,7 +223,10 @@ export interface TeamSummary {
     contextSeedChars?: number;
   }>;
   capacity: {
+    /** Members in `starting` or `running`. */
     running: number;
+    /** Members occupying quota slots (all non-removed members). */
+    occupied: number;
     limit: number;
   };
   tasks: {
@@ -249,6 +253,10 @@ export type WaitUntil =
   | "member_idle"
   | "task_completed"
   | "all_tasks_completed";
+
+/** Single source of truth for wait-timeout bounds across tool/service/RPC layers. */
+export const WAIT_TIMEOUT_MIN_MS = 1_000;
+export const WAIT_TIMEOUT_MAX_MS = 300_000;
 
 export interface WaitOptions {
   timeoutMs?: number;

@@ -35,6 +35,8 @@ import {
 } from "./validation";
 import {
   TeamError,
+  WAIT_TIMEOUT_MAX_MS,
+  WAIT_TIMEOUT_MIN_MS,
   type Actor,
   type CreateTaskInput,
   type MessageStatus,
@@ -330,7 +332,8 @@ export class TeamService {
       if (occupied >= this.config.maxMembers) {
         throw new TeamError(
           "TEAM_FULL",
-          `The team already has ${occupied} members (limit ${this.config.maxMembers}).`,
+          `The team already has ${occupied} members occupying quota slots (limit ${this.config.maxMembers}); finished and failed members keep their slots until removed — remove one or raise maxMembers.`,
+          { occupied, limit: this.config.maxMembers },
         );
       }
       const reservedName = requestedName
@@ -491,7 +494,8 @@ export class TeamService {
         if (occupied >= this.config.maxMembers) {
           throw new TeamError(
             "TEAM_FULL",
-            `The team already has ${occupied} members (limit ${this.config.maxMembers}).`,
+            `The team already has ${occupied} members occupying quota slots (limit ${this.config.maxMembers}); finished and failed members keep their slots until removed — remove one or raise maxMembers.`,
+            { occupied, limit: this.config.maxMembers },
           );
         }
         if (current.members.some((item) => item.name === name)) {
@@ -781,8 +785,8 @@ export class TeamService {
         ? timeoutMsOrOptions
         : { timeoutMs: timeoutMsOrOptions };
     const requestedTimeout = optionalInteger(options.timeoutMs, "timeoutMs", {
-      min: 1,
-      max: 300_000,
+      min: WAIT_TIMEOUT_MIN_MS,
+      max: WAIT_TIMEOUT_MAX_MS,
     });
     const until: WaitUntil =
       optionalEnum(
@@ -805,10 +809,12 @@ export class TeamService {
         ? this.notifier.version(knownTeamID)
         : undefined;
     const team = await this.resolveTeam(actorSessionID, false);
-    const timeout = Math.min(
-      300_000,
-      Math.max(1_000, requestedTimeout ?? this.config.waitTimeoutMs),
-    );
+    const timeout =
+      requestedTimeout ??
+      Math.min(
+        WAIT_TIMEOUT_MAX_MS,
+        Math.max(WAIT_TIMEOUT_MIN_MS, this.config.waitTimeoutMs),
+      );
 
     // Validate predicate targets up front so a typo fails immediately
     // instead of burning the whole timeout.
@@ -840,7 +846,7 @@ export class TeamService {
     const startedAt = Date.now();
     let current = team;
     for (;;) {
-      if (this.waitSatisfied(current, until, memberName, taskID)) {
+      if (waitSatisfied(current, until, memberName, taskID)) {
         return {
           timedOut: false,
           aborted: false,
@@ -869,10 +875,12 @@ export class TeamService {
         };
       }
       if (outcome === "timeout") {
+        // timedOut implies not satisfied, even if the predicate flipped
+        // during the final reload; the caller re-waits to observe it.
         return {
           timedOut: true,
           aborted: false,
-          satisfied: this.waitSatisfied(current, until, memberName, taskID),
+          satisfied: false,
           team: this.summary(current),
         };
       }
@@ -895,38 +903,6 @@ export class TeamService {
     }
     this.assertTeamActor(current, actorSessionID);
     return current;
-  }
-
-  private waitSatisfied(
-    team: TeamRecord,
-    until: WaitUntil,
-    memberName: string | undefined,
-    taskID: string | undefined,
-  ): boolean {
-    switch (until) {
-      case "member_idle": {
-        const member = team.members.find((m) => m.name === memberName);
-        return (
-          member !== undefined &&
-          (member.status === "inactive" ||
-            member.status === "failed" ||
-            member.status === "removed")
-        );
-      }
-      case "all_idle":
-        return team.members.every(
-          (m) => m.status !== "starting" && m.status !== "running",
-        );
-      case "task_completed": {
-        const task = findTask(team, taskID ?? "");
-        // Deleted is terminal: the task can never complete, so stop waiting.
-        return task?.status === "completed" || task?.status === "deleted";
-      }
-      case "all_tasks_completed":
-        return visibleTasks(team).every((t) => t.status === "completed");
-      default:
-        return false;
-    }
   }
 
   async listMessages(
@@ -2590,6 +2566,9 @@ export class TeamService {
     const running = team.members.filter(
       (member) => member.status === "running" || member.status === "starting",
     ).length;
+    const occupied = team.members.filter(
+      (member) => member.status !== "removed",
+    ).length;
     return {
       teamID: team.id,
       generation: team.generation,
@@ -2599,6 +2578,7 @@ export class TeamService {
         name: member.name,
         sessionID: member.sessionID,
         agent: member.agent,
+        ...(member.model ? { model: member.model } : {}),
         status: member.status,
         description: member.description.slice(0, 500),
         ...(member.lastError
@@ -2614,7 +2594,7 @@ export class TeamService {
           ? { contextSeedChars: member.contextSeedChars }
           : {}),
       })),
-      capacity: { running, limit: this.config.maxMembers },
+      capacity: { running, occupied, limit: this.config.maxMembers },
       tasks: taskSummary(team),
       messages: {
         queued: team.messages.filter((message) => message.status === "queued")
@@ -2635,7 +2615,7 @@ export class TeamService {
       title: "No team yet",
       lead: { sessionID, name: "lead" },
       members: [],
-      capacity: { running: 0, limit: this.config.maxMembers },
+      capacity: { running: 0, occupied: 0, limit: this.config.maxMembers },
       tasks: { total: 0, pending: 0, in_progress: 0, completed: 0 },
       messages: { queued: 0, delivered: 0, failed: 0 },
       warnings: [],
@@ -2677,6 +2657,49 @@ function releaseSpawnReservation(
   if (!set) return;
   set.delete(name);
   if (set.size === 0) spawnReservations.delete(key);
+}
+
+/**
+ * Predicate semantics for `team_wait` (exported for direct matrix tests):
+ * - `member_idle`: that member is `inactive` (finished normally). `failed`
+ *   and `removed` do NOT count — check the roster instead.
+ * - `all_idle`: roster non-empty and every non-removed member `inactive`
+ *   (`failed` blocks; says nothing about task completion). A tombstone-only
+ *   roster (every member removed) satisfies it: nobody is working.
+ * - `task_completed`: the task is `completed` (a deleted task does not count).
+ * - `all_tasks_completed`: at least one visible task and all are `completed`.
+ * Empty rosters/boards never satisfy `all_*` vacuously.
+ */
+export function waitSatisfied(
+  team: TeamRecord,
+  until: WaitUntil,
+  memberName: string | undefined,
+  taskID: string | undefined,
+): boolean {
+  switch (until) {
+    case "member_idle": {
+      const member = team.members.find((m) => m.name === memberName);
+      return member !== undefined && member.status === "inactive";
+    }
+    case "all_idle": {
+      if (team.members.length === 0) return false;
+      return team.members.every(
+        (m) => m.status === "removed" || m.status === "inactive",
+      );
+    }
+    case "task_completed": {
+      const task = findTask(team, taskID ?? "");
+      return task?.status === "completed";
+    }
+    case "all_tasks_completed": {
+      const visible = visibleTasks(team);
+      return (
+        visible.length > 0 && visible.every((t) => t.status === "completed")
+      );
+    }
+    default:
+      return false;
+  }
 }
 
 function worktreeName(team: TeamRecord, memberName: string): string {
