@@ -430,17 +430,16 @@ describe("team service", () => {
       task: "Write",
     });
     const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    // Pre-assign the blocked dependent through the public API: it stays
+    // pending+owned until the blocker completes, then the owner is woken.
     const dependent = await service.createTask("ses_lead", {
       subject: "Dependent",
       blockedBy: [blocker.task.id],
+      owner: "writer",
     });
-
-    // Seed an owner on the pending dependent (the public API only assigns
-    // ready tasks, so this state is not reachable through reassign today).
-    const team = await store.get("ses_lead");
-    const seeded = team!.tasks.find((t) => t.id === dependent.task.id)!;
-    seeded.owner = { sessionID: writer.member.sessionID, name: "writer" };
-    await store.put(team!);
+    expect(dependent.task.status).toBe("pending");
+    expect(dependent.task.owner?.name).toBe("writer");
+    expect(dependent.notified).toBeUndefined();
 
     const claimed = await service.updateTask(spawned.member.sessionID, {
       id: blocker.task.id,
@@ -457,6 +456,149 @@ describe("team service", () => {
     expect(runtime.prompts.at(-1)?.sessionID).toBe(writer.member.sessionID);
     expect(runtime.prompts.at(-1)?.text).toContain("is now ready");
     expect(runtime.prompts.at(-1)?.text).toContain(dependent.task.id);
+  });
+
+  test("creating a ready owned task wakes its owner; members cannot assign others", async () => {
+    const { runtime, service } = setup();
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+
+    const created = await service.createTask("ses_lead", {
+      subject: "Ready owned",
+      owner: "writer",
+    });
+    expect(created.task.status).toBe("pending");
+    expect(created.task.owner?.name).toBe("writer");
+    expect(created.notified).toEqual(["writer"]);
+    expect(runtime.prompts.at(-1)?.sessionID).toBe(writer.member.sessionID);
+    expect(runtime.prompts.at(-1)?.text).toContain("was assigned to you");
+
+    // A member may create tasks for itself, but not assign anyone else.
+    const own = await service.createTask(writer.member.sessionID, {
+      subject: "Mine",
+      owner: "writer",
+    });
+    expect(own.task.owner?.name).toBe("writer");
+    await expect(
+      service.createTask(writer.member.sessionID, {
+        subject: "Not mine",
+        owner: "lead",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_FORBIDDEN" });
+  });
+
+  test("one completion wakes an owner once for multiple ready dependents", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+    const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    const depA = await service.createTask("ses_lead", {
+      subject: "A",
+      blockedBy: [blocker.task.id],
+      owner: "writer",
+    });
+    const depB = await service.createTask("ses_lead", {
+      subject: "B",
+      blockedBy: [blocker.task.id],
+      owner: "writer",
+    });
+    const claimed = await service.updateTask(reviewer.member.sessionID, {
+      id: blocker.task.id,
+      revision: blocker.task.revision,
+      action: "claim",
+    });
+
+    const completed = await service.updateTask(reviewer.member.sessionID, {
+      id: claimed.task.id,
+      revision: claimed.task.revision,
+      action: "complete",
+    });
+    expect(completed.notified).toEqual(["writer"]);
+    const wakePrompts = runtime.prompts.filter(
+      (p) =>
+        p.sessionID === writer.member.sessionID &&
+        p.text.includes("is now ready"),
+    );
+    expect(wakePrompts).toHaveLength(1);
+    expect(wakePrompts[0]?.text).toContain(depA.task.id);
+    expect(wakePrompts[0]?.text).toContain(depB.task.id);
+  });
+
+  test("removing a member releases its pending pre-assigned tasks too", async () => {
+    const { store, service } = setup();
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+    const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    const dependent = await service.createTask("ses_lead", {
+      subject: "Dependent",
+      blockedBy: [blocker.task.id],
+      owner: "writer",
+    });
+
+    const removed = await service.removeMember("ses_lead", "writer");
+    expect(removed.releasedTasks).toEqual([dependent.task.id]);
+    const team = await store.get("ses_lead");
+    const task = team?.tasks.find((t) => t.id === dependent.task.id);
+    expect(task?.status).toBe("pending");
+    expect(task?.owner).toBeUndefined();
+  });
+
+  test("blocked reassign does not wake; non-owner cannot claim a pre-assigned task", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+    const writer = await service.spawn("ses_lead", {
+      name: "writer",
+      task: "Write",
+    });
+    const blocker = await service.createTask("ses_lead", { subject: "Blocker" });
+    const dependent = await service.createTask("ses_lead", {
+      subject: "Dependent",
+      blockedBy: [blocker.task.id],
+    });
+
+    const promptsBefore = runtime.prompts.length;
+    const reassigned = await service.updateTask("ses_lead", {
+      id: dependent.task.id,
+      revision: dependent.task.revision,
+      action: "reassign",
+      owner: "writer",
+    });
+    expect(reassigned.task.status).toBe("pending");
+    expect(reassigned.task.owner?.name).toBe("writer");
+    expect(reassigned.notified).toBeUndefined();
+    expect(runtime.prompts).toHaveLength(promptsBefore);
+
+    // Another member cannot claim the writer's pre-assigned task once ready.
+    const ready = await service.createTask("ses_lead", {
+      subject: "Ready",
+      owner: "writer",
+    });
+    await expect(
+      service.updateTask(reviewer.member.sessionID, {
+        id: ready.task.id,
+        revision: ready.task.revision,
+        action: "claim",
+      }),
+    ).rejects.toMatchObject({ code: "TASK_FORBIDDEN" });
+    const claimed = await service.updateTask(writer.member.sessionID, {
+      id: ready.task.id,
+      revision: ready.task.revision,
+      action: "claim",
+    });
+    expect(claimed.task.status).toBe("in_progress");
   });
 
   test("wakes a waiter on a teammate event", async () => {

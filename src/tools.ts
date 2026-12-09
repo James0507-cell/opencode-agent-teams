@@ -265,6 +265,11 @@ const TASK_CREATE_INPUT: Record<string, unknown> = {  type: "object",
       description:
         "Workspace-relative path prefixes this task expects to modify. Advisory only.",
     },
+    owner: {
+      type: "string",
+      description:
+        "Initial owner: a teammate name or 'lead'. The task starts pending; the owner is woken when it becomes ready and must claim it once dependencies complete. Assigning someone else is lead-only.",
+    },
   },
   required: ["subject"],
   additionalProperties: false,
@@ -336,9 +341,10 @@ const TASK_UPDATE_INPUT: Record<string, unknown> = {
 
 /**
  * Compact team view returned by mutation tools. The changed entity is already
- * in the result, so mutations return only identity/generation and counts;
- * the full roster (members, warnings) stays available from `team_list` and
- * `team_wait`. This keeps per-operation payloads O(change), not O(team).
+ * in the result, so mutations return only identity/generation, counts, and
+ * write-scope warnings (the actor causing an overlap must see it); the full
+ * roster stays available from `team_list` and `team_wait`. This keeps
+ * per-operation payloads O(change), not O(team).
  */
 function briefTeam(summary: TeamSummary) {
   return {
@@ -347,6 +353,7 @@ function briefTeam(summary: TeamSummary) {
     capacity: summary.capacity,
     tasks: summary.tasks,
     messages: summary.messages,
+    warnings: summary.warnings,
   };
 }
 
@@ -358,40 +365,25 @@ function ok(value: unknown): ToolResult {
 }
 
 const LIST_DESCRIPTION_LIMIT = 240;
-const LIST_WRITE_SCOPE_LIMIT = 10;
-const LIST_DEPENDENCY_LIMIT = 20;
 
 /**
- * Task descriptions and arrays can be long. List results stay compact; callers
- * use `team_task_get` when they need the full text.
+ * Task descriptions can be long, so lists truncate them (flagged). Dependency
+ * and write-scope arrays are returned in full: list output must be safe to
+ * feed back into edits without silently dropping entries.
  */
 function briefTask(
   task: TeamTask,
-): TeamTask & {
-  descriptionTruncated?: true;
-  writeScopesTruncated?: true;
-  blockedByTruncated?: true;
-} {
+): TeamTask & { descriptionTruncated?: true } {
   const description =
     task.description.length <= LIST_DESCRIPTION_LIMIT
       ? task.description
       : `${task.description.slice(0, LIST_DESCRIPTION_LIMIT - 3)}...`;
-  const writeScopes = task.writeScopes.slice(0, LIST_WRITE_SCOPE_LIMIT);
-  const blockedBy = task.blockedBy.slice(0, LIST_DEPENDENCY_LIMIT);
   return {
     ...task,
     description,
-    writeScopes,
-    blockedBy,
     ...(description.length !== task.description.length ||
     task.description.length > LIST_DESCRIPTION_LIMIT
       ? { descriptionTruncated: true as const }
-      : {}),
-    ...(task.writeScopes.length > LIST_WRITE_SCOPE_LIMIT
-      ? { writeScopesTruncated: true as const }
-      : {}),
-    ...(task.blockedBy.length > LIST_DEPENDENCY_LIMIT
-      ? { blockedByTruncated: true as const }
       : {}),
   };
 }
@@ -666,7 +658,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_create",
     description:
-      "Create a shared task on the team board. Any member can create tasks; dependencies must be completed before a task can be claimed.",
+      "Create a shared task on the team board. Any member can create tasks; dependencies must be completed before a task can be claimed. Optionally pre-assign an owner (lead-only for other members); a ready owned task wakes its owner, a blocked one wakes on unblock.",
     input: TASK_CREATE_INPUT,
     execute: async (input, context) => {
       await assertPermission(permission, context, "team", ["task:create"]);
@@ -676,8 +668,14 @@ export function registerTeamTools(
           description: input.description,
           blockedBy: input.blocked_by,
           writeScopes: input.write_scopes,
+          owner: input.owner,
         });
-        return { ok: true, task: result.task, team: briefTeam(result.summary) };
+        return {
+          ok: true,
+          task: result.task,
+          team: briefTeam(result.summary),
+          ...(result.notified ? { notified: result.notified } : {}),
+        };
       });
     },
   });

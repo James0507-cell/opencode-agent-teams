@@ -1274,7 +1274,7 @@ export class TeamService {
   async createTask(
     actorSessionID: string,
     input: CreateTaskInput,
-  ): Promise<{ task: TeamTask; summary: TeamSummary }> {
+  ): Promise<{ task: TeamTask; summary: TeamSummary; notified?: string[] }> {
     const subject = requireString(input.subject, "subject", { maxLength: 200 });
     const description = optionalString(input.description, "description", {
       maxLength: 20_000,
@@ -1288,22 +1288,39 @@ export class TeamService {
       maxItems: 50,
       maxItemLength: 512,
     });
+    const ownerName = optionalString(input.owner, "owner", { maxLength: 32 });
     const team = await this.resolveTeam(actorSessionID, true);
     const expectedGeneration = team.generation;
-    return this.locks.run(team.id, async () => {
+    const created = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
       this.assertGeneration(current, expectedGeneration);
-      this.actorFor(current, actorSessionID);
+      const actor = this.actorFor(current, actorSessionID);
+      // Anyone may create tasks for themselves; assigning someone else
+      // (including the lead) at creation is lead-only, like reassign.
+      if (ownerName && ownerName !== actor.name && !actor.isLead) {
+        throw new TeamError(
+          "TASK_FORBIDDEN",
+          "Only the lead may create a task owned by someone else.",
+        );
+      }
       const task = createTask(
         current,
-        { subject, description, blockedBy, writeScopes },
+        { subject, description, blockedBy, writeScopes, owner: ownerName },
         this.now(),
         this.config.maxTasks,
+        actor,
       );
       await this.store.put(current);
       this.notifier.notify(current.id);
       return { task, summary: this.summary(current) };
     });
+    const notified = await this.notifyTaskOwners(
+      actorSessionID,
+      team.id,
+      "create",
+      created.task,
+    );
+    return notified.length > 0 ? { ...created, notified } : created;
   }
 
   async listTasks(
@@ -1643,16 +1660,40 @@ export class TeamService {
   private async notifyTaskOwners(
     actorSessionID: string,
     teamID: string,
-    action: UpdateTaskInput["action"],
+    action: UpdateTaskInput["action"] | "create",
     task: TeamTask,
   ): Promise<string[]> {
     if (!this.config.wakeOnTaskReady) return [];
-    const targets = new Map<string, string>();
-    if (action === "reassign" && task.owner && task.owner.name !== "lead") {
-      targets.set(
-        task.owner.name,
-        `Task "${task.id}" (${task.subject}) was assigned to you at revision ${task.revision}. Run team_task_get for details, do the work, then complete it with team_task_update.`,
-      );
+    const targets = new Map<string, string[]>();
+    const addTarget = (name: string, message: string): void => {
+      const existing = targets.get(name);
+      if (existing) existing.push(message);
+      else targets.set(name, [message]);
+    };
+    const assignedMessage = (t: TeamTask) =>
+      `Task "${t.id}" (${t.subject}) was assigned to you at revision ${t.revision}. Run team_task_get for details, do the work, then complete it with team_task_update.`;
+    if (
+      action === "reassign" &&
+      task.owner &&
+      task.owner.name !== "lead" &&
+      task.status === "in_progress"
+    ) {
+      addTarget(task.owner.name, assignedMessage(task));
+    }
+    if (action === "create" && task.owner && task.owner.name !== "lead") {
+      // A newly created owned task wakes its owner only when already ready;
+      // a blocked pre-assignment wakes on unblock (complete branch below).
+      const current = await this.store.get(teamID);
+      const stored = current?.tasks.find((t) => t.id === task.id);
+      if (
+        current &&
+        stored &&
+        stored.status === "pending" &&
+        stored.owner?.sessionID === task.owner.sessionID &&
+        dependenciesSatisfied(stored, current.tasks)
+      ) {
+        addTarget(task.owner.name, assignedMessage(stored));
+      }
     }
     if (action === "complete") {
       const current = await this.store.get(teamID);
@@ -1662,11 +1703,10 @@ export class TeamService {
             dependent.blockedBy.includes(task.id) &&
             dependent.owner &&
             dependent.owner.name !== "lead" &&
-            dependent.status !== "completed" &&
-            dependent.status !== "deleted" &&
+            dependent.status === "pending" &&
             dependenciesSatisfied(dependent, current.tasks)
           ) {
-            targets.set(
+            addTarget(
               dependent.owner.name,
               `Task "${dependent.id}" (${dependent.subject}) is now ready: its blockers are complete. Run team_task_get for details, then claim/complete it with team_task_update.`,
             );
@@ -1680,10 +1720,13 @@ export class TeamService {
       (m) => m.sessionID === actorSessionID,
     )?.name;
     const notified: string[] = [];
-    for (const [name, message] of targets) {
+    for (const [name, messages] of targets) {
       if (actorName === name) continue;
       try {
-        await this.send(actorSessionID, { to: name, message });
+        await this.send(actorSessionID, {
+          to: name,
+          message: messages.join("\n\n"),
+        });
         notified.push(name);
       } catch (error) {
         console.error(`[agent-teams] could not notify ${name} about task ${task.id}`, error);
@@ -2458,9 +2501,11 @@ export class TeamService {
     const releasedTasks: string[] = [];
     for (const task of team.tasks) {
       if (
-        task.status === "in_progress" &&
+        (task.status === "in_progress" || task.status === "pending") &&
         task.owner?.sessionID === member.sessionID
       ) {
+        // In-progress work returns to the board; a merely pre-assigned
+        // pending task loses its (now departed) owner the same way.
         task.status = "pending";
         task.owner = undefined;
         task.revision += 1;
