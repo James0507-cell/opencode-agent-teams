@@ -6,10 +6,12 @@
  * `TeamRecord` and returns a compact JSON DTO with a stable schema version.
  */
 import { writeScopeWarnings } from "./task-board";
-import type {
-  MemberStatus,
-  TaskStatus,
-  TeamRecord,
+import {
+  memberOverBudget,
+  type MemberStatus,
+  type ModelRef,
+  type TaskStatus,
+  type TeamRecord,
 } from "./types";
 
 /** Bump only together with a documented DTO migration. */
@@ -40,12 +42,14 @@ export interface TeamStateMember {
   readonly name: string;
   readonly sessionID: string;
   readonly agent: string;
+  readonly model?: ModelRef;
   readonly status: MemberStatus;
   /** Capped to `TEAM_STATE_LIMITS.description`; full text stays server-side. */
   readonly description: string;
   readonly descriptionTruncated?: boolean;
   readonly cost?: number;
   readonly worktree?: string;
+  readonly worktreeBranch?: string;
   readonly budgetExceeded?: boolean;
 }
 
@@ -74,6 +78,8 @@ export interface TeamStateWarning {
 export interface TeamStateCapacity {
   /** Members in `starting` or `running`. */
   readonly running: number;
+  /** Members occupying quota slots (all non-removed members). Optional for v1 payloads produced before this field existed. */
+  readonly occupied?: number;
   /** Configured member cap, or null when the caller did not provide it. */
   readonly limit: number | null;
 }
@@ -112,6 +118,12 @@ export interface TeamState {
 export interface TeamStateOptions {
   /** Config `maxMembers`; omitted by callers that only have the record. */
   maxMembers?: number;
+  /**
+   * Config `maxMemberCostUsd`. When provided, `budgetExceeded` is computed
+   * live from cached cost (matching `team_list`); when omitted, the
+   * persisted flag is projected as-is.
+   */
+  maxMemberCostUsd?: number;
 }
 
 const TASK_STATUS_ORDER: Readonly<Record<TaskStatus, number>> = {
@@ -149,6 +161,9 @@ export function projectTeamState(
   const running = team.members.filter(
     (member) => member.status === "starting" || member.status === "running",
   ).length;
+  const occupied = team.members.filter(
+    (member) => member.status !== "removed",
+  ).length;
 
   const members = [...team.members]
     .sort(
@@ -165,12 +180,22 @@ export function projectTeamState(
         name: capName(member.name),
         sessionID: member.sessionID,
         agent: capName(member.agent),
+        ...(member.model ? { model: member.model } : {}),
         status: member.status,
         description: description.text,
         ...(description.truncated ? { descriptionTruncated: true } : {}),
         ...(member.cost !== undefined ? { cost: member.cost } : {}),
         ...(member.worktree ? { worktree: member.worktree } : {}),
-        ...(member.budgetExceeded ? { budgetExceeded: true } : {}),
+        ...(member.worktreeBranch
+          ? { worktreeBranch: member.worktreeBranch }
+          : {}),
+        ...(options.maxMemberCostUsd !== undefined
+          ? memberOverBudget(member.cost, options.maxMemberCostUsd)
+            ? { budgetExceeded: true }
+            : {}
+          : member.budgetExceeded
+            ? { budgetExceeded: true }
+            : {}),
       };
     });
 
@@ -226,6 +251,7 @@ export function projectTeamState(
     tasks,
     capacity: {
       running,
+      occupied,
       limit: options.maxMembers ?? null,
     },
     taskCounts: {

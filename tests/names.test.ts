@@ -47,6 +47,20 @@ describe("member names", () => {
     );
   });
 
+  test("exhausted default names raise NAME_EXHAUSTED, not TEAM_FULL", () => {
+    const reserved = new Set(
+      Array.from({ length: 10_000 }, (_, index) => `agent-${index + 1}`),
+    );
+    let error: unknown;
+    try {
+      nextMemberName([], reserved);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TeamError);
+    expect((error as TeamError).code).toBe("NAME_EXHAUSTED");
+  });
+
   test("detects duplicate names", () => {
     expect(isNameTaken([member("reviewer")], "reviewer")).toBe(true);
     expect(isNameTaken([member("reviewer")], "checker")).toBe(false);

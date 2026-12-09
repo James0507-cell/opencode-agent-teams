@@ -133,6 +133,35 @@ export function optionalJsonObject(
   return value as Record<string, unknown>;
 }
 
+/** Maximum serialized size of a completion `result` payload, in UTF-8 bytes. */
+export const MAX_RESULT_PAYLOAD_BYTES = 64 * 1024;
+
+/**
+ * Validate a completion result payload: any JSON value, snapshotted through
+ * a JSON round-trip so callers cannot mutate it afterwards, and bounded in
+ * serialized size. `undefined` means absent; explicit null is present.
+ */
+export function optionalJsonValue(
+  value: unknown,
+  field: string,
+  maxBytes = MAX_RESULT_PAYLOAD_BYTES,
+): unknown {
+  if (value === undefined) return undefined;
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    invalid(field, "a JSON-serializable value");
+  }
+  if (serialized === undefined) {
+    invalid(field, "a JSON-serializable value");
+  }
+  if (new TextEncoder().encode(serialized!).length > maxBytes) {
+    invalid(field, `at most ${maxBytes} serialized bytes`);
+  }
+  return JSON.parse(serialized!);
+}
+
 export function optionalModel(value: unknown): ModelRef | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "object" || Array.isArray(value)) {
