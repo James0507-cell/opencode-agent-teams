@@ -370,6 +370,15 @@ Targeted live check of the new predicate wait: a scratch run instructed the mode
 
 Real-task validation of 0.4.0 (2026-12-09, scratch Git project, `opencode-go/deepseek-v4.1-flash`): the lead was instructed to delegate everything — an implementer teammate claimed and completed T1 ("Implement multiply with tests": `multiply(a,b)` in `src/calc.ts` plus `tests/calc.test.ts`), then a verifier teammate was reassigned T2 (blockedBy T1) and woke on assignment, independently re-read the files, ran `bun test`, and probed 22 edge cases before completing T2. The lead used one `team_wait({until:"all_tasks_completed"})` call and summarized correctly. Independent re-check after the run: `bun test` = 10 pass / 0 fail (27 assertions); only `src/calc.ts` modified and `tests/` added. Observed wart: each teammate's auto-report plus its `team_send` result delivered duplicate completion messages to the lead, costing two extra no-action lead turns — the known duplication upstream spawn-notify suppression would fix (see `docs/13`).
 
+### 3.6 Heavy research validation (2026-12-09)
+
+Two 3-teammate heavy research runs (separate standalone servers in parallel, `opencode-go/deepseek-v4.1-flash`):
+
+- **Task A — architecture audit of this repo: success.** Three auditors produced `notes/service.md` (1,938 words), `notes/storage.md` (2,629), and `notes/surface.md` (2,907); the lead synthesized `RESEARCH.md`. Independent verification: all 66 path:line citations resolve to existing files/lines. The audit surfaced real issues beyond the known list, notably: `spawn` holds the team lock across unbounded runtime I/O (`src/service.ts:267`, `src/sync.ts:11`); restart `hydrate` marks members `inactive` unconditionally (`src/service.ts:193-197`), which the new `all_idle` predicate then trusts; the result-schema gate is not coupled to the specific task/revision (`src/service.ts:1381`); and TUI selection is a positional index over a re-sorted roster (`src/tui.tsx`).
+- **Task B — web research (DSH / Claude Code teams / failure science): partial.** All three researchers delivered URL-dense notes (~8,000 words total) within ~5 minutes, but the lead never synthesized `COMPARISON.md`: its `all_tasks_completed` predicate waits (600s requested, clamped to 300s) repeated until the outer 1,500s timeout killed the run (exit 124). The board state was not recoverable after the kill, so the exact reason the predicate never satisfied is unproven; the likely cause is a task whose deliverable was written but not marked complete — completion is honor-system, and there is no artifact-based fallback. A separate single-agent recovery run synthesized `COMPARISON.md` (3,063 words) from the notes.
+
+Takeaways: parallel research production is strong (both tasks produced thousands of cited words in minutes), but the coordination tail is the weak point — a lead waiting on `all_tasks_completed` needs a timeout recovery path (check the board, nudge the owner, synthesize from artifacts), and stale ownership visibility (P1 in `docs/13`) would have diagnosed Task B live.
+
 ---
 
 ## 6. Known gaps
