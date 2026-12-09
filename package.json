@@ -33,6 +33,7 @@
     "test": "bun test",
     "test:coverage": "bun test --coverage",
     "smoke": "bun run scripts/smoke.ts",
+    "eval": "bun run scripts/eval.ts",
     "check": "bun run typecheck && bun test && bun run smoke"
   },
   "engines": {

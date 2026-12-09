@@ -1,6 +1,6 @@
 # Testing and validation
 
-**Last run:** 2026-12-08
+**Last run:** 2026-12-09
 **Environment:** OpenCode 2.4.5, `@opencode/plugin` 2.4.5, Bun 1.4.5, Linux x86_64.
 
 ---
@@ -36,10 +36,10 @@ bun run check
 ```text
 $ tsc --noEmit
 $ bun test
- 185 pass
+ 197 pass
  0 fail
- 715 expect() calls
-Ran 185 tests across 14 files.
+ 771 expect() calls
+Ran 197 tests across 14 files.
 $ bun run scripts/smoke.ts
 plugin smoke ok: opencode-agent-teams
 ```
@@ -352,6 +352,22 @@ Use a scratch project and a cheap model.
 8. Restart the server, call `team_list`, and verify members show inactive and tasks persist.
 9. Every `team_task_update` must pass the task’s `generation` and current `revision`.
 
+### 3.5 Improvement eval and predicate-wait live check (2026-12-09)
+
+`scripts/eval.ts` (`bun run eval`) runs scenarios in throwaway scratch projects under `/tmp/opencode`, once per arm (native subagent vs Agent Teams), with `opencode run --standalone --auto` on `opencode-go/deepseek-v4.1-flash`, and scores required-content checks. Single sample per cell; tasks are intentionally tiny, so wall-clock ratios measure coordination overhead, not steady-state throughput.
+
+| Scenario | Arm | Score | Seconds |
+|---|---|---|---|
+| single-lookup | team | 1.00 | 9.8 |
+| parallel-research | team | 1.00 | 61.2 |
+| parallel-research | native | 1.00 | 29.5 |
+| dependent-chain | team | 1.00 | 79.2 |
+| dependent-chain | native | 1.00 | 46.0 |
+
+All runs exited 0 with full check passes. On these trivial tasks the team arm took ~1.7–2.1× the native wall time, consistent with the coordination-overhead analysis in `docs/13`; it is not a quality regression measurement. The harness `toolEvents` counter is 0 for plain-text `opencode run` output (it only counts JSON event lines), so treat tool-call counts as unavailable in v1.
+
+Targeted live check of the new predicate wait: a scratch run instructed the model to `team_spawn` a `tester` teammate, then `team_wait({until:"member_idle", member:"tester"})`, then `team_list`. The model returned `{"satisfied": true, "timedOut": false, "status": "inactive"}` in one wait call, confirming the predicate arguments work end-to-end against the real plugin.
+
 ---
 
 ## 6. Known gaps
@@ -359,7 +375,7 @@ Use a scratch project and a cheap model.
 - The cost guard cannot trip live because the test provider reports `$0`; automated coverage exists.
 - Long-roster TUI scrolling remains manual QA.
 - No multi-process test (out of scope).
-- `team_wait` wakes on any team event, not only the caller's inbox.
+- `team_wait` still wakes on team-wide activity (not only the caller's inbox); predicate `until` conditions filter *when* a wait returns, not which events wake the waiter.
 - Status is event-driven: `team_list` can show `running` until the next event is delivered. Durable sequences prevent regressions, not lag.
 
 ---
