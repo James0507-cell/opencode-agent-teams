@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import type { Plugin } from "@opencode/plugin";
 import type { Agent } from "@opencode/schema/agent";
 import type { Model } from "@opencode/schema/model";
@@ -44,6 +45,8 @@ export interface RuntimeSessionSummary {
 /** Minimal worktree row for the startup orphan sweep (#29). */
 export interface RuntimeWorktreeEntry {
   directory: string;
+  /** Directory creation time (ms epoch), when the host/filesystem reports one. */
+  createdAt?: number;
 }
 
 export interface CreateChildInput {
@@ -397,7 +400,24 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         { projectID: ctx.location.project.id as never },
         signal ? { signal } : undefined,
       )) as unknown;
-      return worktreeListRows(output);
+      const rows = worktreeListRows(output);
+      // Age proof for the sweep grace bound: directory birth time when the
+      // filesystem provides it, else change time. Undated rows (stat
+      // failure) are omitted from sweeping by the caller.
+      return Promise.all(
+        rows.map(async (row) => {
+          try {
+            const info = await stat(row.directory);
+            const createdAt =
+              info.birthtimeMs > 0 ? info.birthtimeMs : info.ctimeMs;
+            return Number.isFinite(createdAt) && createdAt > 0
+              ? { directory: row.directory, createdAt }
+              : row;
+          } catch {
+            return row;
+          }
+        }),
+      );
     },
   };
 }

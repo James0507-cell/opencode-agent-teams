@@ -4202,6 +4202,10 @@ describe("team service", () => {
     const orphanWorktree = await runtime.createWorktree(
       "agent-teams-ghost-gen-1-ses-lead-abc123",
     );
+    runtime.worktreeCreatedAt.set(
+      orphanWorktree.directory,
+      Date.now() - 3600_000,
+    );
 
     const restarted = new TeamService({
       store,
@@ -4258,6 +4262,78 @@ describe("team service", () => {
     expect(runtime.sessions.has(userChat.sessionID)).toBe(true);
     expect(runtime.sessions.has(foreign.sessionID)).toBe(true);
     expect(runtime.removedWorktrees).toEqual([]);
+  });
+
+  test("startup sweep never removes a recorded worktree from another location (#29)", async () => {
+    // Regression: the worktree inventory is project-scoped while referenced
+    // sets were built from same-location teams only, so a second instance
+    // at another location could delete a live member's worktree.
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const serviceA = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      location: "/project/a",
+      newGeneration: () => "gen-1",
+    });
+    const recorded = await serviceA.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    const recordedDir = recorded.member.worktree!;
+    // Long-lived active worktree: older than the sweep grace bound.
+    runtime.worktreeCreatedAt.set(recordedDir, Date.now() - 3600_000);
+
+    const serviceB = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      location: "/project/b",
+      newGeneration: () => "gen-1",
+    });
+    await serviceB.hydrate();
+
+    expect(runtime.removedWorktrees).not.toContain(recordedDir);
+    expect(runtime.sessions.has(recorded.member.sessionID)).toBe(true);
+    expect((await store.get("ses_lead"))?.members[0]?.worktree).toBe(
+      recordedDir,
+    );
+  });
+
+  test("startup sweep requires age proof for sessions and worktrees (#29)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      newGeneration: () => "gen-1",
+    });
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+
+    // Unrecorded but undated (host reported no creation time): never touched.
+    const undatedWorktree = await runtime.createWorktree(
+      "agent-teams-undated-gen-1-x",
+    );
+    runtime.worktreeCreatedAt.delete(undatedWorktree.directory);
+    const undatedSession = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "Team undated: no timestamp",
+    });
+    runtime.sessionCreatedAt.delete(undatedSession.sessionID);
+    // Unrecorded and fresh: inside the grace bound, never touched.
+    const freshWorktree = await runtime.createWorktree(
+      "agent-teams-fresh-gen-1-x",
+    );
+
+    await service.hydrate();
+
+    expect(runtime.removedWorktrees).toEqual([]);
+    expect(runtime.sessions.has(undatedSession.sessionID)).toBe(true);
+    expect(runtime.removedSessions).toEqual([]);
   });
 
   test("send refuses to exceed the per-target queued-message cap (#30)", async () => {
