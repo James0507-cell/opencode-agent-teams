@@ -1297,6 +1297,22 @@ export class TeamService {
     );
     this.notifier.notify(team.id);
     if (!marked) {
+      // Defence in depth (#50): a concurrent delivery of the same message
+      // may have already marked it delivered. That is success, not a
+      // removal race — do not report the misleading removal failure.
+      const storedStatus = await this.storedMessageStatus(
+        team.id,
+        stored.generation,
+        stored.messageID,
+      );
+      if (storedStatus === "delivered") {
+        const current = await this.store.get(team.id);
+        return {
+          messageID: stored.messageID,
+          to: stored.targetName,
+          summary: this.summary(current ?? team),
+        };
+      }
       throw new TeamError(
         "MESSAGE_DELIVERY_FAILED",
         `Message "${stored.messageID}" reached the inbox but its delivery record changed (team removed or member removed).`,
@@ -1348,72 +1364,87 @@ export class TeamService {
     const team = await this.resolveTeam(actorSessionID, false);
     const expectedGeneration = team.generation;
 
-    const stored = await this.locks.run(team.id, async () => {
-      const current = await this.reload(team.id);
-      this.assertGeneration(current, expectedGeneration);
-      const actor = this.actorFor(current, actorSessionID);
-      const message = current.messages.find((item) => item.id === messageID);
-      if (!message) {
-        throw new TeamError(
-          "MESSAGE_NOT_FOUND",
-          `Message "${messageID}" was not found or was pruned.`,
-        );
-      }
-      if (!actor.isLead && message.from.sessionID !== actorSessionID) {
-        throw new TeamError(
-          "MESSAGE_FORBIDDEN",
-          `Only the original sender or the lead may resend message "${messageID}".`,
-        );
-      }
-      if (message.status === "delivered") {
-        throw new TeamError(
-          "MESSAGE_ALREADY_DELIVERED",
-          `Message "${messageID}" was already delivered.`,
-        );
-      }
-      const targetValid =
-        message.to.name === "lead"
-          ? current.leadSessionID === message.to.sessionID
-          : this.findActiveMember(current, message.to.name)?.sessionID ===
-            message.to.sessionID;
-      if (!targetValid) {
-        message.status = "failed";
-        current.updatedAt = this.now();
-        await this.store.put(current);
-        throw new TeamError(
-          "MESSAGE_DELIVERY_FAILED",
-          `Message "${messageID}" was stored but the target changed before delivery.`,
-          { messageID, target: message.to.name },
-        );
-      }
-      this.assertTargetBudget(current, message.to.name);
-      if (message.status === "failed") {
-        this.assertTargetQueueSpace(current, message.to);
-        message.status = "queued";
-        current.updatedAt = this.now();
-        await this.store.put(current);
-      }
-      const targetMember =
-        message.to.name === "lead"
-          ? undefined
-          : this.findActiveMember(current, message.to.name);
-      return {
-        messageID: message.id,
-        generation: current.generation,
-        targetName: message.to.name,
-        targetSessionID: message.to.sessionID,
-        text: message.text,
-        senderName: message.from.name,
-        senderSessionID: message.from.sessionID,
-        // Preserve the original delivery mode unless the resend overrides it.
-        delivery:
-          delivery ?? message.delivery ?? this.config.defaultDelivery,
-        resume:
-          message.to.name === "lead" || targetMember?.status !== "running",
-      };
-    });
+    // Serialize concurrent resends of the same message (#50): a second
+    // caller waits here, then re-checks the stored status under the team
+    // lock and takes the MESSAGE_ALREADY_DELIVERED guard (or re-prompts
+    // after a failed first attempt) instead of issuing a duplicate
+    // prompt. The per-message key is distinct from the team.id lock used
+    // by markMessage (no reentrancy into the same key), and lock order is
+    // always resend -> team, so this cannot self-deadlock. The default
+    // acquire timeout applies.
+    return this.locks.run(
+      `resend:${team.id}:${expectedGeneration}:${messageID}`,
+      async () => {
+        const stored = await this.locks.run(team.id, async () => {
+          const current = await this.reload(team.id);
+          this.assertGeneration(current, expectedGeneration);
+          const actor = this.actorFor(current, actorSessionID);
+          const message = current.messages.find(
+            (item) => item.id === messageID,
+          );
+          if (!message) {
+            throw new TeamError(
+              "MESSAGE_NOT_FOUND",
+              `Message "${messageID}" was not found or was pruned.`,
+            );
+          }
+          if (!actor.isLead && message.from.sessionID !== actorSessionID) {
+            throw new TeamError(
+              "MESSAGE_FORBIDDEN",
+              `Only the original sender or the lead may resend message "${messageID}".`,
+            );
+          }
+          if (message.status === "delivered") {
+            throw new TeamError(
+              "MESSAGE_ALREADY_DELIVERED",
+              `Message "${messageID}" was already delivered.`,
+            );
+          }
+          const targetValid =
+            message.to.name === "lead"
+              ? current.leadSessionID === message.to.sessionID
+              : this.findActiveMember(current, message.to.name)?.sessionID ===
+                message.to.sessionID;
+          if (!targetValid) {
+            message.status = "failed";
+            current.updatedAt = this.now();
+            await this.store.put(current);
+            throw new TeamError(
+              "MESSAGE_DELIVERY_FAILED",
+              `Message "${messageID}" was stored but the target changed before delivery.`,
+              { messageID, target: message.to.name },
+            );
+          }
+          this.assertTargetBudget(current, message.to.name);
+          if (message.status === "failed") {
+            this.assertTargetQueueSpace(current, message.to);
+            message.status = "queued";
+            current.updatedAt = this.now();
+            await this.store.put(current);
+          }
+          const targetMember =
+            message.to.name === "lead"
+              ? undefined
+              : this.findActiveMember(current, message.to.name);
+          return {
+            messageID: message.id,
+            generation: current.generation,
+            targetName: message.to.name,
+            targetSessionID: message.to.sessionID,
+            text: message.text,
+            senderName: message.from.name,
+            senderSessionID: message.from.sessionID,
+            // Preserve the original delivery mode unless the resend overrides it.
+            delivery:
+              delivery ?? message.delivery ?? this.config.defaultDelivery,
+            resume:
+              message.to.name === "lead" || targetMember?.status !== "running",
+          };
+        });
 
-    return this.deliverStoredMessage(team, stored, options?.signal);
+        return this.deliverStoredMessage(team, stored, options?.signal);
+      },
+    );
   }
 
   async wait(
