@@ -8,7 +8,11 @@ import {
   createTeamRecord,
   type TeamStore,
 } from "../src/store";
-import { KeyedMutex, TeamNotifier } from "../src/sync";
+import {
+  KeyedMutex,
+  TeamNotifier,
+  type KeyedMutexOptions,
+} from "../src/sync";
 import { TeamError, type TeamConfig } from "../src/types";
 import { FakeRuntime } from "./helpers/fake-runtime";
 
@@ -4813,14 +4817,12 @@ describe("team service", () => {
     for (let index = 1; index <= 55; index += 1) {
       const name = `worker-${index}`;
       await service.spawn("ses_lead", { name, task: "Work" });
-      // Only tombstones whose session was actually deleted are evictable
-      // (#43); retained-session tombstones are kept, so eviction past the
-      // bound is exercised with delete_session removals.
       await service.removeMember("ses_lead", name, { deleteSession: true });
     }
-    // The last deletion completes after removeMember's prune, so run the
-    // hydrate-time prune that brings the retained count back to the bound.
-    await service.hydrate();
+    // #46: the session-deleted completion commit prunes too, so the bound
+    // holds immediately when the last removeMember returns — no hydrate.
+    // (Registry entries for these confirmed deletions are unregistered in
+    // the same commits.)
     const team = (await store.get("ses_lead"))!;
     expect(team.members).toHaveLength(50);
     expect(team.members.every((member) => member.status === "removed")).toBe(true);
@@ -4837,7 +4839,7 @@ describe("team service", () => {
     ).rejects.toMatchObject({ code: "MEMBER_NAME_TAKEN" });
   });
 
-  test("retained-session tombstones are never evicted, so the restart sweep keeps their sessions (#43)", async () => {
+  test("retained-session tombstones are evicted past the bound but the registry keeps their sessions from the sweep (#43/#48)", async () => {
     const { runtime, store, service } = setup();
     for (let index = 1; index <= 55; index += 1) {
       const name = `worker-${index}`;
@@ -4846,16 +4848,25 @@ describe("team service", () => {
       await service.removeMember("ses_lead", name);
     }
     const before = (await store.get("ses_lead"))!;
-    // Past the 50 bound, but retained sessions are not evictable: every
-    // tombstone (and its sessionID reference) is still recorded.
-    expect(before.members).toHaveLength(55);
+    // The tombstone bound now applies to retained tombstones too (#48);
+    // sweep protection moved to the retained-artifact registry, which
+    // holds every deliberately kept session even after its row is evicted.
+    expect(before.members).toHaveLength(50);
     expect(
       before.members.every(
         (member) =>
           member.status === "removed" && member.sessionDeleted !== true,
       ),
     ).toBe(true);
-    expect(before.reservedNames ?? []).toEqual([]);
+    expect(before.reservedNames ?? []).toEqual([
+      "worker-1",
+      "worker-2",
+      "worker-3",
+      "worker-4",
+      "worker-5",
+    ]);
+    const registry = await store.listRetainedArtifacts();
+    expect(registry.filter((a) => a.kind === "session")).toHaveLength(55);
     expect(runtime.sessions.has("ses_child_1")).toBe(true);
     expect(runtime.removedSessions).toEqual([]);
 
@@ -4881,12 +4892,675 @@ describe("team service", () => {
     });
     await restarted.hydrate();
 
-    // The sweep must not treat the retained sessions as orphans.
+    // The sweep must not treat the retained sessions as orphans — including
+    // ses_child_1, whose tombstone row was evicted into reservedNames.
     expect(runtime.sessions.has("ses_child_1")).toBe(true);
     expect(runtime.removedSessions).not.toContain("ses_child_1");
     expect(runtime.removedSessions).toEqual([]);
     const after = (await store.get("ses_lead"))!;
-    expect(after.members).toHaveLength(55);
+    expect(after.members).toHaveLength(50);
+  });
+
+  test("lead-missing cleanup attempts pending tombstones, persists cleared state, and logs distinctly (#46)", async () => {
+    const { runtime, store, service } = setup(3);
+    const retired = await service.spawn("ses_lead", {
+      name: "retired",
+      task: "Old",
+      worktree: true,
+    });
+    await service.removeMember("ses_lead", "retired");
+    const pending = await service.spawn("ses_lead", {
+      name: "pending",
+      task: "Work",
+      worktree: true,
+    });
+    runtime.failNextRemoveSession = true;
+    const removed = await service.removeMember("ses_lead", "pending", {
+      deleteSession: true,
+    });
+    expect(removed.sessionDeleteError).toBeDefined();
+    const tomb = (await store.get("ses_lead"))!.members.find(
+      (m) => m.name === "pending",
+    )!;
+    expect(tomb.sessionDeletePending).toBe(true);
+    expect(runtime.sessions.has(pending.member.sessionID)).toBe(true);
+
+    runtime.sessions.delete("ses_lead");
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        errors.push(
+          args
+            .map((arg) =>
+              typeof arg === "string" ? arg : (JSON.stringify(arg) ?? String(arg)),
+            )
+            .join(" "),
+        );
+      },
+    );
+    try {
+      const restarted = new TeamService({
+        store,
+        runtime,
+        config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+        now: () => 500,
+        newGeneration: () => "gen-1",
+      });
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    // Pending deletion was attempted during lead-missing cleanup and the
+    // cleared state persisted before the record was deleted.
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.removedSessions).toContain(pending.member.sessionID);
+    expect(runtime.sessions.has(pending.member.sessionID)).toBe(false);
+    // Deliberately retained member is untouched; pending worktree retained.
+    expect(runtime.sessions.has(retired.member.sessionID)).toBe(true);
+    expect(runtime.removedWorktrees).not.toContain(pending.member.worktree!);
+    const deletingLine = errors.find((line) =>
+      line.includes("lead-missing cleanup deleting"),
+    )!;
+    expect(deletingLine).toContain(
+      `retired (session ${retired.member.sessionID}, sessionRetained=true, sessionDeletePending=false`,
+    );
+    expect(deletingLine).toContain(
+      `pending (session ${pending.member.sessionID}, sessionRetained=false, sessionDeletePending=false`,
+    );
+    // Registry: retired session + both worktrees survive; pending session gone.
+    const registry = await store.listRetainedArtifacts();
+    const keys = registry.map((a) => `${a.kind}:${a.key}`);
+    expect(keys).toContain(`session:${retired.member.sessionID}`);
+    expect(keys).not.toContain(`session:${pending.member.sessionID}`);
+    expect(keys).toContain(`worktree:${pending.member.worktree!}`);
+    expect(keys).toContain(`worktree:${retired.member.worktree!}`);
+  });
+
+  test("lead-missing cleanup keeps the record when a pending deletion fails, then retries (#46)", async () => {
+    const { runtime, store, service } = setup(3);
+    const pending = await service.spawn("ses_lead", {
+      name: "pending",
+      task: "Work",
+      worktree: true,
+    });
+    runtime.failNextRemoveSession = true;
+    await service.removeMember("ses_lead", "pending", {
+      deleteSession: true,
+    });
+    runtime.sessions.delete("ses_lead");
+    runtime.failNextRemoveSession = true;
+
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        errors.push(
+          args
+            .map((arg) =>
+              typeof arg === "string" ? arg : (JSON.stringify(arg) ?? String(arg)),
+            )
+            .join(" "),
+        );
+      },
+    );
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      now: () => 500,
+      newGeneration: () => "gen-1",
+    });
+    try {
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    const kept = (await store.get("ses_lead"))!;
+    expect(kept).toBeDefined();
+    const tomb = kept.members.find((m) => m.name === "pending")!;
+    expect(tomb.sessionDeletePending).toBe(true);
+    expect(tomb.sessionDeleted).not.toBe(true);
+    expect(runtime.sessions.has(pending.member.sessionID)).toBe(true);
+    expect(errors.some((l) => l.includes("cleanup incomplete"))).toBe(true);
+    expect(errors.some((l) => l.includes("lead-missing cleanup deleting"))).toBe(
+      false,
+    );
+    expect(
+      errors.filter((l) => l.includes("member cleanup reported errors")),
+    ).toHaveLength(1);
+
+    await restarted.hydrate();
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.sessions.has(pending.member.sessionID)).toBe(false);
+  });
+
+  test("disband-retained session and clean worktree survive a restart sweep, even with a new team (#47)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const config = { ...DEFAULT_CONFIG, maxMembers: 3 };
+    const service = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    const retained = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Old work",
+      worktree: true,
+    });
+    const sid = retained.member.sessionID;
+    const wt = retained.member.worktree!;
+    await service.disband("ses_lead");
+
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.sessions.has(sid)).toBe(true);
+    expect(runtime.worktreeCreatedAt.has(wt)).toBe(true);
+    const registry = await store.listRetainedArtifacts();
+    expect(registry.map((a) => `${a.kind}:${a.key}`).sort()).toEqual([
+      `session:${sid}`,
+      `worktree:${wt}`,
+    ]);
+
+    const fresh = await service.spawn("ses_lead", {
+      name: "fresh",
+      task: "New work",
+    });
+    const agedAt = Date.now() - 300_000;
+    runtime.sessionCreatedAt.set(sid, agedAt);
+    runtime.worktreeCreatedAt.set(wt, agedAt);
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-2",
+    });
+    await restarted.hydrate();
+
+    expect(runtime.sessions.has(sid)).toBe(true);
+    expect(runtime.removedSessions).not.toContain(sid);
+    expect(runtime.removedWorktrees).not.toContain(wt);
+    expect(runtime.sessions.has(fresh.member.sessionID)).toBe(true);
+  });
+
+  test("sweep garbage-collects registry entries absent from a fetched inventory (#47)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const config = { ...DEFAULT_CONFIG, maxMembers: 3 };
+    const service = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    const sid = spawned.member.sessionID;
+    const wt = spawned.member.worktree!;
+    await service.disband("ses_lead");
+    expect(await store.listRetainedArtifacts()).toHaveLength(2);
+
+    // Manual deletion outside the plugin: both artifacts leave inventory.
+    runtime.sessions.delete(sid);
+    const wtIndex = runtime.createdWorktrees.findIndex(
+      (entry) => entry.directory === wt,
+    );
+    if (wtIndex >= 0) runtime.createdWorktrees.splice(wtIndex, 1);
+    runtime.worktreeCreatedAt.delete(wt);
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-2",
+    });
+    await restarted.hydrate();
+
+    expect(await store.listRetainedArtifacts()).toEqual([]);
+    expect(runtime.removedSessions).not.toContain(sid);
+  });
+
+  test("sweep GC defers entries registered mid-sweep to the next sweep (#46 review)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const config = { ...DEFAULT_CONFIG, maxMembers: 3 };
+    const service = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    const recorded = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    // An aged orphan worktree forces a refreshGuards re-read during the
+    // worktree loop — after the mid-sweep registration below.
+    const orphanWt = await runtime.createWorktree(
+      "agent-teams-orphan-gen-1-xyz",
+    );
+    runtime.worktreeCreatedAt.set(
+      orphanWt.directory,
+      Date.now() - 3_600_000,
+    );
+
+    // Register a retained entry for a session created AFTER the sweep's
+    // session inventory was fetched (inside listWorktrees, which runs
+    // after it). The pre-fix GC judged the refreshed snapshot against
+    // that stale inventory and dropped the entry.
+    let injected = false;
+    let lateSessionID = "";
+    const originalListWorktrees = runtime.listWorktrees.bind(runtime);
+    runtime.listWorktrees = async () => {
+      const entries = await originalListWorktrees();
+      if (!injected) {
+        injected = true;
+        const late = await runtime.createChild({
+          parentID: "ses_lead",
+          agent: "general",
+          title: "Team late: registered mid-sweep",
+        });
+        lateSessionID = late.sessionID;
+        await store.putRetainedArtifacts([
+          {
+            kind: "session",
+            key: late.sessionID,
+            leadSessionID: "ses_lead",
+            name: "late",
+            retainedAt: Date.now(),
+          },
+        ]);
+      }
+      return entries;
+    };
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    await restarted.hydrate();
+
+    expect(injected).toBe(true);
+    expect(lateSessionID).not.toBe("");
+    // The sweep still did its job, and the mid-sweep entry survived GC.
+    expect(runtime.removedWorktrees).toContain(orphanWt.directory);
+    expect(runtime.sessions.has(recorded.member.sessionID)).toBe(true);
+    const keysAfterFirst = (await store.listRetainedArtifacts()).map(
+      (a) => `${a.kind}:${a.key}`,
+    );
+    expect(keysAfterFirst).toContain(`session:${lateSessionID}`);
+
+    // Deferred, not immortal: once the session is actually gone, the next
+    // sweep's initial snapshot includes the entry and GCs it.
+    runtime.sessions.delete(lateSessionID);
+    const restarted2 = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    await restarted2.hydrate();
+    const keysAfterSecond = (await store.listRetainedArtifacts()).map(
+      (a) => `${a.kind}:${a.key}`,
+    );
+    expect(keysAfterSecond).not.toContain(`session:${lateSessionID}`);
+  });
+
+  test("session.deleted events prune tombstones to the bound immediately (#46 review)", async () => {
+    const { store, service } = setup(100);
+    const sessionIDs: string[] = [];
+    for (let index = 1; index <= 55; index += 1) {
+      const spawned = await service.spawn("ses_lead", {
+        name: `worker-${index}`,
+        task: "Work",
+      });
+      sessionIDs.push(spawned.member.sessionID);
+    }
+    for (const sessionID of sessionIDs) {
+      await service.handleEvent({
+        type: "session.deleted",
+        data: { sessionID },
+      });
+    }
+
+    const team = (await store.get("ses_lead"))!;
+    expect(team.members).toHaveLength(50);
+    expect(team.members.every((m) => m.status === "removed")).toBe(true);
+    expect(team.reservedNames).toEqual([
+      "worker-1",
+      "worker-2",
+      "worker-3",
+      "worker-4",
+      "worker-5",
+    ]);
+    // Evicted tombstones' sessions stay registry-protected.
+    expect(
+      (await store.listRetainedArtifacts()).filter(
+        (a) => a.kind === "session",
+      ),
+    ).toHaveLength(55);
+  });
+
+  test("verified-missing tombstones are marked deleted and evictable (#48)", async () => {
+    const { runtime, store, service } = setup(100);
+    const spawnedIDs: string[] = [];
+    for (let index = 1; index <= 55; index += 1) {
+      const spawned = await service.spawn("ses_lead", {
+        name: `worker-${index}`,
+        task: "Work",
+      });
+      spawnedIDs.push(spawned.member.sessionID);
+    }
+    for (const sessionID of spawnedIDs) runtime.sessions.delete(sessionID);
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: {
+        ...DEFAULT_CONFIG,
+        maxMembers: 100,
+        maxTasks: 10,
+        waitTimeoutMs: 1000,
+      },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+    await restarted.hydrate();
+
+    const team = (await store.get("ses_lead"))!;
+    expect(team.members).toHaveLength(50);
+    expect(
+      team.members.every(
+        (m) => m.status === "removed" && m.sessionDeleted === true,
+      ),
+    ).toBe(true);
+    expect(team.reservedNames).toEqual([
+      "worker-1",
+      "worker-2",
+      "worker-3",
+      "worker-4",
+      "worker-5",
+    ]);
+    // Proven-missing sessions owe nothing: no registry protection retained.
+    expect(
+      (await store.listRetainedArtifacts()).filter(
+        (a) => a.kind === "session",
+      ),
+    ).toEqual([]);
+  });
+
+  test("verified-missing cross-check: a session still in inventory is registered, not marked deleted (#48/#43)", async () => {
+    const { runtime, store, service } = setup(3);
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    const sid = spawned.member.sessionID;
+    const wt = spawned.member.worktree!;
+    const originalGet = runtime.getSession.bind(runtime);
+    runtime.getSession = async (sessionID: string) =>
+      sessionID === sid ? undefined : originalGet(sessionID);
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+    await restarted.hydrate();
+
+    const member = (await store.get("ses_lead"))!.members[0]!;
+    expect(member.status).toBe("removed");
+    expect(member.sessionDeleted).not.toBe(true);
+    const keys = (await store.listRetainedArtifacts()).map(
+      (a) => `${a.kind}:${a.key}`,
+    );
+    expect(keys).toContain(`session:${sid}`);
+    expect(keys).toContain(`worktree:${wt}`);
+    expect(runtime.sessions.has(sid)).toBe(true);
+  });
+
+  test("orphan sweep keeps worktrees of sessions whose interrupt or removal failed (#49 C6)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const config = { ...DEFAULT_CONFIG, maxMembers: 3 };
+    const service = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+    const ghost = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "Team ghost: crashed task",
+    });
+    const phantom = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "Team phantom: crashed task",
+    });
+    const ghostWt = await runtime.createWorktree("agent-teams-ghost-gen-1-abc");
+    const phantomWt = await runtime.createWorktree(
+      "agent-teams-phantom-gen-1-def",
+    );
+    const agedAt = Date.now() - 3_600_000;
+    for (const sessionID of [ghost.sessionID, phantom.sessionID]) {
+      runtime.sessionCreatedAt.set(sessionID, agedAt);
+    }
+    for (const dir of [ghostWt.directory, phantomWt.directory]) {
+      runtime.worktreeCreatedAt.set(dir, agedAt);
+    }
+    const originalInterrupt = runtime.interrupt.bind(runtime);
+    runtime.interrupt = async (sessionID: string) => {
+      if (sessionID === ghost.sessionID) {
+        throw new Error("simulated interrupt failure");
+      }
+      return originalInterrupt(sessionID);
+    };
+    const originalRemove = runtime.removeSession.bind(runtime);
+    runtime.removeSession = async (sessionID: string) => {
+      if (sessionID === phantom.sessionID) {
+        throw new Error("simulated session removal failure");
+      }
+      return originalRemove(sessionID);
+    };
+
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        errors.push(
+          args
+            .map((arg) =>
+              typeof arg === "string" ? arg : (JSON.stringify(arg) ?? String(arg)),
+            )
+            .join(" "),
+        );
+      },
+    );
+    try {
+      const restarted = new TeamService({
+        store,
+        runtime,
+        config,
+        newGeneration: () => "gen-1",
+      });
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(runtime.sessions.has(ghost.sessionID)).toBe(true);
+    expect(runtime.sessions.has(phantom.sessionID)).toBe(true);
+    expect(runtime.removedWorktrees).not.toContain(ghostWt.directory);
+    expect(runtime.removedWorktrees).not.toContain(phantomWt.directory);
+    expect(runtime.worktreeCreatedAt.has(ghostWt.directory)).toBe(true);
+    expect(runtime.worktreeCreatedAt.has(phantomWt.directory)).toBe(true);
+    expect(
+      errors.some(
+        (l) =>
+          l.includes("skipping worktree") &&
+          l.includes(ghostWt.directory),
+      ),
+    ).toBe(true);
+    expect(
+      errors.some(
+        (l) =>
+          l.includes("skipping worktree") &&
+          l.includes(phantomWt.directory),
+      ),
+    ).toBe(true);
+  });
+
+  test("lead-missing cleanup reports errors when the record vanishes mid-cleanup, snapshot site (#49 C7)", async () => {
+    const { runtime, store, service } = setup(3);
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+    runtime.sessions.delete("ses_lead");
+    let first = true;
+    runtime.removeSession = async () => {
+      if (first) {
+        first = false;
+        await store.remove("ses_lead");
+        throw new Error("simulated session removal failure");
+      }
+      throw new Error("unexpected second removal");
+    };
+
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        errors.push(
+          args
+            .map((arg) =>
+              typeof arg === "string" ? arg : (JSON.stringify(arg) ?? String(arg)),
+            )
+            .join(" "),
+        );
+      },
+    );
+    try {
+      const restarted = new TeamService({
+        store,
+        runtime,
+        config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+        now: () => 500,
+        newGeneration: () => "gen-1",
+      });
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(
+      errors.filter((l) => l.includes("member cleanup reported errors")),
+    ).toHaveLength(1);
+    expect(
+      errors.some((l) => l.includes("simulated session removal failure")),
+    ).toBe(true);
+  });
+
+  test("lead-missing cleanup reports errors when the record vanishes at the final lock (#49 C7)", async () => {
+    class InjectingMutex extends KeyedMutex {
+      armed = false;
+      calls = 0;
+      injected = false;
+      constructor(private readonly onFinal: () => Promise<void>) {
+        super();
+      }
+      override run<T>(
+        key: string,
+        work: () => Promise<T> | T,
+        options?: KeyedMutexOptions,
+      ): Promise<T> {
+        if (this.armed) {
+          this.calls += 1;
+          if (this.calls === 2 && !this.injected) {
+            this.injected = true;
+            return (async () => {
+              await this.onFinal();
+              return super.run(key, work, options);
+            })();
+          }
+        }
+        return super.run(key, work, options);
+      }
+    }
+
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const locks = new InjectingMutex(async () => {
+      await store.remove("ses_lead");
+    });
+    const config = { ...DEFAULT_CONFIG, maxMembers: 3 };
+    const service = new TeamService({
+      store,
+      runtime,
+      config,
+      now: () => 100,
+      newGeneration: () => "gen-1",
+      locks,
+    });
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    runtime.sessions.delete("ses_lead");
+    runtime.interrupt = async () => {
+      throw new Error("simulated interrupt failure C7b");
+    };
+    const originalRemove = runtime.removeSession.bind(runtime);
+    runtime.removeSession = async (sessionID: string) => {
+      const result = await originalRemove(sessionID);
+      locks.armed = true;
+      return result;
+    };
+
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        errors.push(
+          args
+            .map((arg) =>
+              typeof arg === "string" ? arg : (JSON.stringify(arg) ?? String(arg)),
+            )
+            .join(" "),
+        );
+      },
+    );
+    try {
+      const restarted = new TeamService({
+        store,
+        runtime,
+        config,
+        now: () => 500,
+        newGeneration: () => "gen-1",
+        locks,
+      });
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(locks.injected).toBe(true);
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.removedSessions).toContain(spawned.member.sessionID);
+    expect(
+      errors.filter((l) => l.includes("member cleanup reported errors")),
+    ).toHaveLength(1);
+    expect(
+      errors.some((l) => l.includes("simulated interrupt failure C7b")),
+    ).toBe(true);
   });
 
   test("removed-member eviction follows removedAt order, not spawn order (#43)", async () => {
@@ -4929,8 +5603,7 @@ describe("team service", () => {
       tick += 100;
       await service.removeMember("ses_lead", name, { deleteSession: true });
     }
-    // Run the hydrate-time prune for the last deletion (see above).
-    await service.hydrate();
+    // No hydrate needed: completion commits prune (#46), bound holds now.
 
     const team = (await store.get("ses_lead"))!;
     expect(team.members).toHaveLength(50);
@@ -4968,6 +5641,19 @@ describe("team service", () => {
       }
       async list() {
         return inner.list();
+      }
+      async listRetainedArtifacts() {
+        return inner.listRetainedArtifacts();
+      }
+      async putRetainedArtifacts(
+        list: Parameters<TeamStore["putRetainedArtifacts"]>[0],
+      ) {
+        return inner.putRetainedArtifacts(list);
+      }
+      async removeRetainedArtifacts(
+        list: Parameters<TeamStore["removeRetainedArtifacts"]>[0],
+      ) {
+        return inner.removeRetainedArtifacts(list);
       }
     }
     const staleStore = new StaleViewStore();

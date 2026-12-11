@@ -52,6 +52,7 @@ import {
   type CreateTaskInput,
   type Delivery,
   type MessageStatus,
+  type RetainedArtifact,
   type SendInput,
   type SpawnInput,
   type TaskStatus,
@@ -233,7 +234,13 @@ export class TeamService {
       console.error("[agent-teams] orphan sweep skipped; could not list teams", error);
       return;
     }
-    const collectGuards = (list: TeamRecord[]) => {
+    // Guards union live team records with the retained-artifact registry
+    // (#47): a disband-/eviction-retained session or worktree is protected
+    // even when no team record points at it any more. A registry read
+    // failure aborts removals (refreshGuards returns false / the initial
+    // collect throws into the catch below) rather than sweeping blind.
+    const collectGuards = async (list: TeamRecord[]) => {
+      const retainedArtifacts = await this.store.listRetainedArtifacts();
       const leadSessionIDs = new Set<string>();
       const referencedSessions = new Set<string>();
       const referencedWorktrees = new Set<string>();
@@ -253,16 +260,41 @@ export class TeamService {
           }
         }
       }
+      for (const artifact of retainedArtifacts) {
+        if (artifact.kind === "session") {
+          referencedSessions.add(artifact.key);
+        } else {
+          referencedWorktrees.add(canonicalPath(artifact.key));
+        }
+      }
       const inFlightNames = new Set<string>();
       for (const names of spawnReservations.values()) {
         for (const name of names) inFlightNames.add(name);
       }
-      return { leadSessionIDs, referencedSessions, referencedWorktrees, inFlightNames };
+      return { leadSessionIDs, referencedSessions, referencedWorktrees, inFlightNames, retainedArtifacts };
     };
-    let guards = collectGuards(teams);
+    let guards: Awaited<ReturnType<typeof collectGuards>>;
+    try {
+      guards = await collectGuards(teams);
+    } catch (error) {
+      console.error(
+        "[agent-teams] orphan sweep skipped; could not list retained artifacts",
+        error,
+      );
+      return;
+    }
+    // GC eligibility is frozen at this initial snapshot (#46 review): an
+    // entry registered mid-sweep cannot be judged against inventories
+    // fetched before it existed, so deferred entries wait for the next
+    // sweep instead of losing protection to the race.
+    const initialRetainedIdentities = new Set(
+      guards.retainedArtifacts.map(
+        (artifact) => `${artifact.kind}:${artifact.key}`,
+      ),
+    );
     const refreshGuards = async (): Promise<boolean> => {
       try {
-        guards = collectGuards(await this.store.list());
+        guards = await collectGuards(await this.store.list());
         return true;
       } catch (error) {
         console.error(
@@ -281,11 +313,21 @@ export class TeamService {
     const now = this.now();
     const removedSessions: string[] = [];
     const removedWorktrees: string[] = [];
+    // #49 C6: team names whose session cleanup failed (interrupt or
+    // removal); their worktrees must not be dismantled underneath a
+    // possibly-live session.
+    const skippedTeamNames = new Set<string>();
+    let sessionInventoryOK = false;
+    let sessionInventory: Set<string> | undefined;
+    let worktreeInventoryOK = false;
+    let worktreeInventory: Set<string> | undefined;
 
     if (this.runtime.listSessions) {
       let summaries: Awaited<ReturnType<NonNullable<TeamRuntime["listSessions"]>>>;
       try {
         summaries = await this.runtime.listSessions();
+        sessionInventoryOK = true;
+        sessionInventory = new Set(summaries.map((session) => session.id));
       } catch (error) {
         console.error("[agent-teams] orphan sweep could not list sessions; skipping session sweep", error);
         summaries = [];
@@ -318,6 +360,7 @@ export class TeamService {
             `[agent-teams] orphan sweep: interrupt of ${session.id} failed; skipping session deletion`,
             error,
           );
+          skippedTeamNames.add(titleMatch[1]!);
           continue;
         }
         try {
@@ -328,6 +371,7 @@ export class TeamService {
             `[agent-teams] orphan sweep: could not remove orphan session ${session.id}`,
             error,
           );
+          skippedTeamNames.add(titleMatch[1]!);
         }
       }
     }
@@ -336,10 +380,20 @@ export class TeamService {
       let entries: Awaited<ReturnType<NonNullable<TeamRuntime["listWorktrees"]>>>;
       try {
         entries = await this.runtime.listWorktrees();
+        worktreeInventoryOK = true;
+        worktreeInventory = new Set(
+          entries.map((entry) => canonicalPath(entry.directory)),
+        );
       } catch (error) {
         console.error("[agent-teams] orphan sweep could not list worktrees; skipping worktree sweep", error);
         entries = [];
       }
+      const skippedForWorktree = (base: string): string | undefined => {
+        for (const name of skippedTeamNames) {
+          if (base.startsWith(`agent-teams-${name}-`)) return name;
+        }
+        return undefined;
+      };
       for (const entry of entries) {
         if (guards.referencedWorktrees.has(canonicalPath(entry.directory))) continue;
         const base =
@@ -355,6 +409,15 @@ export class TeamService {
         if (!(await refreshGuards())) break;
         if (guards.referencedWorktrees.has(canonicalPath(entry.directory))) continue;
         if (worktreeInFlight(base)) continue;
+        // #49 C6: rechecked after the guard refresh — a session that may
+        // still be live keeps its worktree.
+        const skippedName = skippedForWorktree(base);
+        if (skippedName) {
+          console.error(
+            `[agent-teams] orphan sweep: skipping worktree ${entry.directory}; session for team "${skippedName}" could not be removed and may still be live there`,
+          );
+          continue;
+        }
         console.error(
           `[agent-teams] orphan sweep: removing unrecorded plugin worktree ${entry.directory}`,
         );
@@ -374,6 +437,39 @@ export class TeamService {
       console.error(
         `[agent-teams] orphan sweep removed ${removedSessions.length} session(s) and ${removedWorktrees.length} worktree(s) left by interrupted spawns`,
       );
+    }
+
+    // Registry GC (#47): when an inventory was fetched successfully, drop
+    // per-kind entries for artifacts absent from it (deleted outside the
+    // plugin). Only entries present in the INITIAL guard snapshot are
+    // eligible: refreshGuards may have re-read newer entries during the
+    // loops, but an entry registered mid-sweep was not necessarily in the
+    // inventory snapshot taken at loop start, so judging it here could
+    // drop live protection. Deferred entries are GC'd by the next sweep.
+    // A failed/absent inventory never GCs that kind.
+    const staleArtifacts = guards.retainedArtifacts.filter((artifact) => {
+      if (
+        !initialRetainedIdentities.has(`${artifact.kind}:${artifact.key}`)
+      ) {
+        return false;
+      }
+      if (artifact.kind === "session") {
+        return sessionInventoryOK && !sessionInventory?.has(artifact.key);
+      }
+      return (
+        worktreeInventoryOK &&
+        !worktreeInventory?.has(canonicalPath(artifact.key))
+      );
+    });
+    if (staleArtifacts.length > 0) {
+      try {
+        await this.store.removeRetainedArtifacts(staleArtifacts);
+      } catch (error) {
+        console.error(
+          "[agent-teams] orphan sweep could not garbage-collect stale retained artifacts",
+          error,
+        );
+      }
     }
   }
 
@@ -435,6 +531,12 @@ export class TeamService {
       });
     }
 
+    // Verified-missing cross-check (#48), fetched once outside the lock:
+    // a session still present in the inventory is never treated as deleted.
+    const inventory = checks.some((check) => check.missing)
+      ? await this.sessionInventory()
+      : undefined;
+
     await this.locks.run(team.id, async () => {
       const current = await this.store.get(team.id);
       if (!current || current.generation !== team.generation) return;
@@ -452,6 +554,16 @@ export class TeamService {
         dirty = true;
       }
 
+      // Registry backfill (#47/#48): legacy removed members may never have
+      // been registered; protect their artifacts before any prune/put in
+      // this section can evict their tombstones.
+      const backfillArtifacts = current.members
+        .filter((member) => member.status === "removed")
+        .flatMap((member) => this.artifactsForMember(current, member));
+      if (backfillArtifacts.length > 0) {
+        await this.store.putRetainedArtifacts(backfillArtifacts);
+      }
+
       const retained = pruneMessages(current.messages, this.config.maxMessages);
       if (retained.length !== current.messages.length) {
         current.messages = retained;
@@ -460,6 +572,8 @@ export class TeamService {
       if (pruneDeletedTasks(current)) dirty = true;
       if (this.pruneRemovedMembers(current)) dirty = true;
 
+      const verifiedMissingArtifacts: RetainedArtifact[] = [];
+      const verifiedMissingRemovals: RetainedArtifact[] = [];
       for (const check of checks) {
         const member = current.members.find(
           (item) => item.sessionID === check.sessionID,
@@ -472,6 +586,23 @@ export class TeamService {
         }
         if (check.missing) {
           this.markMemberRemoved(current, member);
+          // #48: proven-missing sessions owe no cleanup and must be
+          // evictable — unless the inventory still lists the session, in
+          // which case it is registered and never marked deleted (#43).
+          if (inventory?.has(member.sessionID)) {
+            verifiedMissingArtifacts.push(
+              ...this.artifactsForMember(current, member),
+            );
+          } else {
+            member.sessionDeleted = true;
+            member.sessionDeletePending = undefined;
+            verifiedMissingArtifacts.push(
+              ...this.artifactsForMember(current, member),
+            );
+            verifiedMissingRemovals.push(
+              this.sessionArtifact(current, member.sessionID, member.name),
+            );
+          }
           dirty = true;
           continue;
         }
@@ -486,6 +617,17 @@ export class TeamService {
         if (this.reconcileStatusFromSession(member, check.session)) {
           dirty = true;
         }
+      }
+
+      // Prune again (#46/#48): newly tombstoned verified-missing members
+      // are evictable now, so the bound holds when this put lands.
+      if (this.pruneRemovedMembers(current)) dirty = true;
+      // Registry-first: persist protections/removals before the team record.
+      if (verifiedMissingArtifacts.length > 0) {
+        await this.store.putRetainedArtifacts(verifiedMissingArtifacts);
+      }
+      if (verifiedMissingRemovals.length > 0) {
+        await this.store.removeRetainedArtifacts(verifiedMissingRemovals);
       }
 
       if (dirty) {
@@ -513,7 +655,21 @@ export class TeamService {
       name: string;
       sessionID: string;
       worktree?: string;
+      /** Removed member still owing a session deletion (#46): interrupt +
+       * removeSession only — its worktree is retained, not dismantled. */
+      pendingSessionDelete?: boolean;
     };
+    const isCleanupTarget = (member: TeamMember): boolean =>
+      member.status !== "removed" ||
+      (member.sessionDeletePending === true && !member.sessionDeleted);
+    const toCleanupTarget = (member: TeamMember): CleanupTarget => ({
+      name: member.name,
+      sessionID: member.sessionID,
+      worktree: member.worktree,
+      ...(member.status === "removed" && member.sessionDeletePending
+        ? { pendingSessionDelete: true as const }
+        : {}),
+    });
     const lockedSnapshot = async (): Promise<CleanupTarget[] | undefined> => {
       return this.locks.run(teamID, async () => {
         const current = await this.store.get(teamID);
@@ -525,26 +681,40 @@ export class TeamService {
           return undefined;
         }
         return current.members
-          .filter((member) => member.status !== "removed")
-          .map((member) => ({
-            name: member.name,
-            sessionID: member.sessionID,
-            worktree: member.worktree,
-          }));
+          .filter(isCleanupTarget)
+          .map(toCleanupTarget);
       });
     };
 
+    const errors: string[] = [];
+    let errorsReported = false;
+    // #49 C7: report cleanup errors exactly once on every terminal return,
+    // including concurrent record loss; never on delta/late loopbacks.
+    const reportErrors = (): void => {
+      if (errorsReported) return;
+      errorsReported = true;
+      if (errors.length > 0) {
+        console.error(
+          "[agent-teams] lead-missing member cleanup reported errors",
+          errors,
+        );
+      }
+    };
+
     const initial = await lockedSnapshot();
-    if (!initial) return;
+    if (!initial) {
+      reportErrors();
+      return;
+    }
 
     console.error(
       `[agent-teams] lead session ${leadSessionID} is gone; interrupting and cleaning up ${initial.length} member(s) before deleting team ${teamID} record`,
       initial,
     );
-    const errors: string[] = [];
     let cleanupFailed = false;
     const processed = new Set<string>();
     const seenWorktrees = new Set<string>();
+    const deletedPendingSessionIDs = new Set<string>();
 
     // Delta loop (mirrors disband): a spawn committing during cleanup adds
     // a member whose session/worktree would otherwise be deleted with the
@@ -565,16 +735,66 @@ export class TeamService {
         }
       }
       for (const target of pending) {
+        let sessionDeleted = false;
         try {
           await this.runtime.removeSession(target.sessionID);
+          sessionDeleted = true;
         } catch (error) {
           cleanupFailed = true;
           errors.push(
             `${target.name}: session delete failed: ${String(error)}`,
           );
         }
+        if (!sessionDeleted) continue;
+        if (!target.pendingSessionDelete) continue;
+        deletedPendingSessionIDs.add(target.sessionID);
+        // #46: persist the cleared pending state (locked commit, registry
+        // first) so a briefly-kept record no longer owes this deletion.
+        try {
+          await this.locks.run(teamID, async () => {
+            const current = await this.store.get(teamID);
+            if (
+              !current ||
+              current.generation !== generation ||
+              current.leadSessionID !== leadSessionID
+            ) {
+              await this.store.removeRetainedArtifacts([
+                {
+                  kind: "session",
+                  key: target.sessionID,
+                  leadSessionID,
+                  name: target.name,
+                  retainedAt: this.now(),
+                },
+              ]);
+              return;
+            }
+            await this.store.removeRetainedArtifacts([
+              this.sessionArtifact(current, target.sessionID, target.name),
+            ]);
+            const member = current.members.find(
+              (item) => item.sessionID === target.sessionID,
+            );
+            if (member && !member.sessionDeleted) {
+              member.sessionDeleted = true;
+              member.sessionDeletePending = undefined;
+              member.updatedAt = this.now();
+              current.updatedAt = this.now();
+              this.pruneRemovedMembers(current);
+              await this.store.put(current);
+            }
+          });
+        } catch (error) {
+          cleanupFailed = true;
+          errors.push(
+            `${target.name}: session deleted but could not persist cleared pending state: ${String(error)}`,
+          );
+        }
       }
       for (const target of pending) {
+        // Pending tombstones: session deletion only (#46); their worktree
+        // is retained and registered at the final delete.
+        if (target.pendingSessionDelete) continue;
         if (!target.worktree || seenWorktrees.has(target.worktree)) continue;
         seenWorktrees.add(target.worktree);
         try {
@@ -588,7 +808,10 @@ export class TeamService {
       }
 
       const next = await lockedSnapshot();
-      if (!next) return;
+      if (!next) {
+        reportErrors();
+        return;
+      }
       const delta = next.filter(
         (member) => !processed.has(member.sessionID),
       );
@@ -598,12 +821,7 @@ export class TeamService {
       }
 
       if (cleanupFailed) {
-        if (errors.length > 0) {
-          console.error(
-            "[agent-teams] lead-missing member cleanup reported errors",
-            errors,
-          );
-        }
+        reportErrors();
         console.error(
           `[agent-teams] lead-missing cleanup incomplete for team ${teamID}; keeping the team record so cleanup can be retried on the next startup/resync`,
         );
@@ -626,19 +844,15 @@ export class TeamService {
         const late = current.members
           .filter(
             (member) =>
-              member.status !== "removed" &&
-              !processed.has(member.sessionID),
+              isCleanupTarget(member) && !processed.has(member.sessionID),
           )
-          .map((member) => ({
-            name: member.name,
-            sessionID: member.sessionID,
-            worktree: member.worktree,
-          }));
+          .map(toCleanupTarget);
         if (late.length > 0) return { deleted: false as const, late };
-        // Removed (tombstoned) members are excluded from cleanup above, so
-        // any retained session/worktree is orphaned by this deletion. That
-        // retention is deliberate (see team_remove), but never silent:
-        // name them before the record — their only inventory — goes away.
+        // Removed (tombstoned) members other than pending-deletion retries
+        // are excluded from cleanup above, so any retained session/worktree
+        // would be orphaned by this deletion. Register their surviving
+        // artifacts first (#47/#48) so the sweep keeps protecting them, and
+        // never silently: name them before the record goes away.
         const removed = current.members.filter(
           (member) => member.status === "removed",
         );
@@ -646,11 +860,26 @@ export class TeamService {
           const detail = removed
             .map(
               (member) =>
-                `${member.name} (session ${member.sessionID}, sessionRetained=${!member.sessionDeleted}, worktree=${member.worktree ?? "none"})`,
+                `${member.name} (session ${member.sessionID}, sessionRetained=${!member.sessionDeleted && !member.sessionDeletePending}, sessionDeletePending=${member.sessionDeletePending === true}, worktree=${member.worktree ?? "none"})`,
             )
             .join("; ");
           console.error(
             `[agent-teams] lead-missing cleanup deleting team ${teamID} record; ${removed.length} removed member(s) excluded from cleanup (orphaned if retained): ${detail}`,
+          );
+        }
+        const survivingArtifacts = removed.flatMap((member) =>
+          this.artifactsForMember(current, member, {
+            deletedSessionIDs: deletedPendingSessionIDs,
+          }),
+        );
+        if (survivingArtifacts.length > 0) {
+          await this.store.putRetainedArtifacts(survivingArtifacts);
+        }
+        if (deletedPendingSessionIDs.size > 0) {
+          await this.store.removeRetainedArtifacts(
+            [...deletedPendingSessionIDs].map((sessionID) =>
+              this.sessionArtifact(current, sessionID),
+            ),
           );
         }
         await this.store.remove(teamID);
@@ -662,13 +891,11 @@ export class TeamService {
         pending = outcome.late;
         continue;
       }
-      if (!outcome.deleted) return;
-      if (errors.length > 0) {
-        console.error(
-          "[agent-teams] lead-missing member cleanup reported errors",
-          errors,
-        );
+      if (!outcome.deleted) {
+        reportErrors();
+        return;
       }
+      reportErrors();
       return;
     }
   }
@@ -1760,6 +1987,13 @@ export class TeamService {
       if (options?.deleteSession && !member.sessionDeleted) {
         member.sessionDeletePending = true;
       }
+      // Registry-first (#46/#47/#48): protect the retained/pending session
+      // and any worktree before the tombstone record (which the prune may
+      // immediately evict) is persisted.
+      const artifacts = this.artifactsForMember(current, member);
+      if (artifacts.length > 0) {
+        await this.store.putRetainedArtifacts(artifacts);
+      }
       this.pruneRemovedMembers(current);
       current.updatedAt = this.now();
       await this.store.put(current);
@@ -1801,6 +2035,10 @@ export class TeamService {
         const refreshed = await this.locks.run(team.id, async () => {
           const current = await this.store.get(team.id);
           if (!current) return undefined;
+          // Confirmed removal: unregister before the team-record put (#48).
+          await this.store.removeRetainedArtifacts([
+            this.worktreeArtifact(current, worktreeRemoved!, removed.member.name),
+          ]);
           const member = current.members.find(
             (item) => item.sessionID === removed.member.sessionID,
           );
@@ -1808,6 +2046,7 @@ export class TeamService {
             member.worktree = undefined;
             member.updatedAt = this.now();
             current.updatedAt = this.now();
+            this.pruneRemovedMembers(current);
             await this.store.put(current);
           }
           return this.summary(current);
@@ -1831,6 +2070,11 @@ export class TeamService {
         const refreshed = await this.locks.run(team.id, async () => {
           const current = await this.store.get(team.id);
           if (!current) return undefined;
+          // Confirmed deletion: unregister before the team-record put, and
+          // prune here so the bound holds when removeMember returns (#46).
+          await this.store.removeRetainedArtifacts([
+            this.sessionArtifact(current, removed.member.sessionID, removed.member.name),
+          ]);
           const member = current.members.find(
             (item) => item.sessionID === removed.member.sessionID,
           );
@@ -1839,6 +2083,7 @@ export class TeamService {
             member.sessionDeletePending = undefined;
             member.updatedAt = this.now();
             current.updatedAt = this.now();
+            this.pruneRemovedMembers(current);
             await this.store.put(current);
           }
           return this.summary(current);
@@ -1894,6 +2139,10 @@ export class TeamService {
     const errors: string[] = [];
     const deletedSessions: string[] = [];
     const removedWorktrees: string[] = [];
+    // Identity-tracked successes (#47): survivors at the final delete are
+    // everyone else; these two artifacts are unregistered there instead.
+    const deletedSessionIDs = new Set<string>();
+    const removedWorktreeKeys = new Set<string>();
     const seenWorktrees = new Set<string>();
     const processed = new Set<string>();
     let cleanupFailed = false;
@@ -1945,6 +2194,7 @@ export class TeamService {
           try {
             await this.runtime.removeSession(member.sessionID, options.signal);
             deletedSessions.push(member.name);
+            deletedSessionIDs.add(member.sessionID);
           } catch (error) {
             cleanupFailed = true;
             errors.push(`${member.name}: ${String(error)}`);
@@ -1960,6 +2210,7 @@ export class TeamService {
           try {
             await this.runtime.removeWorktree(directory, options.signal);
             removedWorktrees.push(directory);
+            removedWorktreeKeys.add(canonicalPath(directory));
             // Persist the per-member success immediately (#37): a retry after
             // a later member's cleanup failure must not re-remove (and
             // potentially re-fail on) worktrees already gone.
@@ -2025,6 +2276,30 @@ export class TeamService {
         );
         if (late.length > 0) return { deleted: false as const, late };
         const members = [...current.members];
+        // Registry-first (#47): register surviving sessions/worktrees and
+        // unregister the artifacts deleted during this disband BEFORE the
+        // team record — the sweep's old inventory — is removed. A failure
+        // here throws with the record kept, so the disband stays retryable.
+        const survivorArtifacts = members.flatMap((member) =>
+          this.artifactsForMember(current, member, {
+            deletedSessionIDs,
+            removedWorktreeKeys,
+          }),
+        );
+        if (survivorArtifacts.length > 0) {
+          await this.store.putRetainedArtifacts(survivorArtifacts);
+        }
+        const disbandDeletedArtifacts: RetainedArtifact[] = [
+          ...[...deletedSessionIDs].map((sessionID) =>
+            this.sessionArtifact(current, sessionID),
+          ),
+          ...[...removedWorktreeKeys].map((key) =>
+            this.worktreeArtifact(current, key),
+          ),
+        ];
+        if (disbandDeletedArtifacts.length > 0) {
+          await this.store.removeRetainedArtifacts(disbandDeletedArtifacts);
+        }
         await this.store.remove(current.id);
         this.forgetTeam(current);
         this.notifier.notify(current.id);
@@ -2684,6 +2959,15 @@ export class TeamService {
         member.budgetExceeded === true && this.isOverBudget(member);
       if (nextStatus === "removed") {
         this.markMemberRemoved(team, member);
+        // Registry-first (#48 audit): protect retained artifacts before
+        // the team-record put below.
+        const artifacts = this.artifactsForMember(team, member);
+        if (artifacts.length > 0) {
+          await this.store.putRetainedArtifacts(artifacts);
+        }
+        // Prune here too (#46 review): the registry put above already
+        // protects this tombstone's artifacts if the prune evicts it.
+        this.pruneRemovedMembers(team);
         team.updatedAt = this.now();
         dirty = true;
       } else if (!budgetFailed) {
@@ -2820,6 +3104,12 @@ export class TeamService {
 
     if (signal?.aborted) return;
 
+    // Verified-missing cross-check (#48), fetched once outside the lock.
+    const inventory = checks.some((check) => check.missing)
+      ? await this.sessionInventory()
+      : undefined;
+    if (signal?.aborted) return;
+
     const budgetInterrupts: Array<{ teamID: string; sessionID: string }> = [];
     await this.locks.run(team.id, async () => {
       const current = await this.store.get(team.id);
@@ -2834,6 +3124,8 @@ export class TeamService {
         dirty = true;
       }
 
+      const verifiedMissingArtifacts: RetainedArtifact[] = [];
+      const verifiedMissingRemovals: RetainedArtifact[] = [];
       for (const check of checks) {
         const member = current.members.find(
           (item) => item.sessionID === check.sessionID,
@@ -2851,6 +3143,23 @@ export class TeamService {
 
         if (check.missing) {
           this.markMemberRemoved(current, member);
+          // #48: proven-missing sessions owe no cleanup and must be
+          // evictable — unless the inventory still lists the session, in
+          // which case it is registered and never marked deleted (#43).
+          if (inventory?.has(member.sessionID)) {
+            verifiedMissingArtifacts.push(
+              ...this.artifactsForMember(current, member),
+            );
+          } else {
+            member.sessionDeleted = true;
+            member.sessionDeletePending = undefined;
+            verifiedMissingArtifacts.push(
+              ...this.artifactsForMember(current, member),
+            );
+            verifiedMissingRemovals.push(
+              this.sessionArtifact(current, member.sessionID, member.name),
+            );
+          }
           dirty = true;
           continue;
         }
@@ -2866,6 +3175,17 @@ export class TeamService {
           });
         }
         if (this.reconcileStatusFromSession(member, session)) dirty = true;
+      }
+
+      // Prune again (#46/#48): newly tombstoned verified-missing members
+      // are evictable now, so the bound holds when this put lands.
+      if (this.pruneRemovedMembers(current)) dirty = true;
+      // Registry-first: persist protections/removals before the team record.
+      if (verifiedMissingArtifacts.length > 0) {
+        await this.store.putRetainedArtifacts(verifiedMissingArtifacts);
+      }
+      if (verifiedMissingRemovals.length > 0) {
+        await this.store.removeRetainedArtifacts(verifiedMissingRemovals);
       }
 
       if (dirty) {
@@ -3511,27 +3831,112 @@ export class TeamService {
   }
 
   /**
+   * Retained artifacts for a member (#46/#47/#48): a session entry whenever
+   * the session was not confirmed deleted (deliberately retained and
+   * pending-deletion sessions alike — the registry is sweep protection, so
+   * pending work is protected too), plus a worktree entry whenever a
+   * worktree path is present. Callers exclude artifacts already confirmed
+   * deleted during their own cleanup via the `exclude*` sets.
+   */
+  private artifactsForMember(
+    team: TeamRecord,
+    member: TeamMember,
+    exclude?: {
+      deletedSessionIDs?: ReadonlySet<string>;
+      removedWorktreeKeys?: ReadonlySet<string>;
+    },
+  ): RetainedArtifact[] {
+    const artifacts: RetainedArtifact[] = [];
+    if (
+      !member.sessionDeleted &&
+      member.sessionID &&
+      !exclude?.deletedSessionIDs?.has(member.sessionID)
+    ) {
+      artifacts.push({
+        kind: "session",
+        key: member.sessionID,
+        leadSessionID: team.leadSessionID,
+        name: member.name,
+        retainedAt: this.now(),
+      });
+    }
+    if (member.worktree) {
+      const key = canonicalPath(member.worktree);
+      if (!exclude?.removedWorktreeKeys?.has(key)) {
+        artifacts.push({
+          kind: "worktree",
+          key,
+          leadSessionID: team.leadSessionID,
+          name: member.name,
+          retainedAt: this.now(),
+        });
+      }
+    }
+    return artifacts;
+  }
+
+  private sessionArtifact(
+    team: Pick<TeamRecord, "leadSessionID">,
+    sessionID: string,
+    name?: string,
+  ): RetainedArtifact {
+    return {
+      kind: "session",
+      key: sessionID,
+      leadSessionID: team.leadSessionID,
+      ...(name ? { name } : {}),
+      retainedAt: this.now(),
+    };
+  }
+
+  private worktreeArtifact(
+    team: Pick<TeamRecord, "leadSessionID">,
+    worktree: string,
+    name?: string,
+  ): RetainedArtifact {
+    return {
+      kind: "worktree",
+      key: canonicalPath(worktree),
+      leadSessionID: team.leadSessionID,
+      ...(name ? { name } : {}),
+      retainedAt: this.now(),
+    };
+  }
+
+  /**
+   * Fetch the session inventory once for verified-missing decisions (#48):
+   * a `getSession` miss that still appears in the inventory must not be
+   * treated as deleted (that was #43's sweep protection). Returns undefined
+   * when the runtime cannot list sessions or the listing fails.
+   */
+  private async sessionInventory(): Promise<Set<string> | undefined> {
+    if (!this.runtime.listSessions) return undefined;
+    try {
+      const summaries = await this.runtime.listSessions();
+      return new Set(summaries.map((session) => session.id));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Evict oldest removed-member tombstones past the retention bound (#30),
    * moving their names into `reservedNames` so names are never recycled.
-   * Members still owing cleanup (pending session deletion or a worktree not
-   * yet removed) are never evicted — their record is retry inventory.
-   * Deliberately retained sessions (`sessionDeleted` not true) are likewise
-   * never evicted (#43): eviction discards the `sessionID`, and the next
-   * startup's orphan sweep would then treat the kept session as unrecorded
-   * and delete it. Such tombstones stay until the user deletes the session
-   * (e.g. a repeat `team_remove` with `delete_session`) or the team is
-   * disbanded. Eviction is oldest-`removedAt` first (falling back to
-   * `createdAt`, then original array order for ties).
+   * The bound now applies to every non-pending tombstone (#46/#48): sweep
+   * protection for a retained session/worktree lives in the retained-
+   * artifact registry (registered before the tombstone is persisted), not
+   * in the tombstone row, so evicting the row cannot orphan the artifact.
+   * Tombstones still owing a session deletion (`sessionDeletePending`) are
+   * never evicted — their record is retry inventory. Eviction is
+   * oldest-`removedAt` first (falling back to `createdAt`, then original
+   * array order for ties).
    */
   private pruneRemovedMembers(team: TeamRecord): boolean {
     const evictable = team.members
       .map((member, index) => ({ member, index }))
       .filter(
         ({ member }) =>
-          member.status === "removed" &&
-          member.sessionDeleted === true &&
-          !member.sessionDeletePending &&
-          member.worktree === undefined,
+          member.status === "removed" && !member.sessionDeletePending,
       )
       .sort((a, b) => {
         const aRemovedAt = a.member.removedAt ?? a.member.createdAt;
@@ -3551,6 +3956,11 @@ export class TeamService {
     const names = new Set(team.reservedNames ?? []);
     for (const { member } of evict) {
       names.add(member.name);
+      if (!member.sessionDeleted || member.worktree) {
+        console.error(
+          `[agent-teams] evicting removed member tombstone ${member.name} (session ${member.sessionID}, sessionRetained=${!member.sessionDeleted && !member.sessionDeletePending}, sessionDeletePending=${member.sessionDeletePending === true}, worktree=${member.worktree ?? "none"}); retained artifacts remain protected by the retained-artifact registry`,
+        );
+      }
     }
     team.members = team.members.filter(
       (member) => !evictIDs.has(member.sessionID),

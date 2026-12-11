@@ -51,6 +51,91 @@ describe("team store", () => {
     expect(await store.get("ses_lead")).toBeUndefined();
   });
 
+  test("retained artifacts roundtrip through plugin storage without polluting the team list (#47)", async () => {
+    const storage = new FakeStorage();
+    const store = new PluginStorageTeamStore(storage);
+    await store.put(createTeamRecord("ses_lead", "My team", 10));
+    await store.putRetainedArtifacts([
+      {
+        kind: "session",
+        key: "ses_child_1",
+        leadSessionID: "ses_lead",
+        name: "worker",
+        retainedAt: 42,
+      },
+      {
+        kind: "worktree",
+        key: "/tmp/wt/agent-teams-worker:gen-1",
+        leadSessionID: "ses_lead",
+        name: "worker",
+        retainedAt: 43,
+      },
+    ]);
+
+    // Keys live outside the team/ prefix, URI-encoded.
+    expect(
+      [...storage.values.keys()].some((key) =>
+        key.startsWith("artifact/session/ses_child_1"),
+      ),
+    ).toBe(true);
+    expect(
+      [...storage.values.keys()].some((key) =>
+        key.startsWith("artifact/worktree/%2Ftmp%2Fwt%2Fagent-teams-worker%3Agen-1"),
+      ),
+    ).toBe(true);
+    expect((await store.list()).map((team) => team.id)).toEqual(["ses_lead"]);
+
+    const listed = await store.listRetainedArtifacts();
+    expect(listed).toEqual([
+      {
+        kind: "session",
+        key: "ses_child_1",
+        leadSessionID: "ses_lead",
+        name: "worker",
+        retainedAt: 42,
+      },
+      {
+        kind: "worktree",
+        key: "/tmp/wt/agent-teams-worker:gen-1",
+        leadSessionID: "ses_lead",
+        name: "worker",
+        retainedAt: 43,
+      },
+    ]);
+
+    // Removal identity is kind+key only.
+    await store.removeRetainedArtifacts([
+      { kind: "session", key: "ses_child_1", leadSessionID: "ignored", retainedAt: 0 },
+    ]);
+    expect((await store.listRetainedArtifacts()).map((a) => a.key)).toEqual([
+      "/tmp/wt/agent-teams-worker:gen-1",
+    ]);
+    expect((await store.list()).map((team) => team.id)).toEqual(["ses_lead"]);
+  });
+
+  test("retained artifacts roundtrip through the memory store and clone on read (#47)", async () => {
+    const store = new MemoryTeamStore();
+    await store.putRetainedArtifacts([
+      {
+        kind: "worktree",
+        key: "/tmp/wt/agent-teams-a-1",
+        leadSessionID: "ses_lead",
+        retainedAt: 7,
+      },
+    ]);
+    const listed = await store.listRetainedArtifacts();
+    expect(listed).toHaveLength(1);
+    listed[0]!.key = "/mutated";
+    expect((await store.listRetainedArtifacts())[0]?.key).toBe(
+      "/tmp/wt/agent-teams-a-1",
+    );
+    await store.removeRetainedArtifacts([
+      { kind: "worktree", key: "/tmp/wt/agent-teams-a-1", leadSessionID: "", retainedAt: 0 },
+    ]);
+    expect(await store.listRetainedArtifacts()).toEqual([]);
+    expect(await store.list()).toEqual([]);
+  });
+
   test("memory store clones values so callers cannot mutate persisted state", async () => {
     const store = new MemoryTeamStore();
     const team = createTeamRecord("ses_lead", "My team", 10);

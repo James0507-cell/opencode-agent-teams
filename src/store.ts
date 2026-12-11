@@ -1,5 +1,6 @@
 import { TeamError } from "./types";
 import type {
+  RetainedArtifact,
   TaskOwner,
   TeamMember,
   TeamMessage,
@@ -27,12 +28,65 @@ export interface TeamStore {
   put(team: TeamRecord): Promise<void>;
   remove(teamID: string): Promise<void>;
   list(): Promise<TeamRecord[]>;
+  /**
+   * Retained-artifact registry (#46/#47/#48): plugin-owned sessions and
+   * worktrees that must survive their team record. Removal identity is
+   * `kind` + `key` only.
+   */
+  listRetainedArtifacts(): Promise<RetainedArtifact[]>;
+  putRetainedArtifacts(list: RetainedArtifact[]): Promise<void>;
+  removeRetainedArtifacts(list: RetainedArtifact[]): Promise<void>;
 }
 
 const STORAGE_PREFIX = "team/";
+const ARTIFACT_PREFIX = "artifact/";
 
 export function teamStorageKey(teamID: string): string {
   return `${STORAGE_PREFIX}${teamID}`;
+}
+
+export function artifactStorageKey(
+  kind: RetainedArtifact["kind"],
+  key: string,
+): string {
+  return `${ARTIFACT_PREFIX}${kind}/${encodeURIComponent(key)}`;
+}
+
+function artifactIdentity(artifact: RetainedArtifact): string {
+  return `${artifact.kind}\u0000${artifact.key}`;
+}
+
+export function normalizeRetainedArtifact(
+  value: unknown,
+  storageKey?: string,
+): RetainedArtifact | undefined {
+  const record = asRecord(value);
+  let kind = asString(record?.kind);
+  let key = asString(record?.key);
+  if (storageKey?.startsWith(ARTIFACT_PREFIX)) {
+    const rest = storageKey.slice(ARTIFACT_PREFIX.length);
+    const slash = rest.indexOf("/");
+    if (slash > 0) {
+      const keyKind = rest.slice(0, slash);
+      let decodedKey: string | undefined;
+      try {
+        decodedKey = decodeURIComponent(rest.slice(slash + 1));
+      } catch {
+        decodedKey = undefined;
+      }
+      if (kind !== "session" && kind !== "worktree") kind = keyKind;
+      if (!key) key = decodedKey;
+    }
+  }
+  if ((kind !== "session" && kind !== "worktree") || !key) return undefined;
+  const name = asString(record?.name);
+  return {
+    kind,
+    key,
+    leadSessionID: asString(record?.leadSessionID) ?? "",
+    ...(name ? { name } : {}),
+    retainedAt: asNumber(record?.retainedAt) ?? 0,
+  };
 }
 
 export function cloneTeam(team: TeamRecord): TeamRecord {
@@ -480,10 +534,75 @@ export class PluginStorageTeamStore implements TeamStore {
     } while (after);
     return teams.sort((a, b) => a.createdAt - b.createdAt);
   }
+
+  async listRetainedArtifacts(): Promise<RetainedArtifact[]> {
+    const artifacts: RetainedArtifact[] = [];
+    let after: string | undefined;
+    const seen = new Set<string>();
+    let pages = 0;
+    do {
+      if (after) {
+        if (seen.has(after)) {
+          throw new Error(`Storage scan repeated cursor "${after}".`);
+        }
+        seen.add(after);
+      }
+      pages += 1;
+      if (pages > 10_000) {
+        throw new Error("Storage scan exceeded 10,000 pages.");
+      }
+      const page = await this.storage.scan({
+        prefix: ARTIFACT_PREFIX,
+        after,
+        limit: 100,
+      });
+      for (const entry of page.entries) {
+        const artifact = normalizeRetainedArtifact(entry.value, entry.key);
+        if (artifact) {
+          artifacts.push(artifact);
+        } else {
+          console.error(
+            "[agent-teams] skipping unreadable retained artifact",
+            entry.key,
+          );
+        }
+      }
+      after = page.next;
+    } while (after);
+    return artifacts.sort(
+      (a, b) =>
+        a.retainedAt - b.retainedAt ||
+        a.kind.localeCompare(b.kind) ||
+        a.key.localeCompare(b.key),
+    );
+  }
+
+  async putRetainedArtifacts(list: RetainedArtifact[]): Promise<void> {
+    for (const artifact of list) {
+      const normalized = normalizeRetainedArtifact(
+        JSON.parse(JSON.stringify(artifact)) as unknown,
+      );
+      if (!normalized) continue;
+      await this.storage.set(
+        artifactStorageKey(normalized.kind, normalized.key),
+        normalized,
+      );
+    }
+  }
+
+  async removeRetainedArtifacts(list: RetainedArtifact[]): Promise<void> {
+    for (const artifact of list) {
+      if (!artifact?.kind || !artifact?.key) continue;
+      await this.storage.remove(
+        artifactStorageKey(artifact.kind, artifact.key),
+      );
+    }
+  }
 }
 
 export class MemoryTeamStore implements TeamStore {
   private readonly teams = new Map<string, TeamRecord>();
+  private readonly artifacts = new Map<string, RetainedArtifact>();
 
   async get(teamID: string): Promise<TeamRecord | undefined> {
     const team = this.teams.get(teamID);
@@ -502,5 +621,33 @@ export class MemoryTeamStore implements TeamStore {
     return [...this.teams.values()]
       .map(cloneTeam)
       .sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  async listRetainedArtifacts(): Promise<RetainedArtifact[]> {
+    return [...this.artifacts.values()]
+      .map((artifact) => JSON.parse(JSON.stringify(artifact)) as RetainedArtifact)
+      .sort(
+        (a, b) =>
+          a.retainedAt - b.retainedAt ||
+          a.kind.localeCompare(b.kind) ||
+          a.key.localeCompare(b.key),
+      );
+  }
+
+  async putRetainedArtifacts(list: RetainedArtifact[]): Promise<void> {
+    for (const artifact of list) {
+      const normalized = normalizeRetainedArtifact(
+        JSON.parse(JSON.stringify(artifact)) as unknown,
+      );
+      if (!normalized) continue;
+      this.artifacts.set(artifactIdentity(normalized), normalized);
+    }
+  }
+
+  async removeRetainedArtifacts(list: RetainedArtifact[]): Promise<void> {
+    for (const artifact of list) {
+      if (!artifact?.kind || !artifact?.key) continue;
+      this.artifacts.delete(artifactIdentity(artifact));
+    }
   }
 }
