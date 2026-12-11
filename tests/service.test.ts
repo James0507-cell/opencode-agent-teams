@@ -1024,6 +1024,141 @@ describe("team service", () => {
     expect(resent.messageID).toBe(failedID);
   });
 
+  test("concurrent resends of the same message prompt once (#50)", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    runtime.failNextPrompt = true;
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "retry me" }),
+    ).rejects.toMatchObject({ code: "MESSAGE_DELIVERY_FAILED" });
+    const messageID = (await store.get("ses_lead"))!.messages[0]!.id;
+    expect((await store.get("ses_lead"))?.messages[0]?.status).toBe("failed");
+    runtime.prompts.length = 0;
+    runtime.promptStarted = 0;
+
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = service.resendMessage("ses_lead", messageID);
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(1);
+
+    // The second caller must queue on the per-message resend lock, not prompt.
+    const second = service.resendMessage("ses_lead", messageID);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(runtime.promptStarted).toBe(1);
+
+    runtime.promptGate = undefined;
+    release();
+    const results = await Promise.allSettled([first, second]);
+    expect(results[0]?.status).toBe("fulfilled");
+    expect(results[1]?.status).toBe("rejected");
+    if (results[1]?.status === "rejected") {
+      expect(results[1].reason).toMatchObject({
+        code: "MESSAGE_ALREADY_DELIVERED",
+      });
+    }
+    expect(runtime.prompts).toHaveLength(1);
+    expect(
+      (await store.get("ses_lead"))?.messages.find((m) => m.id === messageID)
+        ?.status,
+    ).toBe("delivered");
+  });
+
+  test("concurrent resend re-prompts after an accept-then-throw first attempt (#50)", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    runtime.failNextPrompt = true;
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "retry me" }),
+    ).rejects.toMatchObject({ code: "MESSAGE_DELIVERY_FAILED" });
+    const messageID = (await store.get("ses_lead"))!.messages[0]!.id;
+    runtime.prompts.length = 0;
+    runtime.promptStarted = 0;
+    runtime.acceptThenThrowNextPrompt = true;
+
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = service.resendMessage("ses_lead", messageID);
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(1);
+    const second = service.resendMessage("ses_lead", messageID);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(runtime.promptStarted).toBe(1);
+
+    runtime.promptGate = undefined;
+    release();
+    const results = await Promise.allSettled([first, second]);
+    // First attempt was accepted then threw; the queued second caller
+    // observes the failed record, re-prompts, and succeeds.
+    expect(results[0]?.status).toBe("rejected");
+    if (results[0]?.status === "rejected") {
+      expect(results[0].reason).toMatchObject({
+        code: "MESSAGE_DELIVERY_FAILED",
+      });
+    }
+    expect(results[1]?.status).toBe("fulfilled");
+    expect(runtime.prompts).toHaveLength(2);
+    expect(runtime.prompts[0]?.id).toBe(runtime.prompts[1]?.id);
+    expect(
+      (await store.get("ses_lead"))?.messages.find((m) => m.id === messageID)
+        ?.status,
+    ).toBe("delivered");
+  });
+
+  test("resend racing removeMember still fails legitimately (#50)", async () => {
+    const { runtime, store, service } = setup();
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    runtime.failNextPrompt = true;
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "retry me" }),
+    ).rejects.toMatchObject({ code: "MESSAGE_DELIVERY_FAILED" });
+    const messageID = (await store.get("ses_lead"))!.messages[0]!.id;
+    runtime.prompts.length = 0;
+    runtime.promptStarted = 0;
+
+    let release!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const racing = service.resendMessage("ses_lead", messageID);
+    for (let index = 0; index < 100; index += 1) {
+      if (runtime.promptStarted >= 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(runtime.promptStarted).toBe(1);
+
+    await service.removeMember("ses_lead", "reviewer");
+
+    runtime.promptGate = undefined;
+    release();
+    let error: unknown;
+    try {
+      await racing;
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TeamError);
+    expect(error).toMatchObject({ code: "MESSAGE_DELIVERY_FAILED" });
+    const team = await store.get("ses_lead");
+    expect(team?.messages.find((m) => m.id === messageID)?.status).toBe(
+      "failed",
+    );
+    expect(team?.members.find((m) => m.name === "reviewer")?.status).toBe(
+      "removed",
+    );
+    expect(runtime.prompts).toHaveLength(1);
+  });
+
   test("sends resume idle targets and the spawn assignment", async () => {
     const { runtime, service } = setup();
     const reviewer = await service.spawn("ses_lead", {
