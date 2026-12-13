@@ -71,6 +71,41 @@ class FailingPutStore extends MemoryTeamStore {
   }
 }
 
+class FailingListRetainedStore extends MemoryTeamStore {
+  failListRetainedArtifacts = false;
+
+  async listRetainedArtifacts() {
+    if (this.failListRetainedArtifacts) {
+      throw new Error("simulated retained-artifact registry failure");
+    }
+    return super.listRetainedArtifacts();
+  }
+}
+
+/**
+ * Seed `count` legacy removed tombstones (oldest first by removedAt)
+ * whose retained session/worktree were never registered — the pre-#53
+ * state a team could be in when used without a successful hydrate.
+ */
+function seedLegacyRemovedMembers(
+  team: ReturnType<typeof createTeamRecord>,
+  count: number,
+): void {
+  for (let index = 1; index <= count; index += 1) {
+    team.members.push({
+      name: `legacy-${index}`,
+      sessionID: `ses_legacy_${index}`,
+      agent: "general",
+      description: `Legacy member ${index}`,
+      status: "removed",
+      createdAt: index,
+      updatedAt: index,
+      removedAt: index,
+      worktree: `/tmp/agent-teams-worktrees/legacy-${index}`,
+    });
+  }
+}
+
 describe("team service", () => {
   test("spawns a child session and delivers the assignment", async () => {
     const { runtime, service } = setup();
@@ -4899,6 +4934,125 @@ describe("team service", () => {
     expect(runtime.removedSessions).toEqual([]);
     const after = (await store.get("ses_lead"))!;
     expect(after.members).toHaveLength(50);
+  });
+
+  test("legacy tombstone eviction registers retained artifacts on the spawn prune without hydrate (#53)", async () => {
+    const { store, service } = setup();
+    // Legacy team: 51 retained, non-pending tombstones, empty registry,
+    // used directly without hydrate() (regression: only hydrate used to
+    // backfill the registry before pruning).
+    const legacy = createTeamRecord("ses_lead", "Legacy", 1, "legacy-gen");
+    seedLegacyRemovedMembers(legacy, 51);
+    await store.put(legacy);
+    expect(await store.listRetainedArtifacts()).toEqual([]);
+
+    await service.spawn("ses_lead", { name: "fresh", task: "Work" });
+
+    const team = (await store.get("ses_lead"))!;
+    // Oldest tombstone evicted past the bound; its name stays reserved.
+    expect(team.members.some((m) => m.name === "legacy-1")).toBe(false);
+    expect(team.reservedNames).toContain("legacy-1");
+    expect(team.members).toHaveLength(51);
+    expect(team.members.some((m) => m.name === "fresh")).toBe(true);
+    // The evicted tombstone's session and worktree are registry-protected
+    // before its row disappeared — exactly the evicted artifacts.
+    const keys = (await store.listRetainedArtifacts()).map(
+      (a) => `${a.kind}:${a.key}`,
+    );
+    expect(keys.sort()).toEqual([
+      "session:ses_legacy_1",
+      "worktree:/tmp/agent-teams-worktrees/legacy-1",
+    ]);
+  });
+
+  test("legacy tombstone eviction registers retained artifacts on the removeMember prune without hydrate (#53)", async () => {
+    const { store, service } = setup();
+    const legacy = createTeamRecord("ses_lead", "Legacy", 1, "legacy-gen");
+    seedLegacyRemovedMembers(legacy, 50);
+    legacy.members.push({
+      name: "active",
+      sessionID: "ses_active",
+      agent: "general",
+      description: "Active member",
+      status: "running",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await store.put(legacy);
+    expect(await store.listRetainedArtifacts()).toEqual([]);
+
+    await service.removeMember("ses_lead", "active");
+
+    const team = (await store.get("ses_lead"))!;
+    // Removing "active" made 51 tombstones; the oldest legacy row evicted.
+    expect(team.members.some((m) => m.name === "legacy-1")).toBe(false);
+    expect(team.reservedNames).toContain("legacy-1");
+    expect(team.members).toHaveLength(50);
+    expect(team.members.some((m) => m.name === "active")).toBe(true);
+    // Both the just-removed member (existing registry-first put) and the
+    // evicted legacy tombstone (prune helper) are protected.
+    const keys = (await store.listRetainedArtifacts()).map(
+      (a) => `${a.kind}:${a.key}`,
+    );
+    expect(keys.sort()).toEqual([
+      "session:ses_active",
+      "session:ses_legacy_1",
+      "worktree:/tmp/agent-teams-worktrees/legacy-1",
+    ]);
+  });
+
+  test("startup sweep aborts without removing orphans when the retained registry cannot be read (#53)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new FailingListRetainedStore();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+      newGeneration: () => "gen-1",
+    });
+    const recorded = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    // An otherwise-orphan plugin session: aged past the sweep grace,
+    // parented to the lead, plugin-shaped title, unrecorded.
+    const orphan = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "Team ghost: crashed task",
+    });
+    runtime.sessionCreatedAt.set(orphan.sessionID, Date.now() - 3600_000);
+
+    store.failListRetainedArtifacts = true;
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        errors.push(args.map(String).join(" "));
+      },
+    );
+    try {
+      const restarted = new TeamService({
+        store,
+        runtime,
+        config: { ...DEFAULT_CONFIG, maxMembers: 3 },
+        newGeneration: () => "gen-1",
+      });
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    // Registry read failure aborts removals rather than sweeping blind:
+    // the orphan survives untouched (and the sweep said why).
+    expect(
+      errors.some((l) =>
+        l.includes("orphan sweep skipped; could not list retained artifacts"),
+      ),
+    ).toBe(true);
+    expect(runtime.sessions.has(orphan.sessionID)).toBe(true);
+    expect(runtime.removedSessions).not.toContain(orphan.sessionID);
+    expect(runtime.interrupts).not.toContain(orphan.sessionID);
+    expect(runtime.sessions.has(recorded.member.sessionID)).toBe(true);
   });
 
   test("lead-missing cleanup attempts pending tombstones, persists cleared state, and logs distinctly (#46)", async () => {
