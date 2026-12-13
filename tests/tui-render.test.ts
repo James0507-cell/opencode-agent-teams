@@ -107,6 +107,7 @@ interface Harness {
   rpcCalls: Array<{ method: RpcMethod; input: Record<string, unknown> }>;
   rpcErrors: Partial<Record<RpcMethod, unknown>>;
   state: TeamState;
+  stateImpl: () => Promise<{ found: boolean; state?: TeamState }>;
   shows: Array<() => unknown>;
   clears: number;
   toasts: Array<{ message: string; variant?: string }>;
@@ -124,6 +125,7 @@ async function makeHarness(state: TeamState): Promise<Harness> {
     rpcCalls: [],
     rpcErrors: {},
     state,
+    stateImpl: async () => ({ found: true, state }),
     shows: [],
     clears: 0,
     toasts: [],
@@ -150,7 +152,7 @@ async function makeHarness(state: TeamState): Promise<Harness> {
     state: async (input: Record<string, unknown>) => {
       harness.rpcCalls.push({ method: "state", input });
       maybeThrow("state");
-      return { found: true, state: harness.state };
+      return harness.stateImpl();
     },
     interrupt: async (input: Record<string, unknown>) => {
       harness.rpcCalls.push({ method: "interrupt", input });
@@ -323,6 +325,53 @@ describe("TUI dialog rendering", () => {
         { maxPasses: 200 },
       );
       expect(frame).toContain("rpc.unavailable");
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
+  test("shows the loading body while the state RPC never settles", async () => {
+    const harness = await makeHarness(makeState([member("alice")]));
+    harness.stateImpl = () => new Promise(() => {});
+    const rendered = await renderLatest(harness);
+    try {
+      const frame = await rendered.waitForFrame(
+        (text) => text.includes("Loading team state…"),
+        { maxPasses: 200 },
+      );
+      expect(frame).toContain("Loading team state…");
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
+  test("shows the not-found body when state RPC returns found:false", async () => {
+    const harness = await makeHarness(makeState([member("alice")]));
+    harness.stateImpl = async () => ({ found: false });
+    const rendered = await renderLatest(harness);
+    try {
+      const frame = await rendered.waitForFrame(
+        (text) => text.includes("No team for this session yet"),
+        { maxPasses: 200 },
+      );
+      expect(frame).toContain("No team for this session yet");
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
+  test("shows the missing-state body when found:true has no state payload", async () => {
+    const harness = await makeHarness(makeState([member("alice")]));
+    harness.stateImpl = async () => ({ found: true });
+    const rendered = await renderLatest(harness);
+    try {
+      const frame = await rendered.waitForFrame(
+        (text) => text.includes("without a state payload"),
+        { maxPasses: 200 },
+      );
+      expect(frame).toContain(
+        "The server returned a team without a state payload.",
+      );
     } finally {
       await rendered.dispose();
     }

@@ -596,27 +596,43 @@ function TeamBody(props: {
   );
 }
 
+/**
+ * Branches are function children, not IIFEs: opencode-native's plain
+ * jsx() runtime evaluates children eagerly at element creation, before
+ * the load settles out of "loading", so an IIFE reading the result
+ * payload there would throw. The status guards below also make an
+ * eager invocation in the wrong status fall back to the loading UI.
+ */
 function EmptyBody(props: {
   result: LoadResult;
   theme: ResolvedTheme;
 }) {
+  const loading = (
+    <text fg={props.theme.text.muted}>Loading team state…</text>
+  );
   return (
     <Show
       when={props.result.status !== "loading"}
-      fallback={<text fg={props.theme.text.muted}>Loading team state…</text>}
+      fallback={loading}
     >
     <Show
-      when={props.result.status === "error"}
+      when={
+        props.result.status === "error" ? props.result : undefined
+      }
+      keyed
       fallback={
         <Show
-          when={props.result.status === "ready"}
-          fallback={
-            <text fg={props.theme.text.muted}>Loading team state…</text>
+          when={
+            props.result.status === "ready" ? props.result : undefined
           }
+          keyed
+          fallback={loading}
         >
-          {(() => {
-            const result = props.result as Extract<LoadResult, { status: "ready" }>;
-            if (!result.output.found) {
+          {(result) => {
+            if (!result || result.status !== "ready") {
+              return loading;
+            }
+            if (!result.output?.found) {
               return (
                 <box
                   flexDirection="column"
@@ -647,12 +663,14 @@ function EmptyBody(props: {
                 The server returned a team without a state payload.
               </text>
             );
-          })()}
+          }}
         </Show>
       }
     >
-      {(() => {
-        const result = props.result as Extract<LoadResult, { status: "error" }>;
+      {(result) => {
+        if (!result || result.status !== "error") {
+          return loading;
+        }
         return (
           <box
             flexDirection="column"
@@ -682,7 +700,7 @@ function EmptyBody(props: {
             </Show>
           </box>
         );
-      })()}
+      }}
     </Show>
     </Show>
   );

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import tui, {
   formatUpdatedTime,
@@ -44,6 +45,32 @@ describe("TUI part", () => {
     });
     expect(payloadKey(error("boom"))).toBe(payloadKey(error("boom")));
     expect(payloadKey(error("boom"))).not.toBe(payloadKey(error("bang")));
+  });
+
+  // The lazy Solid transform used in tests only evaluates the selected
+  // Show branch, so it cannot reproduce opencode-native's eager jsx()
+  // host, which evaluates children while the load is still in the
+  // "loading" status and crashed on the unguarded payload read (#54).
+  // Pin the invariant structurally, scoped to EmptyBody: branching
+  // children are functions (not IIFEs) and the payload is only ever
+  // read through the guarded optional chain.
+  test("EmptyBody uses function Show children with guarded payload access", () => {
+    const source = readFileSync(
+      new URL("../src/tui.tsx", import.meta.url),
+      "utf8",
+    );
+    const start = source.indexOf("function EmptyBody(");
+    const end = source.indexOf("function TeamDialog(", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const slice = source.slice(start, end);
+
+    expect(slice.match(/\{\(result\) =>/g) ?? []).toHaveLength(2);
+    expect(slice).not.toMatch(/\(\s*\(\)\s*=>/);
+    expect(slice).not.toMatch(/\}\)\(\)/);
+    expect(slice).not.toContain("as Extract");
+    expect(slice).toContain("output?.found");
+    expect(slice).not.toMatch(/\.output\./);
   });
 
   test("formatUpdatedTime is fixed-width HH:MM:SS", () => {
