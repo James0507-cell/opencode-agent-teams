@@ -554,23 +554,13 @@ export class TeamService {
         dirty = true;
       }
 
-      // Registry backfill (#47/#48): legacy removed members may never have
-      // been registered; protect their artifacts before any prune/put in
-      // this section can evict their tombstones.
-      const backfillArtifacts = current.members
-        .filter((member) => member.status === "removed")
-        .flatMap((member) => this.artifactsForMember(current, member));
-      if (backfillArtifacts.length > 0) {
-        await this.store.putRetainedArtifacts(backfillArtifacts);
-      }
-
       const retained = pruneMessages(current.messages, this.config.maxMessages);
       if (retained.length !== current.messages.length) {
         current.messages = retained;
         dirty = true;
       }
       if (pruneDeletedTasks(current)) dirty = true;
-      if (this.pruneRemovedMembers(current)) dirty = true;
+      if (await this.pruneRemovedMembers(current)) dirty = true;
 
       const verifiedMissingArtifacts: RetainedArtifact[] = [];
       const verifiedMissingRemovals: RetainedArtifact[] = [];
@@ -621,7 +611,7 @@ export class TeamService {
 
       // Prune again (#46/#48): newly tombstoned verified-missing members
       // are evictable now, so the bound holds when this put lands.
-      if (this.pruneRemovedMembers(current)) dirty = true;
+      if (await this.pruneRemovedMembers(current)) dirty = true;
       // Registry-first: persist protections/removals before the team record.
       if (verifiedMissingArtifacts.length > 0) {
         await this.store.putRetainedArtifacts(verifiedMissingArtifacts);
@@ -780,7 +770,7 @@ export class TeamService {
               member.sessionDeletePending = undefined;
               member.updatedAt = this.now();
               current.updatedAt = this.now();
-              this.pruneRemovedMembers(current);
+              await this.pruneRemovedMembers(current);
               await this.store.put(current);
             }
           });
@@ -1198,7 +1188,7 @@ export class TeamService {
             `Teammate name "${name}" is already in use, including by a removed member.`,
           );
         }
-        this.pruneRemovedMembers(current);
+        await this.pruneRemovedMembers(current);
         current.members.push(member);
         current.updatedAt = this.now();
         await this.store.put(current);
@@ -1994,7 +1984,7 @@ export class TeamService {
       if (artifacts.length > 0) {
         await this.store.putRetainedArtifacts(artifacts);
       }
-      this.pruneRemovedMembers(current);
+      await this.pruneRemovedMembers(current);
       current.updatedAt = this.now();
       await this.store.put(current);
       this.notifier.notify(current.id);
@@ -2046,7 +2036,7 @@ export class TeamService {
             member.worktree = undefined;
             member.updatedAt = this.now();
             current.updatedAt = this.now();
-            this.pruneRemovedMembers(current);
+            await this.pruneRemovedMembers(current);
             await this.store.put(current);
           }
           return this.summary(current);
@@ -2083,7 +2073,7 @@ export class TeamService {
             member.sessionDeletePending = undefined;
             member.updatedAt = this.now();
             current.updatedAt = this.now();
-            this.pruneRemovedMembers(current);
+            await this.pruneRemovedMembers(current);
             await this.store.put(current);
           }
           return this.summary(current);
@@ -2967,7 +2957,7 @@ export class TeamService {
         }
         // Prune here too (#46 review): the registry put above already
         // protects this tombstone's artifacts if the prune evicts it.
-        this.pruneRemovedMembers(team);
+        await this.pruneRemovedMembers(team);
         team.updatedAt = this.now();
         dirty = true;
       } else if (!budgetFailed) {
@@ -3179,7 +3169,7 @@ export class TeamService {
 
       // Prune again (#46/#48): newly tombstoned verified-missing members
       // are evictable now, so the bound holds when this put lands.
-      if (this.pruneRemovedMembers(current)) dirty = true;
+      if (await this.pruneRemovedMembers(current)) dirty = true;
       // Registry-first: persist protections/removals before the team record.
       if (verifiedMissingArtifacts.length > 0) {
         await this.store.putRetainedArtifacts(verifiedMissingArtifacts);
@@ -3924,14 +3914,22 @@ export class TeamService {
    * moving their names into `reservedNames` so names are never recycled.
    * The bound now applies to every non-pending tombstone (#46/#48): sweep
    * protection for a retained session/worktree lives in the retained-
-   * artifact registry (registered before the tombstone is persisted), not
-   * in the tombstone row, so evicting the row cannot orphan the artifact.
+   * artifact registry, not in the tombstone row, so evicting the row
+   * cannot orphan the artifact. The registry-first guarantee now lives
+   * in this helper (#53): the eviction set is computed first and its
+   * artifacts are registered (via `artifactsForMember`, so confirmed-
+   * deleted sessions stay unregistered) BEFORE members are filtered or
+   * names reserved — at every call site, including legacy tombstones
+   * never registered by an earlier hydrate. A registry failure throws,
+   * aborting the caller's locked section before the team-record put, so
+   * the record stays intact and the operation is retryable; when
+   * nothing evicts, no registry writes happen.
    * Tombstones still owing a session deletion (`sessionDeletePending`) are
    * never evicted — their record is retry inventory. Eviction is
    * oldest-`removedAt` first (falling back to `createdAt`, then original
    * array order for ties).
    */
-  private pruneRemovedMembers(team: TeamRecord): boolean {
+  private async pruneRemovedMembers(team: TeamRecord): Promise<boolean> {
     const evictable = team.members
       .map((member, index) => ({ member, index }))
       .filter(
@@ -3952,9 +3950,16 @@ export class TeamService {
       0,
       evictable.length - MAX_REMOVED_MEMBERS_RETAINED,
     );
-    const evictIDs = new Set(evict.map(({ member }) => member.sessionID));
+    const evictedMembers = evict.map(({ member }) => member);
+    const evictIDs = new Set(evictedMembers.map((member) => member.sessionID));
+    const evictedArtifacts = evictedMembers.flatMap((member) =>
+      this.artifactsForMember(team, member),
+    );
+    if (evictedArtifacts.length > 0) {
+      await this.store.putRetainedArtifacts(evictedArtifacts);
+    }
     const names = new Set(team.reservedNames ?? []);
-    for (const { member } of evict) {
+    for (const member of evictedMembers) {
       names.add(member.name);
       if (!member.sessionDeleted || member.worktree) {
         console.error(
