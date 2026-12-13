@@ -75,6 +75,21 @@ disposition or TTL.
   removal fails also keeps its worktree (#49 C6), and lead-missing
   cleanup reports its errors on every terminal path (#49 C7).
 
+**Amendment (#53, 2026-12-13).** The registry-first guarantee for
+tombstone eviction now lives inside `pruneRemovedMembers` itself (an
+async helper): it computes the eviction set, registers the evicted
+members' artifacts via `artifactsForMember`, and only then filters
+rows and reserves names — at every call site, including spawn's
+phase-3 commit, `removeMember`'s main and post-commit phases, the
+`session.deleted` event path, resync, and lead-missing cleanup. The
+hydrate-only backfill of legacy removed members was removed as
+redundant: non-evicted tombstones remain sweep-protected by their team
+record row, and the final record deletes in `disband`/lead-missing
+cleanup still register all removed survivors separately. A registry
+failure throws before the caller's team-record `put`, keeping the
+record intact and the operation retryable; when nothing evicts, the
+helper performs no registry writes.
+
 ## Alternatives considered
 
 - **Keep protection in the tombstone row** (the #43 approach). Rejected:
