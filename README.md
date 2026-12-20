@@ -115,6 +115,9 @@ All options are optional. Numeric values are clamped into safe ranges; invalid t
 | `defaultDelivery` | `queue` | Default `team_send` delivery. |
 | `waitTimeoutMs` | `30000` | Default `team_wait` timeout, 1–300 seconds. |
 | `maxMemberCostUsd` | `0` | Per-member cost cap in USD, 0–1,000,000. `0` disables the guard. |
+| `maxMemberTokens` | `0` | Per-member token cap (input + output + reasoning + cache read/write), 0–1,000,000,000,000. `0` disables the guard; useful when the provider reports no cost. |
+| `maxTeamCostUsd` | `0` | Team-wide cost cap in USD across every member record (removed members included), 0–1,000,000. `0` disables it. Once reached, new teammate work (spawn, sends to teammates, claims, reassignments, teammate-owned tasks) is refused with `TEAM_BUDGET_EXCEEDED`; lead coordination stays available. |
+| `maxTeamTokens` | `0` | Team-wide token cap across every member record, 0–1,000,000,000,000. `0` disables it; same admission control as `maxTeamCostUsd`. |
 | `maxSeedContextChars` | `20000` | Character cap for `team_spawn({ seed_context: true })`, 1,000–100,000. |
 | `wakeOnTaskReady` | `true` | Message a task's owner when the lead assigns/reassigns it to them, or when a completion unblocks a task they own. Task changes otherwise do not wake agents. |
 

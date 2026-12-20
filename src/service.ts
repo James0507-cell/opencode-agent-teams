@@ -45,6 +45,8 @@ import {
 import {
   TeamError,
   memberOverBudget,
+  tokenOverBudget,
+  totalTokens,
   MAX_REMOVED_MEMBERS_RETAINED,
   WAIT_TIMEOUT_MAX_MS,
   WAIT_TIMEOUT_MIN_MS,
@@ -56,6 +58,7 @@ import {
   type SendInput,
   type SpawnInput,
   type TaskStatus,
+  type TeamBudgetSummary,
   type TeamConfig,
   type TeamMember,
   type TeamMessage,
@@ -957,6 +960,7 @@ export class TeamService {
     // keeps its historical precedence (lead-only before agent errors); the
     // reservation phase below re-authorizes authoritatively under the lock.
     this.requireLead(this.actorFor(team, actorSessionID));
+    this.assertTeamAdmission(team, "spawning a teammate");
 
     // Agent validation is independent of team state and runs unlocked; the
     // team lock is no longer held across any runtime I/O in spawn (only
@@ -999,6 +1003,7 @@ export class TeamService {
       this.assertGeneration(current, expectedGeneration);
       const actor = this.actorFor(current, actorSessionID);
       this.requireLead(actor);
+      this.assertTeamAdmission(current, "spawning a teammate");
       const reserved = spawnReservationSet(team.id, current.generation);
       const occupied =
         current.members.filter((member) => member.status !== "removed").length +
@@ -1360,6 +1365,9 @@ export class TeamService {
       throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
     }
     this.assertTargetBudget(team, initialTarget.name);
+    if (initialTarget.name !== "lead") {
+      this.assertTeamAdmission(team, "sending work to a teammate");
+    }
 
     const stored = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
@@ -1370,6 +1378,9 @@ export class TeamService {
         throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
       }
       this.assertTargetBudget(current, currentTarget.name);
+      if (currentTarget.name !== "lead") {
+        this.assertTeamAdmission(current, "sending work to a teammate");
+      }
       this.assertTargetQueueSpace(current, currentTarget);
       const id = `msg-${current.nextMessageNumber}`;
       current.nextMessageNumber += 1;
@@ -1633,6 +1644,9 @@ export class TeamService {
             );
           }
           this.assertTargetBudget(current, message.to.name);
+          if (message.to.name !== "lead") {
+            this.assertTeamAdmission(current, "resending work to a teammate");
+          }
           if (message.status === "failed") {
             this.assertTargetQueueSpace(current, message.to);
             message.status = "queued";
@@ -2342,6 +2356,11 @@ export class TeamService {
           "Only the lead may create a task owned by someone else.",
         );
       }
+      // Team budget admission: creating a task owned by a teammate assigns
+      // work; the exhausted team refuses it like spawn/send.
+      if (ownerName && ownerName !== "lead") {
+        this.assertTeamAdmission(current, "assigning a task to a teammate");
+      }
       // Budget gate (#37): assignment is "receiving work", so an over-budget
       // member is refused exactly as send/resend refuse it.
       if (ownerName) this.assertTargetBudget(current, ownerName);
@@ -2684,6 +2703,14 @@ export class TeamService {
               resultPayload,
             )
           : undefined;
+      // Team budget admission: when the team cap is reached, teammates
+      // cannot claim work and the lead cannot reassign work to them.
+      if (action === "reassign" && owner && owner !== "lead") {
+        this.assertTeamAdmission(current, "reassigning a task to a teammate");
+      }
+      if (action === "claim" && !actor.isLead) {
+        this.assertTeamAdmission(current, "claiming a task");
+      }
       // Budget gate (#37): an over-budget member cannot claim work itself,
       // and cannot be reassigned work by the lead — the same refusal send
       // gives ("cannot receive more work until the cap is raised").
@@ -2697,7 +2724,7 @@ export class TeamService {
         if (claimant && this.isOverBudget(claimant)) {
           throw new TeamError(
             "MEMBER_BUDGET_EXCEEDED",
-            `Teammate "${claimant.name}" exceeded the configured cost cap and cannot receive more work until the cap is raised or the team is reset.`,
+            `Teammate "${claimant.name}" exceeded ${this.memberBudgetReason(claimant)} and cannot receive more work until the cap is raised or the team is reset.`,
           );
         }
       }
@@ -3637,7 +3664,71 @@ export class TeamService {
   }
 
   private isOverBudget(member: TeamMember): boolean {
-    return memberOverBudget(member.cost, this.config.maxMemberCostUsd);
+    return (
+      memberOverBudget(member.cost, this.config.maxMemberCostUsd) ||
+      tokenOverBudget(member.tokens, this.config.maxMemberTokens)
+    );
+  }
+
+  /**
+   * Sums the cached usage of every member record. Removed tombstones are
+   * included: their spend is still team spend, and letting a removal reset
+   * the team total would make the cap trivially evadable.
+   */
+  private teamBudgetSummary(team: TeamRecord): TeamBudgetSummary {
+    let cost = 0;
+    let tokens = 0;
+    for (const member of team.members) {
+      cost += member.cost ?? 0;
+      tokens += totalTokens(member.tokens);
+    }
+    const exceeded =
+      (this.config.maxTeamCostUsd > 0 && cost >= this.config.maxTeamCostUsd) ||
+      (this.config.maxTeamTokens > 0 && tokens >= this.config.maxTeamTokens);
+    return {
+      cost,
+      tokens,
+      maxCostUsd: this.config.maxTeamCostUsd,
+      maxTokens: this.config.maxTeamTokens,
+      exceeded,
+    };
+  }
+
+  /**
+   * Team-budget admission control. When a configured team cap is reached, new
+   * work aimed at teammates is refused; the lead can still message itself,
+   * inspect, remove, or disband so it can wind the team down. In-flight turns
+   * are not interrupted by the team cap (the per-member cap keeps its
+   * interrupt behavior).
+   */
+  private assertTeamAdmission(team: TeamRecord, action: string): void {
+    const budget = this.teamBudgetSummary(team);
+    if (!budget.exceeded) return;
+    const limit =
+      budget.maxCostUsd > 0 && budget.cost >= budget.maxCostUsd
+        ? `team cost $${budget.cost.toFixed(4)} >= $${budget.maxCostUsd.toFixed(4)}`
+        : `team tokens ${budget.tokens} >= ${budget.maxTokens}`;
+    throw new TeamError(
+      "TEAM_BUDGET_EXCEEDED",
+      `The team budget is exhausted (${limit}); ${action} is refused until the cap is raised or the team is reset. Lead coordination (messaging the lead, inspecting, removing or disbanding) remains available.`,
+      { ...budget },
+    );
+  }
+
+  /** Human-readable reason for a member's per-member budget breach. */
+  private memberBudgetReason(member: TeamMember): string {
+    if (memberOverBudget(member.cost, this.config.maxMemberCostUsd)) {
+      return `the configured cost cap ($${(member.cost ?? 0).toFixed(4)} >= $${this.config.maxMemberCostUsd.toFixed(4)})`;
+    }
+    return `the configured token cap (${totalTokens(member.tokens)} >= ${this.config.maxMemberTokens} tokens)`;
+  }
+
+  /** Cap error text for whichever per-member cap is tripped (cost first). */
+  private capErrorFor(member: TeamMember): string {
+    if (memberOverBudget(member.cost, this.config.maxMemberCostUsd)) {
+      return `Cost cap exceeded: $${(member.cost ?? 0).toFixed(4)} >= $${this.config.maxMemberCostUsd.toFixed(4)}.`;
+    }
+    return `Token cap exceeded: ${totalTokens(member.tokens)} >= ${this.config.maxMemberTokens} tokens.`;
   }
 
   /**
@@ -3658,12 +3749,12 @@ export class TeamService {
       member.budgetExceeded = true;
       changed = true;
     }
-    const capError = `Cost cap exceeded: $${(member.cost ?? 0).toFixed(4)} >= $${this.config.maxMemberCostUsd.toFixed(4)}.`;
-    // Preserve a recorded interrupt-failure suffix when the cost (and thus
-    // the cap message) changes on a later refresh.
+    const capError = this.capErrorFor(member);
+    // Preserve a recorded interrupt-failure suffix when the cost/tokens (and
+    // thus the cap message) change on a later refresh.
     let nextError = capError;
     const existingError = member.lastError;
-    if (existingError?.startsWith("Cost cap exceeded:")) {
+    if (isMemberCapError(existingError)) {
       const suffixAt = existingError.indexOf(" Interrupt failed:");
       if (suffixAt >= 0) {
         nextError = capError + existingError.slice(suffixAt);
@@ -3704,7 +3795,8 @@ export class TeamService {
             (item) => item.sessionID === sessionID,
           );
           if (
-            member?.lastError?.startsWith("Cost cap exceeded:") &&
+            member &&
+            isMemberCapError(member.lastError) &&
             !member.lastError.includes("Interrupt failed:")
           ) {
             member.lastError = `${member.lastError} Interrupt failed: ${String(error)}`;
@@ -3733,10 +3825,9 @@ export class TeamService {
     }
     if (member.budgetExceeded !== true) return false;
     const wasBudgetFailure =
-      member.status === "failed" &&
-      member.lastError?.startsWith("Cost cap exceeded:");
+      member.status === "failed" && isMemberCapError(member.lastError);
     member.budgetExceeded = undefined;
-    if (member.lastError?.startsWith("Cost cap exceeded:")) {
+    if (isMemberCapError(member.lastError)) {
       member.lastError = undefined;
     }
     if (wasBudgetFailure && member.status === "failed") {
@@ -3789,7 +3880,7 @@ export class TeamService {
     if (member && this.isOverBudget(member)) {
       throw new TeamError(
         "MEMBER_BUDGET_EXCEEDED",
-        `Teammate "${targetName}" exceeded the configured cost cap and cannot receive more work until the cap is raised or the team is reset.`,
+        `Teammate "${targetName}" exceeded ${this.memberBudgetReason(member)} and cannot receive more work until the cap is raised or the team is reset.`,
       );
     }
   }
@@ -4172,6 +4263,7 @@ export class TeamService {
         failed: team.messages.filter((message) => message.status === "failed")
           .length,
       },
+      budget: this.teamBudgetSummary(team),
       warnings: writeScopeWarnings(team),
     };
   }
@@ -4186,6 +4278,13 @@ export class TeamService {
       capacity: { running: 0, occupied: 0, limit: this.config.maxMembers },
       tasks: { total: 0, pending: 0, in_progress: 0, completed: 0 },
       messages: { queued: 0, delivered: 0, failed: 0 },
+      budget: {
+        cost: 0,
+        tokens: 0,
+        maxCostUsd: this.config.maxTeamCostUsd,
+        maxTokens: this.config.maxTeamTokens,
+        exceeded: false,
+      },
       warnings: [],
     };
   }
@@ -4327,6 +4426,15 @@ function promptID(
 
 function isTeamNotFound(error: unknown): boolean {
   return error instanceof TeamError && error.code === "TEAM_NOT_FOUND";
+}
+
+/** True for the per-member cap error texts written by enforceBudget. */
+function isMemberCapError(message: string | undefined): message is string {
+  return (
+    message !== undefined &&
+    (message.startsWith("Cost cap exceeded:") ||
+      message.startsWith("Token cap exceeded:"))
+  );
 }
 
 function throwIfAborted(signal?: AbortSignal): void {

@@ -40,6 +40,12 @@ export interface TeamConfig {
   maxMessages: number;
   /** Per-member cost cap in USD; 0 disables the guard. */
   maxMemberCostUsd: number;
+  /** Per-member token cap (sum of all usage counters); 0 disables the guard. */
+  maxMemberTokens: number;
+  /** Team-wide cost cap in USD across every member record; 0 disables. */
+  maxTeamCostUsd: number;
+  /** Team-wide token cap across every member record; 0 disables. */
+  maxTeamTokens: number;
   /** Agent used when `team_spawn` omits `agent`. */
   defaultAgent: string;
   /** Default delivery when `team_send` omits `delivery`. */
@@ -69,6 +75,26 @@ export function memberOverBudget(
   cap: number,
 ): boolean {
   return cap > 0 && (cost ?? 0) >= cap;
+}
+
+/** Total tokens a member has consumed across every usage counter. */
+export function totalTokens(tokens: TokenUsage | undefined): number {
+  if (!tokens) return 0;
+  return (
+    tokens.input +
+    tokens.output +
+    tokens.reasoning +
+    tokens.cacheRead +
+    tokens.cacheWrite
+  );
+}
+
+/** Per-member token cap test; mirrors `memberOverBudget`. */
+export function tokenOverBudget(
+  tokens: TokenUsage | undefined,
+  cap: number,
+): boolean {
+  return cap > 0 && totalTokens(tokens) >= cap;
 }
 
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
@@ -274,6 +300,19 @@ export interface UpdateTaskInput {
   result?: unknown;
 }
 
+export interface TeamBudgetSummary {
+  /** Sum of cached cost across every member record (removed included). */
+  cost: number;
+  /** Sum of cached total tokens across every member record (removed included). */
+  tokens: number;
+  /** Configured team cost cap in USD; 0 when disabled. */
+  maxCostUsd: number;
+  /** Configured team token cap; 0 when disabled. */
+  maxTokens: number;
+  /** True when a configured team cap has been reached. */
+  exceeded: boolean;
+}
+
 export interface TeamSummary {
   teamID: string;
   generation: string;
@@ -315,6 +354,7 @@ export interface TeamSummary {
     delivered: number;
     failed: number;
   };
+  budget: TeamBudgetSummary;
   warnings: Array<{
     taskA: string;
     taskB: string;

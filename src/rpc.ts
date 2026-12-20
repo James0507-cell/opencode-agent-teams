@@ -59,6 +59,14 @@ const TeamStateTaskSchema = Schema.Struct({
   blockedBy: Schema.Array(Schema.String),
 });
 
+const TeamStateBudgetSchema = Schema.Struct({
+  cost: Schema.Number,
+  tokens: Schema.Number,
+  maxCostUsd: Schema.Union([Schema.Number, Schema.Null]),
+  maxTokens: Schema.Union([Schema.Number, Schema.Null]),
+  exceeded: Schema.Boolean,
+});
+
 const TeamStateWarningSchema = Schema.Struct({
   taskA: Schema.String,
   taskB: Schema.String,
@@ -91,6 +99,7 @@ export const TeamStateSchema = Schema.Struct({
     delivered: Schema.Number,
     failed: Schema.Number,
   }),
+  budget: Schema.optionalKey(TeamStateBudgetSchema),
   warnings: Schema.Array(TeamStateWarningSchema),
   truncated: Schema.Struct({
     members: Schema.Boolean,
@@ -210,6 +219,12 @@ export interface TeamStateHandlerOptions {
   maxMembers?: number;
   /** Config `maxMemberCostUsd`, used to compute `budgetExceeded` live. */
   maxMemberCostUsd?: number;
+  /** Config `maxMemberTokens`, used to compute `budgetExceeded` live. */
+  maxMemberTokens?: number;
+  /** Config `maxTeamCostUsd`, surfaced as `budget.maxCostUsd`/`exceeded`. */
+  maxTeamCostUsd?: number;
+  /** Config `maxTeamTokens`, surfaced as `budget.maxTokens`/`exceeded`. */
+  maxTeamTokens?: number;
   /**
    * When provided, destructive RPC actions assert the same `team`
    * permissions as the model tools (session = teamID/lead session).
@@ -236,6 +251,9 @@ export function createTeamStateHandler(
       state: projectTeamState(team, {
         maxMembers: options.maxMembers,
         maxMemberCostUsd: options.maxMemberCostUsd,
+        maxMemberTokens: options.maxMemberTokens,
+        maxTeamCostUsd: options.maxTeamCostUsd,
+        maxTeamTokens: options.maxTeamTokens,
       }),
     };
   };

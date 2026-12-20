@@ -51,6 +51,9 @@ All options are optional. Invalid types fall back to defaults; numeric values ar
 | `defaultDelivery` | `"steer"` \| `"queue"` | `"queue"` | — | Default `team_send` delivery. |
 | `waitTimeoutMs` | number | `30000` | 1000–300000 | Default `team_wait` timeout. |
 | `maxMemberCostUsd` | number | `0` | 0–1,000,000 | Per-member cost cap in USD. `0` disables the guard; reaching it fails/interrupts the member and refuses new sends. |
+| `maxMemberTokens` | number | `0` | 0–1e12 | Per-member token cap (all usage counters). `0` disables it; same consequence as the cost cap, works without provider cost. |
+| `maxTeamCostUsd` | number | `0` | 0–1,000,000 | Team-wide cost cap across every member record. Once reached, new teammate work is refused with `TEAM_BUDGET_EXCEEDED` (admission control). |
+| `maxTeamTokens` | number | `0` | 0–1e12 | Team-wide token cap across every member record. Same admission control as `maxTeamCostUsd`. |
 | `maxSeedContextChars` | number | `20000` | 1000–100000 | Character cap for a `team_spawn({ seed_context: true })` parent-context excerpt. |
 | `wakeOnTaskReady` | boolean | `true` | — | Message a task's owner when the lead assigns/reassigns it to them, or when a completion unblocks a task they own. |
 
@@ -97,7 +100,7 @@ Read-only tools (`team_list`, `team_wait`, `team_message_list`, `team_task_list`
 - **Team identity:** the lead session ID is the team ID.
 - **Active members:** `maxMembers` counts non-removed members. Removed names stay reserved.
 - **Context handoff:** `team_spawn({ seed_context: true })` reads the lead's recent user/assistant text, caps it at `maxSeedContextChars`, and prepends it to the assignment as a labeled excerpt. It is text-only, not a fork; tool calls, files, snapshots, reasoning, and revert state are not copied. The excerpt is not stored in plugin storage. See [ADR 0007](adr/0007-fork-via-context-handoff.md).
-- **Budget:** `maxMemberCostUsd` caps each member. Usage updates mark a member `budgetExceeded`, fail/interrupt it, and refuse later sends. See [Usage, budgets, and structured results](11-usage-budget-and-results.md).
+- **Budget:** `maxMemberCostUsd` / `maxMemberTokens` cap each member; usage updates mark a member `budgetExceeded`, fail/interrupt it, and refuse later work. `maxTeamCostUsd` / `maxTeamTokens` cap the whole team and refuse new teammate work once exhausted; `team_list` carries `budget` and the TUI header shows it. See [Usage, budgets, and structured results](11-usage-budget-and-results.md).
 - **Removal:** `team_remove` attempts an interrupt, releases in-progress tasks, fails queued mail, and leaves the child session intact by default. Pass `delete_session: true` to delete the session.
 - **Disband:** `team_disband` attempts to interrupt every non-removed member and deletes the team record. Pass `delete_sessions: true` to delete all child sessions.
 - **Lead deletion:** deleting the lead session removes the team record. Child sessions are handled by OpenCode.

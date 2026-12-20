@@ -22,7 +22,12 @@ import {
   type TeamActionOutput,
   type TeamStateOutput,
 } from "./rpc";
-import type { TeamState, TeamStateMember, TeamStateTask } from "./state";
+import type {
+  TeamState,
+  TeamStateBudget,
+  TeamStateMember,
+  TeamStateTask,
+} from "./state";
 import { errorText, looksUnavailable } from "./tui-error";
 
 const REFRESH_MS = 2_000;
@@ -48,6 +53,25 @@ export function payloadKey(result: LoadResult): string {
     default:
       return "loading";
   }
+}
+
+/**
+ * One-line team budget label for the dialog header: cached team cost/tokens
+ * with configured caps when known, and an EXCEEDED marker when a cap is
+ * reached. Returns undefined when the payload carries no budget (older
+ * server part).
+ */
+export function budgetLabel(budget: TeamStateBudget | undefined): string | undefined {
+  if (!budget) return undefined;
+  const cost =
+    budget.maxCostUsd !== null && budget.maxCostUsd > 0
+      ? `$${budget.cost.toFixed(4)} / $${budget.maxCostUsd.toFixed(2)}`
+      : `$${budget.cost.toFixed(4)}`;
+  const tokens =
+    budget.maxTokens !== null && budget.maxTokens > 0
+      ? `${budget.tokens} / ${budget.maxTokens} tokens`
+      : `${budget.tokens} tokens`;
+  return `${cost} · ${tokens}${budget.exceeded ? " · EXCEEDED" : ""}`;
 }
 
 /** Fixed-width HH:MM:SS clock so the header never changes width. */
@@ -497,6 +521,23 @@ function TeamBody(props: {
           </text>
         </Show>
       </box>
+
+      <Show when={budgetLabel(state().budget)}>
+        {(label) => (
+          <box flexDirection="row" width="100%" gap={0}>
+            <text fg={props.theme.text.muted}>{"BUDGET  "}</text>
+            <text
+              fg={
+                state().budget?.exceeded
+                  ? props.theme.text.feedback.error.base
+                  : props.theme.text.base
+              }
+            >
+              {label()}
+            </text>
+          </box>
+        )}
+      </Show>
 
       <scrollbox
         ref={(el) => {
