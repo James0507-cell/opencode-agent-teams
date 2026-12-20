@@ -218,6 +218,66 @@ describe("OpenCode runtime adapter", () => {
     expect(calls.worktreeList[0]).toEqual({ projectID: "prj_1" });
   });
 
+  test("follows session.list cursor pagination for the inventory", async () => {
+    const { ctx, calls } = makeContext();
+    const pages = [
+      {
+        data: [
+          {
+            id: "ses_page_1",
+            parentID: "ses_parent",
+            title: "Team a: one",
+            time: { created: 10 },
+          },
+        ],
+        cursor: { previous: null, next: "cursor-2" },
+      },
+      {
+        data: [{ id: "ses_page_2", title: "Team b: two" }],
+        cursor: { previous: "cursor-1", next: null },
+      },
+    ];
+    (ctx.session as { list: unknown }).list = async (input: unknown) => {
+      calls.sessionList.push(input);
+      const cursor = (input as { cursor?: string }).cursor;
+      return cursor ? pages[1] : pages[0];
+    };
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    const entries = await runtime.listSessions?.();
+
+    expect(entries).toEqual([
+      {
+        id: "ses_page_1",
+        parentID: "ses_parent",
+        title: "Team a: one",
+        createdAt: 10,
+      },
+      { id: "ses_page_2", title: "Team b: two" },
+    ]);
+    expect(calls.sessionList).toEqual([
+      { directory: "/project" },
+      { directory: "/project", cursor: "cursor-2" },
+    ]);
+  });
+
+  test("stops session.list pagination on a repeated cursor", async () => {
+    const { ctx, calls } = makeContext();
+    (ctx.session as { list: unknown }).list = async (input: unknown) => {
+      calls.sessionList.push(input);
+      return { data: [{ id: "ses_loop" }], cursor: { next: "same-cursor" } };
+    };
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    const entries = await runtime.listSessions?.();
+
+    expect(calls.sessionList).toEqual([
+      { directory: "/project" },
+      { directory: "/project", cursor: "same-cursor" },
+    ]);
+    expect(entries?.length).toBe(2);
+  });
+
   test("reports worktree creation time from the filesystem for the sweep grace bound (#29)", async () => {
     const { ctx } = makeContext();
     const dir = await mkdtemp(join(tmpdir(), "agent-teams-wt-"));
