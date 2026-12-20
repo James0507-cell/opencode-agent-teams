@@ -106,6 +106,8 @@ const mockTheme = {
 interface Harness {
   rpcCalls: Array<{ method: RpcMethod; input: Record<string, unknown> }>;
   rpcErrors: Partial<Record<RpcMethod, unknown>>;
+  removeResult: Record<string, unknown>;
+  disbandResult: Record<string, unknown>;
   state: TeamState;
   stateImpl: () => Promise<{ found: boolean; state?: TeamState }>;
   shows: Array<() => unknown>;
@@ -124,6 +126,8 @@ async function makeHarness(state: TeamState): Promise<Harness> {
   const harness: Harness = {
     rpcCalls: [],
     rpcErrors: {},
+    removeResult: {},
+    disbandResult: { errors: [] },
     state,
     stateImpl: async () => ({ found: true, state }),
     shows: [],
@@ -159,11 +163,15 @@ async function makeHarness(state: TeamState): Promise<Harness> {
       maybeThrow("interrupt");
       return { interrupted: true };
     },
-    remove: record("remove"),
+    remove: async (input: Record<string, unknown>) => {
+      harness.rpcCalls.push({ method: "remove", input });
+      maybeThrow("remove");
+      return harness.removeResult;
+    },
     disband: async (input: Record<string, unknown>) => {
       harness.rpcCalls.push({ method: "disband", input });
       maybeThrow("disband");
-      return { errors: [] };
+      return harness.disbandResult;
     },
     send: async (input: Record<string, unknown>) => {
       harness.rpcCalls.push({ method: "send", input });
@@ -609,6 +617,91 @@ describe("TUI dialog interactions", () => {
         deleteSessions: true,
         removeWorktrees: true,
       });
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
+  test("x remove warns when cleanup failed instead of reporting success", async () => {
+    const harness = await makeHarness(makeState([member("alice")]));
+    harness.selectImpl = async () => "delete";
+    harness.removeResult = {
+      found: true,
+      errors: ["session delete: boom"],
+    };
+    const rendered = await renderLatest(harness);
+    try {
+      await rendered.waitForFrame((text) => text.includes("alice"), {
+        maxPasses: 200,
+      });
+      await rendered.mockInput.pressKey("x");
+      await waitFor(
+        () => harness.toasts.some((t) => t.message.includes("cleanup failed")),
+        "remove cleanup warning toast",
+      );
+      const toast = harness.toasts.find((t) =>
+        t.message.includes("cleanup failed"),
+      );
+      expect(toast?.variant).toBe("warning");
+      expect(toast?.message).toContain("session delete: boom");
+      expect(harness.toasts.some((t) => t.message === "Removed alice.")).toBe(
+        false,
+      );
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
+  test("d disband reports a kept team when cleanup failed", async () => {
+    const harness = await makeHarness(makeState([member("alice")]));
+    harness.selectImpl = async () => "all";
+    harness.disbandResult = {
+      found: true,
+      state: harness.state,
+      errors: ["worktree remove: dirty"],
+    };
+    const rendered = await renderLatest(harness);
+    try {
+      await rendered.waitForFrame((text) => text.includes("alice"), {
+        maxPasses: 200,
+      });
+      await rendered.mockInput.pressKey("d");
+      await waitFor(
+        () => harness.toasts.some((t) => t.message.includes("did not complete")),
+        "disband kept toast",
+      );
+      const toast = harness.toasts.find((t) =>
+        t.message.includes("did not complete"),
+      );
+      expect(toast?.variant).toBe("error");
+      expect(toast?.message).toContain("team kept");
+      expect(toast?.message).toContain("worktree remove: dirty");
+      expect(
+        harness.toasts.some((t) => t.message.startsWith("Team disbanded")),
+      ).toBe(false);
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
+  test("d disband reports success when the team record is gone", async () => {
+    const harness = await makeHarness(makeState([member("alice")]));
+    harness.selectImpl = async () => "keep";
+    harness.disbandResult = { found: false, errors: [] };
+    const rendered = await renderLatest(harness);
+    try {
+      await rendered.waitForFrame((text) => text.includes("alice"), {
+        maxPasses: 200,
+      });
+      await rendered.mockInput.pressKey("d");
+      await waitFor(
+        () => harness.toasts.some((t) => t.message === "Team disbanded."),
+        "disband success toast",
+      );
+      const toast = harness.toasts.find(
+        (t) => t.message === "Team disbanded.",
+      );
+      expect(toast?.variant).toBe("success");
     } finally {
       await rendered.dispose();
     }

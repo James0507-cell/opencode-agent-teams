@@ -354,4 +354,71 @@ describe("team control RPC handlers", () => {
       }),
     ).rejects.toBeInstanceOf(TeamError);
   });
+
+  test("control handlers forward the RPC abort signal to the service", async () => {
+    const { runtime, store, service, handlers } = setup();
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+    const controller = new AbortController();
+    controller.abort();
+    const context = { signal: controller.signal };
+
+    await expect(
+      handlers.interrupt(
+        { teamID: "ses_lead", name: "worker", generation: "gen-1" },
+        context,
+      ),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    await expect(
+      handlers.remove(
+        { teamID: "ses_lead", name: "worker", generation: "gen-1" },
+        context,
+      ),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    await expect(
+      handlers.disband({ teamID: "ses_lead", generation: "gen-1" }, context),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    await expect(
+      handlers.send(
+        { teamID: "ses_lead", to: "worker", message: "hi" },
+        context,
+      ),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+
+    // Nothing was interrupted, removed, disbanded, or messaged.
+    expect(runtime.interrupts).toEqual([]);
+    expect(runtime.removedSessions).toEqual([]);
+    const team = await store.get("ses_lead");
+    expect(team).toBeDefined();
+    expect(team?.members[0]?.status).toBe("running");
+    expect(team?.messages).toEqual([]);
+  });
+
+  test("remove surfaces session and worktree cleanup errors", async () => {
+    const { runtime, service, handlers } = setup();
+    await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    runtime.failNextRemoveSession = true;
+    runtime.failNextWorktreeRemove = true;
+
+    const result = await handlers.remove({
+      teamID: "ses_lead",
+      name: "worker",
+      generation: "gen-1",
+      deleteSession: true,
+      removeWorktree: true,
+    });
+
+    expect(result.found).toBe(true);
+    expect(result.state?.members[0]?.status).toBe("removed");
+    expect(result.errors).toHaveLength(2);
+    const joined = (result.errors ?? []).join("\n");
+    expect(joined).toContain("session delete");
+    expect(joined).toContain("worktree remove");
+    const validation =
+      await TeamActionOutputStandard["~standard"].validate(result);
+    if (validation.issues) throw new Error(JSON.stringify(validation.issues));
+  });
 });
