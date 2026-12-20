@@ -293,10 +293,10 @@ export function projectTeamState(
 
   const title = capText(team.title, TEAM_STATE_LIMITS.title);
 
-  // Team budget totals include removed tombstones (their spend is still team
-  // spend), matching the service's team_budget summary.
-  let budgetCost = 0;
-  let budgetTokens = 0;
+  // Team budget totals include usage retired from evicted tombstones (#73)
+  // and every surviving member record, matching service.teamBudgetSummary.
+  let budgetCost = team.retiredUsage?.cost ?? 0;
+  let budgetTokens = team.retiredUsage?.tokens ?? 0;
   for (const member of team.members) {
     budgetCost += member.cost ?? 0;
     budgetTokens += totalTokens(member.tokens);

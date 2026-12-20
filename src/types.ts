@@ -228,6 +228,19 @@ export interface TeamRecord {
    * within a team. Absent on records written before eviction existed.
    */
   reservedNames?: string[];
+  /**
+   * Cumulative cached usage of removed members whose tombstone rows were
+   * evicted past MAX_REMOVED_MEMBERS_RETAINED (#73). Kept on the team record
+   * so team budget totals never drop when tombstones are pruned; absent or
+   * zero on teams that never evicted a tombstone.
+   */
+  retiredUsage?: TeamUsageTotal;
+}
+
+/** Cost/token totals used for team budget accounting. */
+export interface TeamUsageTotal {
+  cost: number;
+  tokens: number;
 }
 
 /**

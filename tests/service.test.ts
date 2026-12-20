@@ -2735,6 +2735,105 @@ describe("team service", () => {
     ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
   });
 
+  test("team budget totals survive removed-member tombstone eviction (#73)", async () => {
+    // Run without a cap while generating history so spawns stay admissible;
+    // the cap is applied on a restarted service below.
+    const { runtime, store, service } = setup(3);
+    const tokens = {
+      input: 20,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    };
+    for (let index = 0; index < 60; index += 1) {
+      const member = await service.spawn("ses_lead", {
+        name: `worker-${index}`,
+        task: "Work",
+      });
+      await service.handleEvent({
+        type: "session.usage.updated",
+        data: { sessionID: member.member.sessionID, cost: 0.01, tokens },
+      });
+      await service.removeMember("ses_lead", `worker-${index}`, {
+        deleteSession: true,
+      });
+    }
+
+    // 60 removals: tombstones are capped at 50, so 10 rows were evicted and
+    // their usage moved into the team's retired total.
+    const summary = await service.list("ses_lead");
+    expect(summary.members.length).toBe(50);
+    expect(summary.budget.tokens).toBe(1_200);
+    expect(summary.budget.cost).toBeCloseTo(0.6, 6);
+    expect(summary.budget.maxTokens).toBe(0);
+    expect(summary.budget.exceeded).toBe(false);
+    const stored = await store.get("ses_lead");
+    expect(stored?.retiredUsage?.tokens).toBe(200);
+    expect(stored?.retiredUsage?.cost).toBeCloseTo(0.1, 6);
+
+    // Totals survive a restart/hydrate (no recomputation from tombstones),
+    // and the restored totals count against a cap configured afterwards.
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxTeamTokens: 1_000 },
+      now: () => 100,
+    });
+    await restarted.hydrate();
+    const after = await restarted.list("ses_lead");
+    expect(after.budget.tokens).toBe(1_200);
+    expect(after.budget.cost).toBeCloseTo(0.6, 6);
+    expect(after.budget.exceeded).toBe(true);
+    await expect(
+      restarted.spawn("ses_lead", { name: "late", task: "Late" }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+  });
+
+  test("team budget admission takes precedence when both team and member caps are exhausted (#73)", async () => {
+    const { service } = setup(3, { maxMemberTokens: 100, maxTeamTokens: 100 });
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    await service.handleEvent({
+      type: "session.usage.updated",
+      data: {
+        sessionID: worker.member.sessionID,
+        cost: 0,
+        tokens: {
+          input: 150,
+          output: 0,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
+      },
+    });
+
+    await expect(
+      service.send("ses_lead", { to: "worker", message: "more" }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+    const created = await service.createTask("ses_lead", { subject: "A" });
+    await expect(
+      service.updateTask("ses_lead", {
+        id: created.task.id,
+        generation: created.task.generation,
+        revision: created.task.revision,
+        action: "reassign",
+        owner: "worker",
+      }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+    await expect(
+      service.updateTask(worker.member.sessionID, {
+        id: created.task.id,
+        generation: created.task.generation,
+        revision: created.task.revision,
+        action: "claim",
+      }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+  });
+
   test("re-arms the budget flag from persisted cost when the cap is lowered", async () => {
     const { runtime, store } = setup();
     const first = new TeamService({

@@ -47,11 +47,12 @@ Usage merges are monotonic: stale usage events/snapshots never lower a member's 
 
 ### Team-wide caps
 
-`maxTeamCostUsd` and `maxTeamTokens` bound the **whole team**. Team totals are summed live from every member record — including removed tombstones, whose cached usage stays — so removing a member cannot reset team spend; disbanding/re-creating the team resets it with the record. There is no persisted team budget flag; `exceeded` is computed from the current totals against the configured caps.
+`maxTeamCostUsd` and `maxTeamTokens` bound the **whole team**. Team totals are the team's cumulative `retiredUsage` (cached usage of removed tombstones that were evicted once more than 50 tombstones existed) **plus** every surviving member record's cached usage — so neither removing a member nor tombstone eviction can reset team spend; disbanding/re-creating the team resets it with the record. `retiredUsage` is persisted on the team record (`{ cost, tokens }`, optional schema-v1 field), normalized on read, and included in both the service summary and the RPC/TUI state projection. There is no persisted team budget flag; `exceeded` is computed from the current totals against the configured caps.
 
 When a team cap is reached:
 
 - **New teammate work is refused** with `TEAM_BUDGET_EXCEEDED`: `team_spawn`, `team_send`/resend to teammates, teammate task claims, `reassign` to a teammate, and task creation owned by a teammate.
+- **Precedence**: when both a team cap and a target member's cap are exhausted, every work-admission path (send/resend, teammate-owned task creation, claim, reassign, spawn) reports `TEAM_BUDGET_EXCEEDED` first; `MEMBER_BUDGET_EXCEEDED` is reported when only the member is over.
 - **Lead coordination stays available**: messages to the lead, inspecting state, creating lead-owned/unowned tasks, lead claims, removing members, and disbanding.
 - **In-flight turns are not interrupted** by the team cap (admission control only); the per-member cap keeps its fail/interrupt behavior.
 - `team_list` / `team_wait` summaries carry `budget: { cost, tokens, maxCostUsd, maxTokens, exceeded }`, and the TUI header shows `BUDGET  <cost> · <tokens>` with an `EXCEEDED` marker when a cap is reached. The RPC state DTO carries the same object with nullable caps when the caller did not provide them.

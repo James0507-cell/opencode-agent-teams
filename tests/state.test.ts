@@ -384,6 +384,40 @@ describe("projectTeamState", () => {
     ).toBe(true);
   });
 
+  test("includes retired usage from evicted tombstones in team budget totals", () => {
+    const team = makeTeam();
+    team.retiredUsage = { cost: 0.1, tokens: 200 };
+    team.members = [
+      member("worker", {
+        cost: 0.25,
+        tokens: {
+          input: 100,
+          output: 0,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
+      }),
+    ];
+
+    const state = projectTeamState(team, {
+      maxTeamCostUsd: 0.35,
+      maxTeamTokens: 250,
+    });
+
+    expect(state.budget?.tokens).toBe(300);
+    expect(state.budget?.cost).toBeCloseTo(0.35, 6);
+    expect(state.budget?.maxCostUsd).toBe(0.35);
+    expect(state.budget?.maxTokens).toBe(250);
+    expect(state.budget?.exceeded).toBe(true);
+
+    // Without provided caps the totals still include retired usage.
+    const uncapped = projectTeamState(team);
+    expect(uncapped.budget?.tokens).toBe(300);
+    expect(uncapped.budget?.cost).toBeCloseTo(0.35, 6);
+    expect(uncapped.budget?.exceeded).toBe(false);
+  });
+
   test("capacity limit is optional and does not affect running count", () => {
     const team = makeTeam();
     team.members = [member("worker")];

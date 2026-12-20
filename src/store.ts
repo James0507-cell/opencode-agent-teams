@@ -6,6 +6,7 @@ import type {
   TeamMessage,
   TeamRecord,
   TeamTask,
+  TeamUsageTotal,
 } from "./types";
 
 /** Minimal storage surface shared by `ctx.storage` and tests. */
@@ -443,6 +444,7 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
       ),
     ),
   ];
+  const retiredUsage = normalizeUsageTotal(value.retiredUsage);
 
   return {
     schemaVersion: 1,
@@ -461,7 +463,30 @@ export function normalizeTeam(raw: unknown): TeamRecord | undefined {
     nextTaskNumber: taskNumber,
     nextMessageNumber: messageNumber,
     ...(reservedNames.length > 0 ? { reservedNames } : {}),
+    ...(retiredUsage ? { retiredUsage } : {}),
   };
+}
+
+/**
+ * Normalize the cumulative retired usage accumulated when removed-member
+ * tombstones are evicted (#73). Requires non-negative finite cost and tokens;
+ * an all-zero total is omitted to keep the field absent on fresh records.
+ */
+function normalizeUsageTotal(value: unknown): TeamUsageTotal | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const cost = asNumber(record.cost);
+  const tokens = asNumber(record.tokens);
+  if (
+    cost === undefined ||
+    tokens === undefined ||
+    cost < 0 ||
+    tokens < 0 ||
+    (cost === 0 && tokens === 0)
+  ) {
+    return undefined;
+  }
+  return { cost, tokens };
 }
 
 export class PluginStorageTeamStore implements TeamStore {
