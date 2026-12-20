@@ -1888,7 +1888,7 @@ export class TeamService {
       if (!target || target.status === "removed") {
         throw new TeamError("MEMBER_NOT_FOUND", `Unknown teammate "${targetName}".`);
       }
-      if (interrupted || target.status === "starting") {
+      if (interrupted) {
         target.status = "inactive";
         target.updatedAt = this.now();
         if (target.lastError) target.lastError = undefined;
@@ -3187,92 +3187,94 @@ export class TeamService {
   }
 
   async watch(ctx: Plugin.Context, signal: AbortSignal): Promise<void> {
+    type WatchedEvent = {
+      type: string;
+      created?: number;
+      data?: {
+        sessionID?: string;
+        status?: { type?: string } | undefined;
+        error?: { message?: string } | undefined;
+        cost?: number;
+        tokens?: {
+          input: number;
+          output: number;
+          reasoning: number;
+          cacheRead?: number;
+          cacheWrite?: number;
+          cache?: { read?: number; write?: number };
+        };
+      };
+      durable?: { seq?: number };
+    };
     let backoff = this.reconnectDelayMs;
-    let connected = false;
 
     while (!signal.aborted) {
-      try {
-        const queue: Array<{
-          type: string;
-          created?: number;
-          data?: {
-            sessionID?: string;
-            status?: { type?: string } | undefined;
-            error?: { message?: string } | undefined;
-            cost?: number;
-            tokens?: {
-              input: number;
-              output: number;
-              reasoning: number;
-              cacheRead?: number;
-              cacheWrite?: number;
-              cache?: { read?: number; write?: number };
-            };
-          };
-          durable?: { seq?: number };
-        }> = [];
-        let draining: Promise<void> | undefined;
-        // Dropped/failed events while the stream stays connected (#35): mark
-        // the connection dirty and resync once the queue has drained, instead
-        // of waiting for the subscription to end (which may never happen).
-        let resyncPending = false;
-        let resyncRunning = false;
-        const scheduleResync = (): void => {
-          if (resyncRunning || signal.aborted) {
-            resyncPending = true;
-            return;
-          }
-          resyncRunning = true;
-          resyncPending = false;
-          void this.resync(signal)
-            .catch((error) => {
-              console.error("[agent-teams] event-stream resync failed", error);
-            })
-            .finally(() => {
-              resyncRunning = false;
-              if (resyncPending && !signal.aborted) scheduleResync();
-            });
-        };
-
-        const startDrain = (): void => {
-          if (draining) return;
-          draining = (async () => {
-            while (queue.length > 0 && !signal.aborted) {
-              const next = queue.shift()!;
-              try {
-                await this.handleEvent(next);
-              } catch (error) {
-                resyncPending = true;
-                console.error("[agent-teams] event handling failed", error);
-              }
-            }
-          })().finally(() => {
-            draining = undefined;
-            if (queue.length > 0 && !signal.aborted) {
-              startDrain();
-            } else if (resyncPending && !signal.aborted) {
-              scheduleResync();
-            }
+      const queue: WatchedEvent[] = [];
+      let draining: Promise<void> | undefined;
+      // Dropped/failed events while the stream stays connected (#35): mark
+      // the connection dirty and resync once the queue has drained, instead
+      // of waiting for the subscription to end (which may never happen).
+      let resyncPending = false;
+      let resyncRunning = false;
+      const scheduleResync = (): void => {
+        if (resyncRunning || signal.aborted) {
+          resyncPending = true;
+          return;
+        }
+        resyncRunning = true;
+        resyncPending = false;
+        void this.resync(signal)
+          .catch((error) => {
+            console.error("[agent-teams] event-stream resync failed", error);
+          })
+          .finally(() => {
+            resyncRunning = false;
+            if (resyncPending && !signal.aborted) scheduleResync();
           });
-        };
+      };
 
-        const enqueue = (event: (typeof queue)[number]): void => {
-          if (queue.length >= 1_000) {
-            const ephemeral = queue.findIndex(
-              (item) => item.durable === undefined,
-            );
-            if (ephemeral >= 0) queue.splice(ephemeral, 1);
-            else queue.shift();
-            resyncPending = true;
-            console.error(
-              "[agent-teams] event backlog overflow; dropped oldest event",
-            );
+      const startDrain = (): void => {
+        if (draining) return;
+        draining = (async () => {
+          while (queue.length > 0 && !signal.aborted) {
+            const next = queue.shift()!;
+            try {
+              await this.handleEvent(next);
+            } catch (error) {
+              resyncPending = true;
+              console.error("[agent-teams] event handling failed", error);
+            }
           }
-          queue.push(event);
-          startDrain();
-        };
+        })().finally(() => {
+          draining = undefined;
+          if (queue.length > 0 && !signal.aborted) {
+            startDrain();
+          } else if (resyncPending && !signal.aborted) {
+            scheduleResync();
+          }
+        });
+      };
 
-        for await (const event of ctx.event.subscribe({
+      const enqueue = (event: WatchedEvent): void => {
+        if (queue.length >= 1_000) {
+          const ephemeral = queue.findIndex(
+            (item) => item.durable === undefined,
+          );
+          if (ephemeral >= 0) queue.splice(ephemeral, 1);
+          else queue.shift();
+          resyncPending = true;
+          console.error(
+            "[agent-teams] event backlog overflow; dropped oldest event",
+          );
+        }
+        queue.push(event);
+        startDrain();
+      };
+
+      let failure: { error: unknown } | undefined;
+      let subscription: AsyncIterator<WatchedEvent> | undefined;
+      try {
+        subscription = ctx.event.subscribe({
           types: [
             "session.idle",
             "session.status",
@@ -3284,53 +3286,57 @@ export class TeamService {
             "session.usage.updated",
           ],
           signal,
-        })) {
-          if (signal.aborted) break;
-          connected = true;
-          backoff = this.reconnectDelayMs;
-          enqueue(
-            event as {
-              type: string;
-              created?: number;
-              data?: {
-                sessionID?: string;
-                status?: { type?: string } | undefined;
-                error?: { message?: string } | undefined;
-                cost?: number;
-                tokens?: {
-                  input: number;
-                  output: number;
-                  reasoning: number;
-                  cacheRead?: number;
-                  cacheWrite?: number;
-                  cache?: { read?: number; write?: number };
-                };
-              };
-              durable?: { seq?: number };
-            },
-          );
-        }
-
-        while (queue.length > 0 && !signal.aborted) {
-          startDrain();
-          await draining;
-        }
-        if (signal.aborted) return;
-        console.error("[agent-teams] event subscription ended; reconnecting");
+        })[Symbol.asyncIterator]() as AsyncIterator<WatchedEvent>;
       } catch (error) {
         if (signal.aborted) return;
-        console.error(
-          "[agent-teams] event subscription failed; reconnecting",
-          error,
-        );
+        failure = { error };
       }
 
-      if (connected) {
-        try {
-          await this.resync(signal);
-        } catch (error) {
-          console.error("[agent-teams] event-stream resync failed", error);
+      if (subscription) {
+        const iterator = subscription;
+        const pump = (async () => {
+          try {
+            for (;;) {
+              if (signal.aborted) return;
+              const step = await iterator.next();
+              if (step.done) return;
+              backoff = this.reconnectDelayMs;
+              enqueue(step.value);
+            }
+          } catch (error) {
+            if (!signal.aborted) failure = { error };
+          }
+        })();
+
+        // Let the subscription's first next() register it with the host, then
+        // reconcile. This closes the reconnect gap: a status change emitted
+        // while no subscription was active (stream teardown, the backoff
+        // delay, or re-subscribe) has no event to replay, so resync is the
+        // only way to observe it. Running resync after every (re)subscribe —
+        // not only after a stream ends — repairs state missed during the gap.
+        await delay(0, signal);
+        if (!signal.aborted) {
+          try {
+            await this.resync(signal);
+          } catch (error) {
+            console.error("[agent-teams] event-stream resync failed", error);
+          }
         }
+        await pump;
+      }
+
+      while (queue.length > 0 && !signal.aborted) {
+        startDrain();
+        await draining;
+      }
+      if (signal.aborted) return;
+      if (failure) {
+        console.error(
+          "[agent-teams] event subscription failed; reconnecting",
+          failure.error,
+        );
+      } else {
+        console.error("[agent-teams] event subscription ended; reconnecting");
       }
 
       await delay(backoff, signal);
@@ -3561,13 +3567,15 @@ export class TeamService {
     if (busy) {
       const busyAt = session.time?.busy;
       if (
-        member.status === "failed" &&
+        (member.status === "failed" || member.status === "inactive") &&
         busyAt !== undefined &&
         busyAt < member.updatedAt
       ) {
-        // The busy evidence predates the recorded failure (#35): a stale
-        // session snapshot must not regress `failed` back to `running`.
-        // A genuinely new turn has a busy timestamp at/after the failure.
+        // The busy evidence predates a recorded failure (#35) or a
+        // non-event status transition (for example a successful interrupt
+        // that stored `inactive`): a stale session snapshot must not
+        // regress either back to `running`. A genuinely new turn has a
+        // busy timestamp at/after the recorded transition.
       } else {
         if (member.status !== "running") {
           member.status = "running";

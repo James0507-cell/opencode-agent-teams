@@ -1713,6 +1713,115 @@ describe("team service", () => {
     }
   });
 
+  test("reconnect resyncs state that changed while the event stream was disconnected", async () => {
+    const { runtime, store } = setup();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 100,
+      reconnectDelayMs: 40,
+    });
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    const child = worker.member.sessionID;
+
+    let attempts = 0;
+    const ctx = {
+      event: {
+        subscribe: async function* (options: { signal?: AbortSignal }) {
+          attempts += 1;
+          if (attempts === 1) {
+            yield {
+              type: "session.status",
+              created: 1,
+              data: { sessionID: child, status: { type: "busy" } },
+            };
+            throw new Error("simulated stream failure");
+          }
+          // Re-subscribed, but no further events are emitted.
+          await new Promise<void>((resolve) => {
+            if (options.signal?.aborted) return resolve();
+            options.signal?.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+        },
+      },
+    };
+
+    const abort = new AbortController();
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    const watching = service.watch(ctx as any, abort.signal);
+    try {
+      for (let index = 0; index < 100 && attempts < 1; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      // The first stream has failed and the watcher is in its backoff delay
+      // (40 ms): the teammate finishes while nothing is subscribed.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      runtime.sessions.get(child)!.time = { busy: 50, idle: 90 };
+      runtime.sessions.get(child)!.outcome = "succeeded";
+
+      for (let index = 0; index < 200; index += 1) {
+        const team = await store.get("ses_lead");
+        if (attempts >= 2 && team?.members[0]?.status === "inactive") break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+
+      const team = await store.get("ses_lead");
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      expect(team?.members[0]?.status).toBe("inactive");
+    } finally {
+      abort.abort();
+      await watching;
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("resync does not regress a just-interrupted member from a stale busy snapshot", async () => {
+    const { runtime, store, service } = setup();
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    const child = worker.member.sessionID;
+    runtime.sessions.get(child)!.time = { busy: 50, idle: undefined };
+
+    let releaseGet!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGet = resolve;
+    });
+    const originalGet = runtime.getSession.bind(runtime);
+    let gated = false;
+    runtime.getSession = async (id: string) => {
+      if (id === child && !gated) {
+        gated = true;
+        const snapshot = await originalGet(id);
+        await gate;
+        return snapshot;
+      }
+      return originalGet(id);
+    };
+
+    const resyncing = service.resync();
+    for (let index = 0; index < 100 && !gated; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(gated).toBe(true);
+
+    const interrupted = await service.interrupt("ses_lead", "worker");
+    expect(interrupted.interrupted).toBe(true);
+    expect(interrupted.member.status).toBe("inactive");
+
+    releaseGet();
+    await resyncing;
+    const team = await store.get("ses_lead");
+    expect(team?.members[0]?.status).toBe("inactive");
+  });
+
   test("list and task-list reads do not create a team", async () => {
     const { store, service } = setup();
     const summary = await service.list("ses_lead");
@@ -1843,6 +1952,39 @@ describe("team service", () => {
     const result = await service.interrupt("ses_lead", "reviewer");
     expect(result.interrupted).toBe(false);
     expect(result.member.status).toBe("running");
+  });
+
+  test("a no-op interrupt on a starting member leaves it starting and runnable", async () => {
+    const { runtime, store, service } = setup();
+    runtime.interruptResult = false;
+    let releasePrompt!: () => void;
+    runtime.promptGate = new Promise<void>((resolve) => {
+      releasePrompt = resolve;
+    });
+    const spawning = service.spawn("ses_lead", { name: "worker", task: "Work" });
+    try {
+      for (let index = 0; index < 100; index += 1) {
+        const team = await store.get("ses_lead");
+        if (runtime.promptStarted > 0 && team?.members[0]?.status === "starting") {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      expect(runtime.promptStarted).toBeGreaterThan(0);
+      const stored = await store.get("ses_lead");
+      expect(stored?.members[0]?.status).toBe("starting");
+
+      const result = await service.interrupt("ses_lead", "worker");
+      expect(result.interrupted).toBe(false);
+      expect(result.member.status).toBe("starting");
+      expect(waitSatisfied(stored!, "member_idle", "worker", undefined)).toBe(
+        false,
+      );
+    } finally {
+      releasePrompt();
+    }
+    const spawned = await spawning;
+    expect(spawned.member.status).toBe("running");
   });
 
   test("removal attempts interrupt even when the cached status is inactive", async () => {
