@@ -713,6 +713,13 @@ describe("team tools", () => {
     expect(waited.team.members[0].status).toBe("inactive");
   });
 
+  test("team_wait rejects a non-number timeout_ms instead of using the default", async () => {
+    const { call } = setup();
+    const waited = parse(await call("team_wait", { timeout_ms: "5000" }));
+    expect(waited.ok).toBe(false);
+    expect(waited.error.code).toBe("INVALID_ARGUMENT");
+  });
+
   test("disbands through the tool and interrupts active members", async () => {
     const { runtime, store, permissions, call } = setup();
     const spawned = parse(

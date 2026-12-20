@@ -551,8 +551,10 @@ export function registerTeamTools(
         const result = await service.wait(
           context.sessionID,
           {
-            timeoutMs:
-              typeof input.timeout_ms === "number" ? input.timeout_ms : undefined,
+            // Passed through raw so service.wait's optionalInteger rejects
+            // wrong types with INVALID_ARGUMENT instead of silently falling
+            // back to the configured default timeout.
+            timeoutMs: input.timeout_ms,
             until: input.until,
             member: input.member,
             taskId: input.task_id,

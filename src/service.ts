@@ -2781,73 +2781,82 @@ export class TeamService {
     task: TeamTask,
   ): Promise<string[]> {
     if (!this.config.wakeOnTaskReady) return [];
-    const targets = new Map<string, string[]>();
-    const addTarget = (name: string, message: string): void => {
-      const existing = targets.get(name);
-      if (existing) existing.push(message);
-      else targets.set(name, [message]);
-    };
-    const assignedMessage = (t: TeamTask) =>
-      `Task "${t.id}" (${t.subject}) was assigned to you at revision ${t.revision}. Run team_task_get for details, do the work, then complete it with team_task_update.`;
-    if (
-      action === "reassign" &&
-      task.owner &&
-      task.owner.name !== "lead" &&
-      task.status === "in_progress"
-    ) {
-      addTarget(task.owner.name, assignedMessage(task));
-    }
-    if (action === "create" && task.owner && task.owner.name !== "lead") {
-      // A newly created owned task wakes its owner only when already ready;
-      // a blocked pre-assignment wakes on unblock (complete branch below).
-      const current = await this.store.get(teamID);
-      const stored = current?.tasks.find((t) => t.id === task.id);
+    const notified: string[] = [];
+    try {
+      const targets = new Map<string, string[]>();
+      const addTarget = (name: string, message: string): void => {
+        const existing = targets.get(name);
+        if (existing) existing.push(message);
+        else targets.set(name, [message]);
+      };
+      const assignedMessage = (t: TeamTask) =>
+        `Task "${t.id}" (${t.subject}) was assigned to you at revision ${t.revision}. Run team_task_get for details, do the work, then complete it with team_task_update.`;
       if (
-        current &&
-        stored &&
-        stored.status === "pending" &&
-        stored.owner?.sessionID === task.owner.sessionID &&
-        dependenciesSatisfied(stored, current.tasks)
+        action === "reassign" &&
+        task.owner &&
+        task.owner.name !== "lead" &&
+        task.status === "in_progress"
       ) {
-        addTarget(task.owner.name, assignedMessage(stored));
+        addTarget(task.owner.name, assignedMessage(task));
       }
-    }
-    if (action === "complete") {
-      const current = await this.store.get(teamID);
-      if (current) {
-        for (const dependent of current.tasks) {
-          if (
-            dependent.blockedBy.includes(task.id) &&
-            dependent.owner &&
-            dependent.owner.name !== "lead" &&
-            dependent.status === "pending" &&
-            dependenciesSatisfied(dependent, current.tasks)
-          ) {
-            addTarget(
-              dependent.owner.name,
-              `Task "${dependent.id}" (${dependent.subject}) is now ready: its blockers are complete. Run team_task_get for details, then claim/complete it with team_task_update.`,
-            );
+      if (action === "create" && task.owner && task.owner.name !== "lead") {
+        // A newly created owned task wakes its owner only when already ready;
+        // a blocked pre-assignment wakes on unblock (complete branch below).
+        const current = await this.store.get(teamID);
+        const stored = current?.tasks.find((t) => t.id === task.id);
+        if (
+          current &&
+          stored &&
+          stored.status === "pending" &&
+          stored.owner?.sessionID === task.owner.sessionID &&
+          dependenciesSatisfied(stored, current.tasks)
+        ) {
+          addTarget(task.owner.name, assignedMessage(stored));
+        }
+      }
+      if (action === "complete") {
+        const current = await this.store.get(teamID);
+        if (current) {
+          for (const dependent of current.tasks) {
+            if (
+              dependent.blockedBy.includes(task.id) &&
+              dependent.owner &&
+              dependent.owner.name !== "lead" &&
+              dependent.status === "pending" &&
+              dependenciesSatisfied(dependent, current.tasks)
+            ) {
+              addTarget(
+                dependent.owner.name,
+                `Task "${dependent.id}" (${dependent.subject}) is now ready: its blockers are complete. Run team_task_get for details, then claim/complete it with team_task_update.`,
+              );
+            }
           }
         }
       }
-    }
-    // A member that just acted (e.g. completed the blocker) already has
-    // the board in hand; team_send also rejects self-messages.
-    const actorName = (await this.store.get(teamID))?.members.find(
-      (m) => m.sessionID === actorSessionID,
-    )?.name;
-    const notified: string[] = [];
-    for (const [name, messages] of targets) {
-      if (actorName === name) continue;
-      try {
-        await this.send(actorSessionID, {
-          to: name,
-          message: messages.join("\n\n"),
-        });
-        notified.push(name);
-      } catch (error) {
-        console.error(`[agent-teams] could not notify ${name} about task ${task.id}`, error);
+      // A member that just acted (e.g. completed the blocker) already has
+      // the board in hand; team_send also rejects self-messages.
+      const actorName = (await this.store.get(teamID))?.members.find(
+        (m) => m.sessionID === actorSessionID,
+      )?.name;
+      for (const [name, messages] of targets) {
+        if (actorName === name) continue;
+        try {
+          await this.send(actorSessionID, {
+            to: name,
+            message: messages.join("\n\n"),
+          });
+          notified.push(name);
+        } catch (error) {
+          console.error(`[agent-teams] could not notify ${name} about task ${task.id}`, error);
+        }
       }
+    } catch (error) {
+      // The task mutation already committed and must not be reported as
+      // failed because a wake-up lookup read failed.
+      console.error(
+        `[agent-teams] could not resolve task ${task.id} owner notifications`,
+        error,
+      );
     }
     return notified;
   }
@@ -4340,10 +4349,47 @@ function stableHash(value: string): string {
 }
 
 function parseJsonText(text: string): unknown | undefined {
-  const candidates = [text.trim()];
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const fences: Array<{ language: string; body: string; raw: string }> = [];
+  // Collect every fenced block (not just the first): a reply may include an
+  // illustrative code block before the actual ```json result. A language tag
+  // is only recognized as a "json" prefix or a bare first line (e.g. "ts"),
+  // so an inline unlabeled value fence such as ```true``` or ```42``` stays
+  // a value candidate instead of being mistaken for a language tag.
+  for (const match of text.matchAll(/```([\s\S]*?)```/g)) {
+    const raw = (match[1] ?? "").trim();
+    if (!raw) continue;
+    const inlineJson = /^json\b\s*([\s\S]+)$/i.exec(raw);
+    if (inlineJson) {
+      fences.push({
+        language: "json",
+        body: inlineJson[1]!.trim(),
+        raw,
+      });
+      continue;
+    }
+    const newline = raw.indexOf("\n");
+    if (newline >= 0) {
+      const firstLine = raw.slice(0, newline).trim();
+      const rest = raw.slice(newline + 1).trim();
+      if (rest && /^[A-Za-z][A-Za-z0-9_+.-]*$/.test(firstLine)) {
+        fences.push({ language: firstLine.toLowerCase(), body: rest, raw });
+        continue;
+      }
+    }
+    fences.push({ language: "", body: raw, raw });
+  }
+  // Candidate order: JSON-labelled blocks first, then the raw and stripped
+  // bodies of the other fences, then the whole reply text.
+  const candidates: string[] = [];
+  for (const fence of fences) {
+    if (fence.language === "json") candidates.push(fence.body);
+  }
+  for (const fence of fences) {
+    if (fence.language !== "json") candidates.push(fence.raw, fence.body);
+  }
+  candidates.push(text.trim());
   for (const candidate of candidates) {
+    if (!candidate) continue;
     try {
       return JSON.parse(candidate);
     } catch {
