@@ -145,6 +145,7 @@ const TeamActionOutputSchema = Schema.Struct({
   messageID: Schema.optionalKey(Schema.String),
   deletedSessions: Schema.optionalKey(Schema.Array(Schema.String)),
   errors: Schema.optionalKey(Schema.Array(Schema.String)),
+  worktreeRemoved: Schema.optionalKey(Schema.String),
 });
 
 export type TeamMemberActionInput = typeof TeamMemberActionInputSchema.Type;
@@ -247,6 +248,16 @@ export type TeamRpcService = Pick<
 >;
 
 /**
+ * The slice of the RPC call context the control handlers need. The host
+ * passes `{ signal, error }` as the handler's second argument; `signal`
+ * must be forwarded to the service so an aborted RPC call stops cleanup
+ * and leaves the team record retryable.
+ */
+export interface TeamRpcCallContext {
+  readonly signal?: AbortSignal;
+}
+
+/**
  * Server-side handlers for the TUI controls.
  *
  * Trust model: the RPC host exposes no caller identity (handlers receive
@@ -265,10 +276,22 @@ export function createTeamRpcHandlers(
   options: TeamStateHandlerOptions = {},
 ): {
   state: (input: TeamStateInput) => Promise<TeamStateOutput>;
-  interrupt: (input: TeamMemberActionInput) => Promise<TeamActionOutput>;
-  remove: (input: TeamRemoveInput) => Promise<TeamActionOutput>;
-  disband: (input: TeamDisbandInput) => Promise<TeamActionOutput>;
-  send: (input: TeamSendInput) => Promise<TeamActionOutput>;
+  interrupt: (
+    input: TeamMemberActionInput,
+    context?: TeamRpcCallContext,
+  ) => Promise<TeamActionOutput>;
+  remove: (
+    input: TeamRemoveInput,
+    context?: TeamRpcCallContext,
+  ) => Promise<TeamActionOutput>;
+  disband: (
+    input: TeamDisbandInput,
+    context?: TeamRpcCallContext,
+  ) => Promise<TeamActionOutput>;
+  send: (
+    input: TeamSendInput,
+    context?: TeamRpcCallContext,
+  ) => Promise<TeamActionOutput>;
 } {
   const state = createTeamStateHandler(store, options);
   const current = (teamID: string) => state({ teamID });
@@ -289,7 +312,7 @@ export function createTeamRpcHandlers(
 
   return {
     state,
-    async interrupt(input) {
+    async interrupt(input, context) {
       await assertTeamPermission(input.teamID, "interrupt", {
         target: input.name,
         generation: input.generation,
@@ -297,7 +320,7 @@ export function createTeamRpcHandlers(
       const result = await service.interrupt(
         input.teamID,
         input.name,
-        undefined,
+        context?.signal,
         input.generation,
       );
       return {
@@ -305,15 +328,16 @@ export function createTeamRpcHandlers(
         interrupted: result.interrupted,
       };
     },
-    async remove(input) {
+    async remove(input, context) {
       await assertTeamPermission(input.teamID, "remove", {
         name: input.name,
         deleteSession: input.deleteSession === true,
         removeWorktree: input.removeWorktree === true,
         generation: input.generation,
       });
-      await service.removeMember(input.teamID, input.name, {
+      const result = await service.removeMember(input.teamID, input.name, {
         generation: input.generation,
+        ...(context?.signal ? { signal: context.signal } : {}),
         ...(input.deleteSession !== undefined
           ? { deleteSession: input.deleteSession }
           : {}),
@@ -321,9 +345,29 @@ export function createTeamRpcHandlers(
           ? { removeWorktree: input.removeWorktree }
           : {}),
       });
-      return current(input.teamID);
+      // removeMember reports partial cleanup failures (session delete,
+      // worktree remove, interrupt) in its result; surface them so the TUI
+      // does not report a clean removal that left cleanup owed.
+      const errors = [
+        result.interruptError
+          ? `interrupt: ${result.interruptError}`
+          : undefined,
+        result.sessionDeleteError
+          ? `session delete: ${result.sessionDeleteError}`
+          : undefined,
+        result.worktreeRemoveError
+          ? `worktree remove: ${result.worktreeRemoveError}`
+          : undefined,
+      ].filter((error): error is string => error !== undefined);
+      return {
+        ...(await current(input.teamID)),
+        ...(errors.length > 0 ? { errors } : {}),
+        ...(result.worktreeRemoved
+          ? { worktreeRemoved: result.worktreeRemoved }
+          : {}),
+      };
     },
-    async disband(input) {
+    async disband(input, context) {
       await assertTeamPermission(input.teamID, "disband", {
         deleteSessions: input.deleteSessions === true,
         removeWorktrees: input.removeWorktrees === true,
@@ -331,6 +375,7 @@ export function createTeamRpcHandlers(
       });
       const result = await service.disband(input.teamID, {
         generation: input.generation,
+        ...(context?.signal ? { signal: context.signal } : {}),
         ...(input.deleteSessions !== undefined
           ? { deleteSessions: input.deleteSessions }
           : {}),
@@ -344,14 +389,18 @@ export function createTeamRpcHandlers(
         errors: result.errors,
       };
     },
-    async send(input) {
+    async send(input, context) {
       await assertTeamPermission(input.teamID, "send", {
         target: input.to,
       });
-      const result = await service.send(input.teamID, {
-        to: input.to,
-        message: input.message,
-      });
+      const result = await service.send(
+        input.teamID,
+        {
+          to: input.to,
+          message: input.message,
+        },
+        context?.signal,
+      );
       return {
         ...(await current(input.teamID)),
         messageID: result.messageID,

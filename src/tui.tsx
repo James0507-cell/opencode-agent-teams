@@ -907,12 +907,23 @@ function TeamDialog(props: {
           options,
         });
         if (!choice) return;
-        await props.actions.remove(props.sessionID, member.name, team.generation, {
-          deleteSession: choice === "delete" || choice === "deleteWorktree",
-          removeWorktree:
-            choice === "removeWorktree" || choice === "deleteWorktree",
-        });
-        toast(`Removed ${member.name}.`, "success");
+        const output = await props.actions.remove(
+          props.sessionID,
+          member.name,
+          team.generation,
+          {
+            deleteSession: choice === "delete" || choice === "deleteWorktree",
+            removeWorktree:
+              choice === "removeWorktree" || choice === "deleteWorktree",
+          },
+        );
+        const errors = output.errors ?? [];
+        toast(
+          errors.length > 0
+            ? `Removed ${member.name}, but cleanup failed: ${errors.join("; ")}`
+            : `Removed ${member.name}.`,
+          errors.length > 0 ? "warning" : "success",
+        );
       } finally {
         if (!suppressReopen) props.reopen();
       }
@@ -989,12 +1000,25 @@ function TeamDialog(props: {
           },
         );
         const errors = output.errors ?? [];
-        toast(
-          errors.length > 0
-            ? `Team disbanded with ${errors.length} cleanup error(s).`
-            : "Team disbanded.",
-          errors.length > 0 ? "warning" : "success",
-        );
+        // A cleanup failure makes service.disband keep the team record; the
+        // response then still carries found/state. Report that honestly
+        // instead of claiming the team was disbanded.
+        const kept = output.found === true || output.state !== undefined;
+        if (kept) {
+          toast(
+            errors.length > 0
+              ? `Disband did not complete; team kept: ${errors.join("; ")}`
+              : "Disband did not complete; team kept.",
+            "error",
+          );
+        } else {
+          toast(
+            errors.length > 0
+              ? `Team disbanded with ${errors.length} error(s): ${errors.join("; ")}`
+              : "Team disbanded.",
+            errors.length > 0 ? "warning" : "success",
+          );
+        }
       } finally {
         if (!suppressReopen) props.reopen();
       }

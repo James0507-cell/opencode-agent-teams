@@ -15,13 +15,14 @@ The plugin now ships three parts from one package:
 ```ts
 state({ teamID }): { found: boolean; state?: TeamState }
 interrupt({ teamID, name, generation }): { found, state?, interrupted? }
-remove({ teamID, name, generation, deleteSession?, removeWorktree? }): { found, state? }
+remove({ teamID, name, generation, deleteSession?, removeWorktree? }): { found, state?, errors?, worktreeRemoved? }
 disband({ teamID, generation, deleteSessions?, removeWorktrees? }): { found, state?, deletedSessions?, errors? }
 send({ teamID, to, message }): { found, state?, messageID? }
 ```
 
 - `teamID` is the lead session ID.
 - `found: false` is a normal result for reads and after disband; the RPC never creates a team.
+- Control handlers receive the RPC call context (`{ signal }`) and forward the signal to the service; an aborted `interrupt`/`remove`/`disband`/`send` stops at the service's abort checks and leaves cleanup retryable. `remove` returns a bounded `errors` list for partial cleanup failures (interrupt, session delete, worktree remove) and `worktreeRemoved` when a requested worktree removal succeeded. A `disband` that fails cleanup keeps the team record, so its response still has `found: true` plus `errors`; the TUI reports that as "Disband did not complete; team kept".
 - The DTO has `schemaVersion: 1`, bounded members (50, active first), tasks (100, active first), warnings (20), truncated descriptions/subjects (160 chars), and no message bodies or task descriptions.
 - Input/output use Standard Schemas derived from Effect Schema; the server validates both.
 - `state` is read-only. The action methods wrap the same `TeamService` operations as the model tools and, when a permission handler is injected (production wiring passes the host permission service), assert the same `team` resources (`interrupt`/`remove`/`disband`/`send`) against the lead session before acting — configured deny/ask policies therefore gate RPC like tools. The RPC host exposes no caller identity, however: `teamID` is the lead session ID and is broadcast in summaries, so under the default allow policy anyone with server access who knows a `teamID` can act as lead. Treat server access as the authorization boundary; the TUI confirmations are a UI safeguard, not authentication.

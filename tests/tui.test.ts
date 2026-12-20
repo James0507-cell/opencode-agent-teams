@@ -27,6 +27,18 @@ describe("TUI part", () => {
     expect(errorText("plain")).toBe("plain");
     expect(looksUnavailable("rpc.unavailable: no server")).toBe(true);
     expect(looksUnavailable("boom")).toBe(false);
+    // Digits inside identifiers are not an HTTP 404.
+    expect(looksUnavailable('Team "ses_404abc" could not be read.')).toBe(
+      false,
+    );
+    expect(looksUnavailable("task-404 is not ready")).toBe(false);
+    // Explicit transport 404 wording still counts.
+    expect(looksUnavailable("HTTP 404")).toBe(true);
+    expect(looksUnavailable("HTTP/1.1 404")).toBe(true);
+    expect(looksUnavailable("status: 404")).toBe(true);
+    expect(looksUnavailable("status code 404")).toBe(true);
+    expect(looksUnavailable("status code: 404")).toBe(true);
+    expect(looksUnavailable("404 not found")).toBe(true);
   });
 
   test("payloadKey identifies unchanged polls so the dialog does not repaint", () => {

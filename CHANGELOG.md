@@ -38,6 +38,8 @@ All notable changes to this project are documented here.
 - `team_wait` timeout recovery guidance: the tool description, lead skill, and teammate prompts now direct a timed-out predicate wait to board inspection (find the incomplete task/owner — often a finished artifact whose task was never completed), owner nudges via `team_send`, lead completion/reassignment, or synthesis from artifacts; teammates are told to complete or release claimed tasks before ending their turn.
 - TUI dialog refresh flicker: polls returning an unchanged payload no longer re-render (payload dedupe via `payloadKey`), the `refreshing…` header toggle is gone, and the header clock is fixed-width `HH:MM:SS` advancing only on payload change. Idle dialogs are now pixel-stable across polls.
 
+- RPC/TUI control honesty and abort handling (#60): control handlers forward the RPC call AbortSignal to the service so an aborted `interrupt`/`remove`/`disband`/`send` stops instead of continuing destructive work; `remove` returns cleanup `errors` (interrupt, session delete, worktree remove) and any `worktreeRemoved` path, and the TUI warns instead of toasting unconditional success; a disband that keeps the team record after cleanup failure is reported as "Disband did not complete; team kept" rather than "Team disbanded"; `looksUnavailable` matches only explicit HTTP/status-404 wording, not digits inside identifiers.
+
 ## [0.4.0] — 2026-12-09
 
 Lean coordination release: predicate waits, owner wake-ups, structured-result completion gate, effort/decomposition guidance, and a live eval harness. See `docs/13-improvement-research.md` for the research behind these changes.
