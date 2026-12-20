@@ -156,6 +156,41 @@ describe("team store", () => {
     expect(normalizeTeam(null)).toBeUndefined();
   });
 
+  test("preserves task claimedAt through normalizeTeam and PluginStorageTeamStore reads", async () => {
+    const team = createTeamRecord("ses_lead", "My team", 10);
+    team.tasks.push({
+      id: "task-1",
+      generation: team.generation,
+      revision: 2,
+      subject: "In progress",
+      description: "",
+      status: "in_progress",
+      owner: { sessionID: "ses_child", name: "worker" },
+      blockedBy: [],
+      writeScopes: [],
+      createdAt: 10,
+      updatedAt: 20,
+      claimedAt: 20,
+    });
+
+    const normalized = normalizeTeam(JSON.parse(JSON.stringify(team)));
+    expect(normalized?.tasks[0]?.claimedAt).toBe(20);
+
+    // Invalid claimedAt values are dropped like other optional timestamps.
+    const bogus = normalizeTeam({
+      ...JSON.parse(JSON.stringify(team)),
+      tasks: [{ ...team.tasks[0], claimedAt: -5 }],
+    });
+    expect(bogus?.tasks[0]?.claimedAt).toBeUndefined();
+
+    // Production storage normalizes on every read: claimedAt must survive.
+    const storage = new FakeStorage();
+    const store = new PluginStorageTeamStore(storage);
+    await store.put(team);
+    const loaded = await store.get("ses_lead");
+    expect(loaded?.tasks[0]?.claimedAt).toBe(20);
+  });
+
   test("normalizes nested records, drops invalid entries, and recovers counters", () => {
     const normalized = normalizeTeam({
       id: "ses_lead",
