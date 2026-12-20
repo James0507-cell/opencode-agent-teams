@@ -721,7 +721,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_list",
     description:
-      "List shared tasks, optionally filtered by status or owner. Descriptions are truncated for long tasks; use team_task_get for the full text. Also returns advisory write-scope overlap warnings.",
+      "List shared tasks, optionally filtered by status or owner. Descriptions are truncated for long tasks; use team_task_get for the full text. Each task carries read-time liveness fields: ownerStatus (the owner's roster status) and stale:true when the task is in_progress but its owner is not running/starting (inactive, failed, or missing) — nudge, complete, or reassign instead of waiting blindly. claimedAt records when the task entered in_progress. Also returns advisory write-scope overlap warnings.",
     input: TASK_LIST_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -740,7 +740,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_get",
     description:
-      "Read one shared task by ID, including its generation, revision, owner, dependencies, and write scopes.",
+      "Read one shared task by ID, including its generation, revision, owner, claimedAt, ownerStatus/stale liveness fields, dependencies, and write scopes.",
     input: TASK_GET_INPUT,
     execute: async (input, context) =>
       guarded(async () => {

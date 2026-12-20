@@ -475,6 +475,91 @@ describe("task board", () => {
     expect(claimed.status).toBe("in_progress");
   });
 
+  test("tracks claimedAt from claim/reassign until the task leaves in_progress", () => {
+    const team = setup();
+    const task = createTask(team, { subject: "A" }, 2, 10);
+    expect(task.claimedAt).toBeUndefined();
+
+    const claimed = updateTask(
+      team,
+      { id: task.id, revision: 1, action: "claim" },
+      reviewer,
+      5,
+    );
+    expect(claimed.claimedAt).toBe(5);
+
+    const released = updateTask(
+      team,
+      { id: task.id, revision: claimed.revision, action: "release" },
+      reviewer,
+      6,
+    );
+    expect(released.claimedAt).toBeUndefined();
+
+    const reassigned = updateTask(
+      team,
+      {
+        id: task.id,
+        revision: released.revision,
+        action: "reassign",
+        owner: "reviewer",
+      },
+      lead,
+      7,
+    );
+    expect(reassigned.status).toBe("in_progress");
+    expect(reassigned.claimedAt).toBe(7);
+
+    const completed = updateTask(
+      team,
+      { id: task.id, revision: reassigned.revision, action: "complete" },
+      reviewer,
+      8,
+    );
+    expect(completed.claimedAt).toBeUndefined();
+
+    const reopened = updateTask(
+      team,
+      { id: task.id, revision: completed.revision, action: "reopen" },
+      lead,
+      9,
+    );
+    expect(reopened.claimedAt).toBeUndefined();
+
+    const claimedAgain = updateTask(
+      team,
+      { id: task.id, revision: reopened.revision, action: "claim" },
+      reviewer,
+      10,
+    );
+    expect(claimedAgain.claimedAt).toBe(10);
+
+    const deleted = updateTask(
+      team,
+      { id: task.id, revision: claimedAgain.revision, action: "delete" },
+      reviewer,
+      11,
+    );
+    expect(deleted.claimedAt).toBeUndefined();
+
+    // Reassigning a blocked task leaves it pending with no claim time.
+    const blocker = createTask(team, { subject: "blocker" }, 20, 10);
+    const blocked = createTask(
+      team,
+      { subject: "blocked", blockedBy: [blocker.id] },
+      21,
+      10,
+    );
+    const pendingReassign = updateTask(
+      team,
+      { id: blocked.id, revision: 1, action: "reassign", owner: "reviewer" },
+      lead,
+      22,
+    );
+    expect(pendingReassign.status).toBe("pending");
+    expect(pendingReassign.claimedAt).toBeUndefined();
+  });
+
   test("reassigning to a failed member is rejected", () => {
     const team = setup();
     team.members.push({

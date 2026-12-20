@@ -358,9 +358,20 @@ function TaskRow(props: {
       >
         {task().subject}
       </text>
-      <text fg={props.theme.text.muted} wrapMode="none" truncate>
-        {task().owner ? `@${task().owner}` : "@unassigned"}
-        {task().blockedByCount > 0 ? ` · blocked:${task().blockedByCount}` : ""}
+      <text
+        fg={
+          task().stale
+            ? props.theme.text.feedback.warning.base
+            : props.theme.text.muted
+        }
+        wrapMode="none"
+        truncate
+      >
+        {(task().owner ? `@${task().owner}` : "@unassigned") +
+          (task().blockedByCount > 0 ? ` · blocked:${task().blockedByCount}` : "") +
+          (task().stale
+            ? ` · STALE${task().ownerStatus ? ` (${task().ownerStatus})` : ""}`
+            : "")}
       </text>
     </box>
   );

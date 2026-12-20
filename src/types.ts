@@ -144,10 +144,23 @@ export interface TeamTask {
   /** Who completed the task, and when; cleared on reopen. */
   completedBy?: TaskOwner;
   completedAt?: number;
+  /** When the task last entered in_progress (claim or ready reassign); cleared when it leaves. */
+  claimedAt?: number;
   blockedBy: string[];
   writeScopes: string[];
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * A task plus read-time liveness annotations (never persisted): the roster
+ * status of its owner, and `stale: true` when the task is in_progress but its
+ * owner is not currently running/starting (inactive, failed, or missing).
+ * Visibility only — ownership is never released or reassigned automatically.
+ */
+export interface TeamTaskView extends TeamTask {
+  ownerStatus?: MemberStatus;
+  stale?: boolean;
 }
 
 export type MessageStatus = "queued" | "delivered" | "failed";

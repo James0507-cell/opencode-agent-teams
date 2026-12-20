@@ -55,6 +55,9 @@ const TeamStateTaskSchema = Schema.Struct({
   status: TaskStatus,
   owner: Schema.optionalKey(Schema.String),
   revision: Schema.Number,
+  claimedAt: Schema.optionalKey(Schema.Number),
+  ownerStatus: Schema.optionalKey(MemberStatus),
+  stale: Schema.optionalKey(Schema.Boolean),
   blockedByCount: Schema.Number,
   blockedBy: Schema.Array(Schema.String),
 });

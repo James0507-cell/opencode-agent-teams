@@ -289,6 +289,7 @@ export function updateTask(
       }
       task.owner = { sessionID: actor.sessionID, name: actor.name };
       task.status = "in_progress";
+      task.claimedAt = now;
       break;
     }
     case "complete": {
@@ -308,6 +309,7 @@ export function updateTask(
       task.status = "completed";
       task.completedBy = { sessionID: actor.sessionID, name: actor.name };
       task.completedAt = now;
+      task.claimedAt = undefined;
       break;
     }
     case "release": {
@@ -320,6 +322,7 @@ export function updateTask(
       requireOwner(task, actor, "release");
       task.status = "pending";
       task.owner = undefined;
+      task.claimedAt = undefined;
       break;
     }
     case "reopen": {
@@ -351,6 +354,7 @@ export function updateTask(
       task.owner = undefined;
       task.completedBy = undefined;
       task.completedAt = undefined;
+      task.claimedAt = undefined;
       break;
     }
     case "edit": {
@@ -424,9 +428,9 @@ export function updateTask(
       // (owner recorded) until its dependencies complete, then the owner
       // is woken to claim it. Ready tasks go straight to in_progress.
       task.owner = owner;
-      task.status = dependenciesSatisfied(task, team.tasks)
-        ? "in_progress"
-        : "pending";
+      const ready = dependenciesSatisfied(task, team.tasks);
+      task.status = ready ? "in_progress" : "pending";
+      task.claimedAt = ready ? now : undefined;
       break;
     }
     case "delete": {
@@ -448,6 +452,7 @@ export function updateTask(
       }
       task.status = "deleted";
       task.owner = undefined;
+      task.claimedAt = undefined;
       break;
     }
     default: {

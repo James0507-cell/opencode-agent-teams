@@ -449,6 +449,108 @@ describe("team service", () => {
     expect(runtime.prompts[1]?.text).toContain(created.task.id);
   });
 
+  test("task listings annotate stale in-progress work when its owner is not running", async () => {
+    const { service } = setup();
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    const created = await service.createTask("ses_lead", {
+      subject: "Build it",
+    });
+    const claimed = await service.updateTask(worker.member.sessionID, {
+      id: created.task.id,
+      generation: created.task.generation,
+      revision: created.task.revision,
+      action: "claim",
+    });
+    expect(claimed.task.claimedAt).toBe(100);
+
+    // Owner is running: the owned task carries its live status, not stale.
+    let listed = await service.listTasks("ses_lead");
+    expect(listed.tasks[0]).toMatchObject({ ownerStatus: "running" });
+    expect(listed.tasks[0]?.stale).toBeUndefined();
+
+    // Owner goes idle without completing the task: the task becomes stale.
+    await service.handleEvent({
+      type: "session.idle",
+      created: 150,
+      data: { sessionID: worker.member.sessionID },
+    });
+    listed = await service.listTasks("ses_lead");
+    expect(listed.tasks[0]).toMatchObject({
+      ownerStatus: "inactive",
+      stale: true,
+      claimedAt: 100,
+    });
+    const got = await service.getTask("ses_lead", created.task.id);
+    expect(got.task).toMatchObject({ ownerStatus: "inactive", stale: true });
+
+    // Reassigning to a running teammate clears stale.
+    await service.spawn("ses_lead", { name: "other", task: "Other" });
+    const reassigned = await service.updateTask("ses_lead", {
+      id: got.task.id,
+      generation: got.task.generation,
+      revision: got.task.revision,
+      action: "reassign",
+      owner: "other",
+    });
+    listed = await service.listTasks("ses_lead");
+    expect(listed.tasks[0]).toMatchObject({
+      owner: { name: "other" },
+      ownerStatus: "running",
+    });
+    expect(listed.tasks[0]?.stale).toBeUndefined();
+    expect(reassigned.task.claimedAt).toBe(100);
+  });
+
+  test("completed tasks and lead-owned in-progress tasks are never marked stale", async () => {
+    const { service } = setup();
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+    });
+    const done = await service.createTask("ses_lead", { subject: "Done" });
+    const claimedDone = await service.updateTask(worker.member.sessionID, {
+      id: done.task.id,
+      generation: done.task.generation,
+      revision: done.task.revision,
+      action: "claim",
+    });
+    await service.handleEvent({
+      type: "session.idle",
+      created: 150,
+      data: { sessionID: worker.member.sessionID },
+    });
+    await service.updateTask("ses_lead", {
+      id: done.task.id,
+      generation: done.task.generation,
+      revision: claimedDone.task.revision,
+      action: "complete",
+    });
+    const leadTask = await service.createTask("ses_lead", {
+      subject: "Lead work",
+      owner: "lead",
+    });
+    const claimedLead = await service.updateTask("ses_lead", {
+      id: leadTask.task.id,
+      generation: leadTask.task.generation,
+      revision: leadTask.task.revision,
+      action: "claim",
+    });
+    expect(claimedLead.task.claimedAt).toBe(100);
+
+    const listed = await service.listTasks("ses_lead");
+    const doneTask = listed.tasks.find((task) => task.id === done.task.id);
+    expect(doneTask?.stale).toBeUndefined();
+    expect(doneTask?.ownerStatus).toBe("inactive");
+    const leadOwned = listed.tasks.find(
+      (task) => task.id === leadTask.task.id,
+    );
+    expect(leadOwned?.stale).toBeUndefined();
+    expect(leadOwned?.ownerStatus).toBeUndefined();
+  });
+
   test("does not wake owners when wakeOnTaskReady is disabled", async () => {
     const { runtime, service } = setup(3, { wakeOnTaskReady: false });
     await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
