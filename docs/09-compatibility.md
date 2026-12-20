@@ -4,16 +4,24 @@
 
 | Component | Tested version |
 |---|---|
-| OpenCode | 2.4.5 (`opencode --version`) |
+| OpenCode (pinned CI target, full live QA) | 2.4.5 (`opencode --version`) |
+| OpenCode (compatibility probe) | 2.6.4 |
 | `@opencode/plugin` | 2.4.5 |
 | `@opencode/client` | 2.4.5 |
 | `@opencode/schema` | 2.4.5 |
 | Bun | 1.4.5 |
 | OS | Linux x86_64 |
 
-`package.json` pins the tested OpenCode version in `engines.opencode` and uses `@opencode/plugin@2.4.5`. A wider range is not claimed until it is tested.
+`package.json` pins the tested OpenCode version in `engines.opencode` and uses `@opencode/plugin@2.4.5` types; the `bun run e2e` harness version-gates on `engines.opencode`, so it runs on 2.4.5 and skips on other versions.
 
 Live validation in 0.3.0 covers plugin loading, `team_list`, `team_spawn`, assignment delivery, `team_wait`, peer messaging, task create/claim/complete, interrupt, remove/disband, permission deny, restart hydration after graceful stop and SIGKILL, worktree creation/cleanup, and a packed-install smoke. Structured-result validation and the cost guard have automated coverage; their live QA is tracked in [Testing and validation](06-testing-and-validation.md).
+
+A live probe on **OpenCode 2.6.4** (isolated `opencode serve` with this repo loaded as a plugin) verified plugin load, all 13 tools, the skill, RPC `opencode.agent-teams:state`, session create/get/list/context/prompt/interrupt/remove/move, storage, worktree create/list/`vcs.get`/remove, `permission.assert`, and `event.subscribe` with `session.execution.*`. Four 2.6.4 differences are handled in `src/runtime.ts` / `src/tui.tsx`:
+
+- `session.create` ignores `location` when `parentID` is set (the child is created at the parent's directory). The adapter keeps passing `location` (honored by 2.4.5) and calls `ctx.session.move({ sessionID, directory })` whenever the created session's location does not match the requested directory, so worktree teammates really run in their worktree; a failed move propagates and the spawn compensates instead of reporting false isolation.
+- A missing agent rejects with a plain `Error("Agent not found: <id>")` (no tag/status); the adapter maps it to an absent agent (`AGENT_NOT_FOUND`).
+- Removing an already-gone worktree directory rejects with `Worktree.DirectoryUnavailableError`; worktree removal treats it as already-gone success (dirty/`Worktree.OperationError` failures still fail).
+- The TUI refresh listener also accepts `session.execution.started/succeeded/failed/interrupted`, `session.deleted`, and `session.usage.updated` in addition to the legacy `session.status`/`session.idle`/`session.updated` names.
 
 ## 2. APIs used
 
@@ -21,7 +29,7 @@ Server part:
 
 - `Plugin.define`, `setup`, `ctx.options`, `ctx.storage`, `ctx.tool.transform`;
 - `ctx.permission.assert`;
-- `ctx.session.create`, `get`, `context`, `prompt`, `interrupt`, `remove`;
+- `ctx.session.create`, `get`, `context`, `prompt`, `interrupt`, `remove`, `move` (only when `create` does not apply the requested `location`);
 - `ctx.worktree.create`, `remove`;
 - `ctx.event.subscribe` with `types` and `signal`;
 - `ctx.agent.get`.
@@ -68,7 +76,7 @@ Optional worktree isolation depends on `ctx.location.project.id` and the host's 
 - Server plugins cannot cancel an already-admitted inbox item. Use `delete_session`/`delete_sessions` when a removed teammate must be stopped completely.
 - Worktree creation requires the host's Git/worktree support and a project location. Cleanup is non-forced, so dirty worktrees remain and are reported; the plugin never merges or pushes a teammate branch.
 - A worktree teammate may be served by a plugin instance in the worktree location. Cross-location access is restricted to the recorded worktree member; same-process instances share the team lock table, but separate server processes are not serialized. Task revisions still reject stale task writes.
-- The TUI part depends on the 2.4.5 TUI plugin API and OpenTUI/Solid peers. OpenCode 2.4.5 has no `session.updated` event; the panel uses `session.status`/`session.idle` plus polling and tolerates a future `session.updated`. The command, no-team state, and a one-member roster were visually verified in a real terminal; long-roster scrolling remains manual QA.
+- The TUI part depends on the 2.4.5 TUI plugin API and OpenTUI/Solid peers. OpenCode 2.4.5 has no `session.updated` event; the panel uses `session.status`/`session.idle` plus polling and also tolerates `session.updated` and the 2.6.4 `session.execution.*`/`session.deleted`/`session.usage.updated` names. The command, no-team state, and a one-member roster were visually verified in a real terminal; long-roster scrolling remains manual QA.
 - The RPC `team.state` read is bounded and read-only; `interrupt`/`remove`/`disband`/`send` are control methods that mirror the model tools. This is not an authorization boundary for tools; confirmations are UI-level, and server access controls who can call the mutations.
 
 ## 6. Packaging

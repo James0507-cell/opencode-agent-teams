@@ -36,6 +36,7 @@ function createFakeContext() {
     skills: Map<string, any>;
     disposed: boolean;
   }> = [];
+  const sessionMoves: unknown[] = [];
   const ctx = {
     options: {},
     app: { version: "2.4.5" },
@@ -104,13 +105,18 @@ function createFakeContext() {
     },
     session: {
       get: async () => ({ id: "ses_lead", title: "Lead session" }),
+      // OpenCode 2.6.4 shape: create ignores `location` with parentID, so
+      // the adapter must move the child into the worktree explicitly.
       create: async () => ({ id: "ses_child_1" }),
+      move: async (input: unknown) => {
+        sessionMoves.push(input);
+      },
       prompt: async () => ({ id: "inbox_1" }),
       wait: async () => {},
       interrupt: async () => {},
     },
   };
-  return { ctx, storage, tools, rpcRegistrations, skillRegistrations };
+  return { ctx, storage, tools, rpcRegistrations, skillRegistrations, sessionMoves };
 }
 
 describe("plugin registration", () => {
@@ -159,7 +165,7 @@ describe("plugin registration", () => {
   });
 
   test("spawns a teammate in a worktree through the plugin adapter", async () => {
-    const { ctx, tools } = createFakeContext();
+    const { ctx, tools, sessionMoves } = createFakeContext();
     const cleanup = await plugin.setup(ctx as any);
     const spawn = tools.find((tool) => tool.name === "team_spawn");
     expect(spawn).toBeDefined();
@@ -183,6 +189,10 @@ describe("plugin registration", () => {
     ).toBe(true);
     expect(parsed.team.members).toBeUndefined();
     expect(parsed.team.generation).toBeDefined();
+    // The child is moved into the worktree when create ignored location.
+    expect(sessionMoves).toEqual([
+      { sessionID: "ses_child_1", directory: parsed.member.worktree },
+    ]);
     const list = tools.find((tool) => tool.name === "team_list");
     const listed = JSON.parse(
       (

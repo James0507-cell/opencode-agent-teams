@@ -4,6 +4,7 @@ import type { Agent } from "@opencode/schema/agent";
 import type { Model } from "@opencode/schema/model";
 import type { Session } from "@opencode/schema/session";
 import type { PermissionRule } from "./agent-policy";
+import { samePath } from "./paths";
 import { TeamError, type AgentMode, type Delivery, type ModelRef } from "./types";
 
 export interface RuntimeAgent {
@@ -189,7 +190,7 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
             : {}),
         };
       } catch (error) {
-        if (isNotFoundError(error)) return undefined;
+        if (isAgentNotFoundError(error)) return undefined;
         throw error;
       }
     },
@@ -239,6 +240,27 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         },
         input.signal ? { signal: input.signal } : undefined,
       );
+      // OpenCode 2.6.4 ignores `location` when `parentID` is set (the child
+      // is created at the parent's directory). Move the child explicitly when
+      // the created location does not match the requested one, so a worktree
+      // teammate really runs in its worktree; a failed move propagates and
+      // the spawn compensates instead of reporting false isolation.
+      const createdDirectory = (
+        session as { location?: { directory?: string } }
+      ).location?.directory;
+      if (
+        input.location &&
+        (createdDirectory === undefined ||
+          !samePath(createdDirectory, input.location.directory))
+      ) {
+        await ctx.session.move(
+          {
+            sessionID: session.id as Session.ID,
+            directory: input.location.directory,
+          },
+          input.signal ? { signal: input.signal } : undefined,
+        );
+      }
       return { sessionID: session.id };
     },
 
@@ -371,8 +393,12 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
           throw new TeamError("ABORTED", "Worktree removal was aborted.");
         }
         // Already gone is success (#37): cleanup retries must be idempotent,
-        // mirroring removeSession above.
-        if (isNotFoundError(error)) return;
+        // mirroring removeSession above. OpenCode 2.6.4 reports a missing
+        // directory as Worktree.DirectoryUnavailableError (no 404/status),
+        // which isNotFoundError alone does not recognize.
+        if (isNotFoundError(error) || isWorktreeDirectoryMissingError(error)) {
+          return;
+        }
         throw new TeamError(
           "WORKTREE_REMOVE_FAILED",
           `Could not remove worktree "${directory}".`,
@@ -472,6 +498,56 @@ function worktreeListRows(output: unknown): Array<{ directory: string }> {
     }
   }
   return rows;
+}
+
+/**
+ * Agent lookup specific missing signal. OpenCode 2.4.5 (and earlier schema
+ * types) reject with a tagged/HTTP not-found error, while 2.6.4 rejects with a
+ * plain `Error("Agent not found: <id>")` that carries no tag or status. Only
+ * these exact not-found shapes mean "missing"; transient errors still throw.
+ */
+export function isAgentNotFoundError(error: unknown): boolean {
+  if (isNotFoundError(error)) return true;
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null
+        ? (error as { message?: unknown }).message
+        : undefined;
+  return (
+    typeof message === "string" && /^Agent not found\b/i.test(message.trim())
+  );
+}
+
+/**
+ * OpenCode 2.6.4 reports a missing worktree directory as a tagged
+ * `Worktree.DirectoryUnavailableError` (no status, empty message) instead of a
+ * not-found error. Dirty/unforced failures use a different tag
+ * (`Worktree.OperationError`) and must stay failures.
+ */
+export function isWorktreeDirectoryMissingError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const value = error as {
+    _tag?: unknown;
+    name?: unknown;
+    cause?: { _tag?: unknown; name?: unknown } | undefined;
+  };
+  const candidates = [value, value.cause];
+  return candidates.some((candidate) => {
+    if (!candidate || typeof candidate !== "object") return false;
+    const { _tag: tag, name } = candidate as {
+      _tag?: unknown;
+      name?: unknown;
+    };
+    const tags = [tag, name].filter(
+      (item): item is string => typeof item === "string",
+    );
+    return tags.some(
+      (item) =>
+        item.endsWith("DirectoryUnavailableError") ||
+        item.endsWith("SourceDirectoryNotFoundError"),
+    );
+  });
 }
 
 /**

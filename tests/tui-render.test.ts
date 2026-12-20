@@ -116,6 +116,8 @@ interface Harness {
   promptImpl: (options: unknown) => Promise<string | undefined>;
   /** Layers registered by the most recent dialog render only. */
   activeLayers: Array<() => Layer>;
+  /** Event listeners registered through context.data.listen. */
+  listeners: Array<(event: { details: { type: string } }) => void>;
   openDialog: () => Promise<void>;
 }
 
@@ -133,6 +135,7 @@ async function makeHarness(state: TeamState): Promise<Harness> {
     selectImpl: async () => undefined,
     promptImpl: async () => undefined,
     activeLayers: [],
+    listeners: [],
     openDialog: async () => {},
   };
 
@@ -179,7 +182,13 @@ async function makeHarness(state: TeamState): Promise<Harness> {
         root: (sessionID: string) => sessionID,
         get: () => ({ location: { directory: "/tmp/team-tui-render" } }),
       },
-      listen: () => () => {},
+      listen: (handler: (event: { details: { type: string } }) => void) => {
+        harness.listeners.push(handler);
+        return () => {
+          const index = harness.listeners.indexOf(handler);
+          if (index >= 0) harness.listeners.splice(index, 1);
+        };
+      },
     },
     client: { rpc: () => rpc },
     location: { directory: "/tmp/team-tui-render" },
@@ -305,6 +314,30 @@ describe("TUI dialog rendering", () => {
       expect(frame).toContain("Review the diff");
       expect(frame).toContain("MEMBERS");
       expect(frame).toContain("Test Team");
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
+  test("event-triggered refresh reacts to OpenCode 2.6.4 execution events", async () => {
+    const harness = await makeHarness(makeState([member("alice")]));
+    const rendered = await renderLatest(harness);
+    try {
+      await rendered.waitForFrame((text) => text.includes("alice"), {
+        maxPasses: 200,
+      });
+      expect(harness.listeners.length).toBeGreaterThan(0);
+      const before = rpcInputs(harness, "state").length;
+      for (const listener of [...harness.listeners]) {
+        listener({ details: { type: "session.execution.succeeded" } });
+      }
+      // Well under the 2 s poll interval: only the event listener can
+      // trigger the debounced refresh this quickly.
+      await waitFor(
+        () => rpcInputs(harness, "state").length > before,
+        "state refresh after session.execution.succeeded",
+        1_000,
+      );
     } finally {
       await rendered.dispose();
     }
