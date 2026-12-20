@@ -306,7 +306,9 @@ export class TeamService {
     };
     const worktreeInFlight = (base: string): boolean => {
       for (const name of guards.inFlightNames) {
-        if (base.startsWith(`agent-teams-${name}-`)) return true;
+        // Names are sanitized by worktreeName(), so compare against the same
+        // slug (e.g. "a--b" → "a-b"); a raw name never matches its directory.
+        if (base.startsWith(`agent-teams-${worktreeSlug(name)}-`)) return true;
       }
       return false;
     };
@@ -390,7 +392,7 @@ export class TeamService {
       }
       const skippedForWorktree = (base: string): string | undefined => {
         for (const name of skippedTeamNames) {
-          if (base.startsWith(`agent-teams-${name}-`)) return name;
+          if (base.startsWith(`agent-teams-${worktreeSlug(name)}-`)) return name;
         }
         return undefined;
       };
@@ -705,6 +707,10 @@ export class TeamService {
     const processed = new Set<string>();
     const seenWorktrees = new Set<string>();
     const deletedPendingSessionIDs = new Set<string>();
+    // #49 C6: session deletions that failed this run leave a possibly-live
+    // session in its worktree; that worktree must survive so a retry does
+    // not dismantle the checkout underneath it.
+    const failedSessionDeletes = new Set<string>();
 
     // Delta loop (mirrors disband): a spawn committing during cleanup adds
     // a member whose session/worktree would otherwise be deleted with the
@@ -731,6 +737,7 @@ export class TeamService {
           sessionDeleted = true;
         } catch (error) {
           cleanupFailed = true;
+          failedSessionDeletes.add(target.sessionID);
           errors.push(
             `${target.name}: session delete failed: ${String(error)}`,
           );
@@ -785,6 +792,10 @@ export class TeamService {
         // Pending tombstones: session deletion only (#46); their worktree
         // is retained and registered at the final delete.
         if (target.pendingSessionDelete) continue;
+        // A session whose requested deletion failed this run may still be
+        // live; keep its worktree for the retry (mirrors the orphan sweep's
+        // #49 C6 guard).
+        if (failedSessionDeletes.has(target.sessionID)) continue;
         if (!target.worktree || seenWorktrees.has(target.worktree)) continue;
         seenWorktrees.add(target.worktree);
         try {
@@ -2135,6 +2146,10 @@ export class TeamService {
     const removedWorktreeKeys = new Set<string>();
     const seenWorktrees = new Set<string>();
     const processed = new Set<string>();
+    // #49 C6: members whose requested session deletion failed this run keep
+    // their worktrees; the directory is not dismantled under a possibly-live
+    // session, and the kept record makes the disband retryable.
+    const failedSessionDeletes = new Set<string>();
     let cleanupFailed = false;
 
     const lockedSnapshot = async (): Promise<TeamMember[]> => {
@@ -2187,6 +2202,7 @@ export class TeamService {
             deletedSessionIDs.add(member.sessionID);
           } catch (error) {
             cleanupFailed = true;
+            failedSessionDeletes.add(member.sessionID);
             errors.push(`${member.name}: ${String(error)}`);
           }
         }
@@ -2195,6 +2211,9 @@ export class TeamService {
       if (options?.removeWorktrees) {
         for (const member of pending) {
           if (!member.worktree || seenWorktrees.has(member.worktree)) continue;
+          // Session deletion for this member failed above: it may still be
+          // live in the worktree, so keep the worktree for the retry.
+          if (failedSessionDeletes.has(member.sessionID)) continue;
           seenWorktrees.add(member.worktree);
           const directory = member.worktree;
           try {
@@ -4291,11 +4310,23 @@ export function worktreeName(team: TeamRecord, memberName: string): string {
     team.generation,
     team.id.slice(-12),
   ]
-    .map((part) => part.toLowerCase().replace(/[^a-z0-9]+/g, "-"))
-    .map((part) => part.replace(/^-+|-+$/g, ""))
+    .map(worktreeSlug)
     .filter((part) => part.length > 0);
   const hash = stableHash(`${memberName}|${team.generation}|${team.id}`);
   return `agent-teams-${parts.join("-") || "member"}-h${hash}`;
+}
+
+/**
+ * One directory-name component of a worktree base name. The orphan sweep
+ * must apply the same sanitization when matching a recorded directory back
+ * to a member name (raw names like "a--b" or "worker-" do not appear
+ * verbatim in the directory basename).
+ */
+function worktreeSlug(part: string): string {
+  return part
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 /** Small deterministic FNV-1a hash, hex-encoded (8 chars). */

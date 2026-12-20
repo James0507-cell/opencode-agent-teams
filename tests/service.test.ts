@@ -4166,6 +4166,44 @@ describe("team service", () => {
     expect(runtime.sessions.has(spawned.member.sessionID)).toBe(false);
   });
 
+  test("lead-missing cleanup keeps a worktree when its session deletion fails, then retries (#49 C6)", async () => {
+    const { runtime, store, service } = setup();
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    const child = spawned.member.sessionID;
+    const worktree = spawned.member.worktree!;
+    runtime.sessions.delete("ses_lead");
+    runtime.failNextRemoveSession = true;
+
+    const restarted = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG },
+      now: () => 500,
+    });
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    // Session deletion failed: the record is kept AND the worktree survives
+    // so it is not dismantled underneath the possibly-live session.
+    expect(await store.get("ses_lead")).toBeDefined();
+    expect(runtime.sessions.has(child)).toBe(true);
+    expect(runtime.removedWorktrees).not.toContain(worktree);
+    expect(runtime.worktreeCreatedAt.has(worktree)).toBe(true);
+
+    await restarted.hydrate();
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.sessions.has(child)).toBe(false);
+    expect(runtime.removedWorktrees).toEqual([worktree]);
+  });
+
   test("hydrate cleans members that appear during lead-missing cleanup before deleting the record (#39/#42)", async () => {
     const { runtime, store, service } = setup();
     const spawned = await service.spawn("ses_lead", {
@@ -5716,6 +5754,101 @@ describe("team service", () => {
           l.includes(phantomWt.directory),
       ),
     ).toBe(true);
+  });
+
+  test("orphan sweep keeps a worktree when the failed session name has a sanitized slug (#49 C6)", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryTeamStore();
+    const config = { ...DEFAULT_CONFIG, maxMembers: 3 };
+    const service = new TeamService({
+      store,
+      runtime,
+      config,
+      newGeneration: () => "gen-1",
+    });
+    // A live team record makes its lead known to the orphan sweep.
+    await service.spawn("ses_lead", { name: "worker", task: "Work" });
+    const orphan = await runtime.createChild({
+      parentID: "ses_lead",
+      agent: "general",
+      title: "Team a--b: crashed task",
+    });
+    // worktreeName("a--b") sanitizes the directory base to "agent-teams-a-b-…".
+    const orphanWt = await runtime.createWorktree(
+      "agent-teams-a-b-gen-1-abc",
+    );
+    const agedAt = Date.now() - 3_600_000;
+    runtime.sessionCreatedAt.set(orphan.sessionID, agedAt);
+    runtime.worktreeCreatedAt.set(orphanWt.directory, agedAt);
+    const originalInterrupt = runtime.interrupt.bind(runtime);
+    runtime.interrupt = async (sessionID: string) => {
+      if (sessionID === orphan.sessionID) {
+        throw new Error("simulated interrupt failure");
+      }
+      return originalInterrupt(sessionID);
+    };
+
+    const errors: string[] = [];
+    const errorSpy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        errors.push(args.map((arg) => String(arg)).join(" "));
+      },
+    );
+    try {
+      const restarted = new TeamService({
+        store,
+        runtime,
+        config,
+        newGeneration: () => "gen-1",
+      });
+      await restarted.hydrate();
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(runtime.sessions.has(orphan.sessionID)).toBe(true);
+    expect(runtime.removedWorktrees).not.toContain(orphanWt.directory);
+    expect(runtime.worktreeCreatedAt.has(orphanWt.directory)).toBe(true);
+    expect(
+      errors.some(
+        (line) =>
+          line.includes("skipping worktree") &&
+          line.includes(orphanWt.directory),
+      ),
+    ).toBe(true);
+  });
+
+  test("disband keeps a worktree when its session deletion fails, then retry removes both (#49 C6)", async () => {
+    const { runtime, store, service } = setup();
+    const spawned = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    const child = spawned.member.sessionID;
+    const worktree = spawned.member.worktree!;
+    const team = (await store.get("ses_lead"))!;
+    runtime.failNextRemoveSession = true;
+
+    const first = await service.disband("ses_lead", {
+      generation: team.generation,
+      deleteSessions: true,
+      removeWorktrees: true,
+    });
+    expect(first.errors.length).toBeGreaterThan(0);
+    expect(await store.get("ses_lead")).toBeDefined();
+    expect(runtime.sessions.has(child)).toBe(true);
+    expect(runtime.removedWorktrees).toEqual([]);
+
+    const second = await service.disband("ses_lead", {
+      generation: team.generation,
+      deleteSessions: true,
+      removeWorktrees: true,
+    });
+    expect(second.errors).toEqual([]);
+    expect(await store.get("ses_lead")).toBeUndefined();
+    expect(runtime.sessions.has(child)).toBe(false);
+    expect(runtime.removedWorktrees).toEqual([worktree]);
   });
 
   test("lead-missing cleanup reports errors when the record vanishes mid-cleanup, snapshot site (#49 C7)", async () => {
