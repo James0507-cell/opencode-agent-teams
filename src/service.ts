@@ -66,6 +66,7 @@ import {
   type TeamResult,
   type TeamSummary,
   type TeamTask,
+  type TeamTaskView,
   type TokenUsage,
   type UpdateTaskInput,
   type WaitOptions,
@@ -2404,10 +2405,35 @@ export class TeamService {
     return notified.length > 0 ? { ...created, notified } : created;
   }
 
+  /**
+   * Read-time liveness annotation: an in_progress task whose owner is a
+   * teammate that is not currently running/starting (inactive, failed, or a
+   * missing member record) is marked `stale`, and every teammate-owned task
+   * carries the owner's roster status. Visibility only — ownership is never
+   * released or reassigned automatically.
+   */
+  private annotateTask(team: TeamRecord, task: TeamTask): TeamTaskView {
+    const owner = task.owner;
+    if (!owner || owner.name === "lead") return task;
+    const member = team.members.find(
+      (item) => item.sessionID === owner.sessionID,
+    );
+    const ownerStatus = member?.status;
+    const stale =
+      task.status === "in_progress" &&
+      (ownerStatus === undefined ||
+        (ownerStatus !== "running" && ownerStatus !== "starting"));
+    return {
+      ...task,
+      ...(ownerStatus ? { ownerStatus } : {}),
+      ...(stale ? { stale: true } : {}),
+    };
+  }
+
   async listTasks(
     actorSessionID: string,
     filter?: { status?: TaskStatus; owner?: string },
-  ): Promise<{ tasks: TeamTask[]; warnings: TeamSummary["warnings"] }> {
+  ): Promise<{ tasks: TeamTaskView[]; warnings: TeamSummary["warnings"] }> {
     const status = optionalEnum(
       filter?.status,
       ["pending", "in_progress", "completed", "deleted"] as const,
@@ -2426,17 +2452,20 @@ export class TeamService {
     if (owner) {
       tasks = tasks.filter((task) => task.owner?.name === owner);
     }
-    return { tasks, warnings: writeScopeWarnings(team) };
+    return {
+      tasks: tasks.map((task) => this.annotateTask(team, task)),
+      warnings: writeScopeWarnings(team),
+    };
   }
 
   async getTask(
     actorSessionID: string,
     id: string,
-  ): Promise<{ task: TeamTask; warnings: TeamSummary["warnings"] }> {
+  ): Promise<{ task: TeamTaskView; warnings: TeamSummary["warnings"] }> {
     const team = await this.resolveTeam(actorSessionID, false);
     const task = findTask(team, id);
     if (!task) throw new TeamError("TASK_NOT_FOUND", `Task "${id}" not found.`);
-    return { task, warnings: writeScopeWarnings(team) };
+    return { task: this.annotateTask(team, task), warnings: writeScopeWarnings(team) };
   }
 
   async getResult(

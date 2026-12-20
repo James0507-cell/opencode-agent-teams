@@ -287,6 +287,7 @@ function normalizeTask(
   const createdBy = normalizeOwner(task.createdBy);
   const completedBy = normalizeOwner(task.completedBy);
   const completedAt = asNumber(task.completedAt);
+  const claimedAt = asNumber(task.claimedAt);
   const blockedBy = [
     ...new Set(
       asArray<unknown>(task.blockedBy)
@@ -321,6 +322,7 @@ function normalizeTask(
     ...(completedAt !== undefined && completedAt >= 0
       ? { completedAt }
       : {}),
+    ...(claimedAt !== undefined && claimedAt >= 0 ? { claimedAt } : {}),
     blockedBy,
     writeScopes,
     createdAt,

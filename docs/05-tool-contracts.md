@@ -462,6 +462,8 @@ The tool result wraps these fields under `ok`; `member` is the updated record an
 
 - Deleted tasks are hidden.
 - Descriptions longer than 240 characters are truncated and marked `descriptionTruncated: true`; more than 10 write scopes or 20 dependencies are truncated with `writeScopesTruncated`/`blockedByTruncated`. Use `team_task_get` for the full task.
+- **Liveness annotations (read-time, never persisted):** a teammate-owned task includes `ownerStatus` (the owner's roster status) and, when it is `in_progress` while the owner is not `running`/`starting` (inactive, failed, or a missing member record), `stale: true`. `claimedAt` records when the task last entered `in_progress` (`claim` or a ready `reassign`) and is cleared when it leaves (`complete`, `release`, `reopen`, `delete`, or a blocked `reassign`). Lead-owned tasks are not marked stale; nothing is auto-released — the lead decides to nudge, complete, or reassign.
+- `team_task_get` returns the same liveness fields for one task.
 - A lead can list before the first teammate exists; an empty result is returned without writing storage.
 
 ---

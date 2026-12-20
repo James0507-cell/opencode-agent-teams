@@ -794,4 +794,30 @@ describe("TUI dialog interactions", () => {
       await rendered.dispose();
     }
   });
+
+  test("renders a STALE marker for in-progress tasks whose owner is not running", async () => {
+    const harness = await makeHarness(
+      makeState(
+        [member("alice", "inactive")],
+        [
+          task("task-1", "Stuck work", {
+            status: "in_progress",
+            owner: "alice",
+            stale: true,
+            ownerStatus: "inactive",
+            claimedAt: 1_500,
+          }),
+        ],
+      ),
+    );
+    const rendered = await renderLatest(harness);
+    try {
+      await rendered.waitForFrame(
+        (text) => text.includes("STALE (inactive)"),
+        { maxPasses: 200 },
+      );
+    } finally {
+      await rendered.dispose();
+    }
+  });
 });

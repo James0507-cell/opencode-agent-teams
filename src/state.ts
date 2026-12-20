@@ -64,6 +64,12 @@ export interface TeamStateTask {
   /** Owner display name, not the session ID. */
   readonly owner?: string;
   readonly revision: number;
+  /** When the task last entered in_progress (claim/ready reassign). */
+  readonly claimedAt?: number;
+  /** Roster status of the owner when it is a teammate. */
+  readonly ownerStatus?: MemberStatus;
+  /** True when in_progress but the owner is not running/starting. */
+  readonly stale?: boolean;
   /** Total number of dependencies, before the list cap. */
   readonly blockedByCount: number;
   /** At most `TEAM_STATE_LIMITS.blockedBy` dependency IDs. */
@@ -232,6 +238,25 @@ export function projectTeamState(
     .slice(0, TEAM_STATE_LIMITS.tasks)
     .map((task): TeamStateTask => {
       const subject = capText(task.subject, TEAM_STATE_LIMITS.subject);
+      // Read-time liveness annotation (matches the service's team_task_list):
+      // up to 50 member records are projected, but liveness is computed from
+      // the full team record so a sliced roster cannot hide the owner.
+      const ownerMember =
+        task.owner && task.owner.name !== "lead"
+          ? team.members.find(
+              (member) => member.sessionID === task.owner!.sessionID,
+            )
+          : undefined;
+      const ownerStatus =
+        task.owner && task.owner.name !== "lead"
+          ? ownerMember?.status
+          : undefined;
+      const stale =
+        task.status === "in_progress" &&
+        task.owner !== undefined &&
+        task.owner.name !== "lead" &&
+        (ownerStatus === undefined ||
+          (ownerStatus !== "running" && ownerStatus !== "starting"));
       return {
         id: task.id,
         generation: task.generation,
@@ -240,6 +265,9 @@ export function projectTeamState(
         status: task.status,
         ...(task.owner ? { owner: capName(task.owner.name) } : {}),
         revision: task.revision,
+        ...(task.claimedAt !== undefined ? { claimedAt: task.claimedAt } : {}),
+        ...(ownerStatus ? { ownerStatus } : {}),
+        ...(stale ? { stale: true } : {}),
         blockedByCount: task.blockedBy.length,
         blockedBy: task.blockedBy.slice(0, TEAM_STATE_LIMITS.blockedBy),
       };

@@ -544,7 +544,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_wait",
     description:
-      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation; satisfied means signaled); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that exact condition holds (member_idle=all inactive only, failed/removed do not count; all_idle=every non-removed member inactive, failed blocks, empty roster never satisfies; task_completed=completed only, deleted does not count; all_tasks_completed=non-empty board, all completed). Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied (timedOut always means satisfied=false). On a predicate timeout do not just wait again: call team_task_list to find the incomplete task and its owner (a deliverable may be written while its task was never marked complete, often with the owner idle), then nudge the owner with team_send to complete it, complete/reassign it yourself as lead, or synthesize the result from the produced artifacts.",
+      "Wait for team activity or for a condition. Default 'any' returns on the next event (member status change, message, or task mutation; satisfied means signaled); use until='member_idle'|'all_idle'|'task_completed'|'all_tasks_completed' to block inside this one call until that exact condition holds (member_idle=all inactive only, failed/removed do not count; all_idle=every non-removed member inactive, failed blocks, empty roster never satisfies; task_completed=completed only, deleted does not count; all_tasks_completed=non-empty board, all completed). Event-driven; do not poll. Returns a fresh team summary with timedOut/aborted/satisfied (timedOut always means satisfied=false). On a predicate timeout do not just wait again: call team_task_list to find the incomplete task and its owner (in-progress tasks carry ownerStatus and stale:true when the owner is not running/starting; a deliverable may be written while its task was never marked complete, often with the owner already idle), then nudge the owner with team_send to complete it, complete/reassign it yourself as lead, or synthesize the result from the produced artifacts.",
     input: WAIT_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -723,7 +723,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_list",
     description:
-      "List shared tasks, optionally filtered by status or owner. Descriptions are truncated for long tasks; use team_task_get for the full text. Also returns advisory write-scope overlap warnings.",
+      "List shared tasks, optionally filtered by status or owner. Descriptions are truncated for long tasks; use team_task_get for the full text. Each task carries read-time liveness fields: ownerStatus (the owner's roster status) and stale:true when the task is in_progress but its owner is not running/starting (inactive, failed, or missing) — nudge, complete, or reassign instead of waiting blindly. claimedAt records when the task entered in_progress. Also returns advisory write-scope overlap warnings.",
     input: TASK_LIST_INPUT,
     execute: async (input, context) =>
       guarded(async () => {
@@ -742,7 +742,7 @@ export function registerTeamTools(
   editor.add({
     name: "team_task_get",
     description:
-      "Read one shared task by ID, including its generation, revision, owner, dependencies, and write scopes.",
+      "Read one shared task by ID, including its generation, revision, owner, claimedAt, ownerStatus/stale liveness fields, dependencies, and write scopes.",
     input: TASK_GET_INPUT,
     execute: async (input, context) =>
       guarded(async () => {

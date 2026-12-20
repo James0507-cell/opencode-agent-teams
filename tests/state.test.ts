@@ -149,6 +149,7 @@ describe("projectTeamState", () => {
       subject: "Subject task-1",
       status: "in_progress",
       owner: "worker",
+      ownerStatus: "running",
       revision: 1,
       blockedByCount: 1,
       blockedBy: ["task-2"],
@@ -388,5 +389,52 @@ describe("projectTeamState", () => {
     team.members = [member("worker")];
 
     expect(projectTeamState(team).capacity).toEqual({ running: 1, occupied: 1, limit: null });
+  });
+
+  test("projects task liveness annotations including stale owners", () => {
+    const team = makeTeam();
+    team.members = [
+      member("worker", { status: "inactive" }),
+      member("runner", { status: "running" }),
+    ];
+    team.tasks = [
+      task("task-1", {
+        status: "in_progress",
+        owner: { sessionID: "ses_worker", name: "worker" },
+        claimedAt: 500,
+      }),
+      task("task-2", {
+        status: "in_progress",
+        owner: { sessionID: "ses_runner", name: "runner" },
+        claimedAt: 600,
+      }),
+      task("task-3", {
+        status: "in_progress",
+        owner: { sessionID: "ses_lead", name: "lead" },
+      }),
+      task("task-4", {
+        status: "pending",
+        owner: { sessionID: "ses_missing", name: "ghost" },
+      }),
+    ];
+
+    const state = projectTeamState(team);
+    const byId = (id: string) => state.tasks.find((item) => item.id === id);
+
+    expect(byId("task-1")).toMatchObject({
+      owner: "worker",
+      ownerStatus: "inactive",
+      stale: true,
+      claimedAt: 500,
+    });
+    expect(byId("task-2")).toMatchObject({
+      owner: "runner",
+      ownerStatus: "running",
+      claimedAt: 600,
+    });
+    expect(byId("task-2")?.stale).toBeUndefined();
+    expect(byId("task-3")?.stale).toBeUndefined();
+    expect(byId("task-3")?.ownerStatus).toBeUndefined();
+    expect(byId("task-4")?.stale).toBeUndefined();
   });
 });
