@@ -58,6 +58,33 @@ describe("configuration", () => {
     expect(high.maxSeedContextChars).toBe(100_000);
   });
 
+  test("clamps team and token budget options and keeps 0 as disabled", () => {
+    const low = readConfig({
+      maxMemberTokens: -1,
+      maxTeamCostUsd: -2,
+      maxTeamTokens: -3,
+    });
+    expect(low.maxMemberTokens).toBe(0);
+    expect(low.maxTeamCostUsd).toBe(0);
+    expect(low.maxTeamTokens).toBe(0);
+
+    const high = readConfig({
+      maxMemberTokens: 9e15,
+      maxTeamCostUsd: 9e9,
+      maxTeamTokens: 9e15,
+    });
+    expect(high.maxMemberTokens).toBe(1_000_000_000_000);
+    expect(high.maxTeamCostUsd).toBe(1_000_000);
+    expect(high.maxTeamTokens).toBe(1_000_000_000_000);
+
+    const rounded = readConfig({
+      maxMemberTokens: 1234.9 as unknown as number,
+      maxTeamTokens: "1500" as unknown as number,
+    });
+    expect(rounded.maxMemberTokens).toBe(1234);
+    expect(rounded.maxTeamTokens).toBe(1500);
+  });
+
   test("falls back on non-numeric and empty values", () => {
     const config = readConfig({
       maxMembers: "not a number",

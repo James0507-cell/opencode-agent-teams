@@ -57,6 +57,57 @@ describe("team state RPC handler", () => {
     expect(withoutCap.state?.members[0]?.budgetExceeded).toBeUndefined();
   });
 
+  test("threads team and token caps into the budget projection", async () => {
+    const store = new MemoryTeamStore();
+    const team = createTeamRecord("ses_lead", "Alpha team", 1_000, "gen1");
+    team.members = [
+      {
+        name: "worker",
+        sessionID: "ses_worker",
+        agent: "general",
+        description: "worker",
+        status: "running",
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        tokens: {
+          input: 500,
+          output: 100,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
+      },
+    ];
+    await store.put(team);
+
+    const handler = createTeamStateHandler(store, {
+      maxMembers: 8,
+      maxMemberTokens: 600,
+      maxTeamTokens: 1_000,
+      maxTeamCostUsd: 1,
+    });
+    const result = await handler({ teamID: "ses_lead" });
+
+    expect(result.state?.members[0]?.budgetExceeded).toBe(true);
+    expect(result.state?.budget).toEqual({
+      cost: 0,
+      tokens: 600,
+      maxCostUsd: 1,
+      maxTokens: 1_000,
+      exceeded: false,
+    });
+    const validation =
+      await TeamStateOutputStandard["~standard"].validate(result);
+    if (validation.issues) throw new Error(JSON.stringify(validation.issues));
+
+    const teamBudgetHit = createTeamStateHandler(store, {
+      maxMembers: 8,
+      maxTeamTokens: 600,
+    });
+    const hit = await teamBudgetHit({ teamID: "ses_lead" });
+    expect(hit.state?.budget?.exceeded).toBe(true);
+  });
+
   test("returns a versioned projection for an existing team", async () => {
     const store = new MemoryTeamStore();
     const team = createTeamRecord(

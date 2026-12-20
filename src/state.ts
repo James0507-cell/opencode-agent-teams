@@ -8,6 +8,8 @@
 import { writeScopeWarnings } from "./task-board";
 import {
   memberOverBudget,
+  tokenOverBudget,
+  totalTokens,
   type MemberStatus,
   type ModelRef,
   type TaskStatus,
@@ -75,6 +77,19 @@ export interface TeamStateWarning {
   readonly scopesTruncated?: boolean;
 }
 
+export interface TeamStateBudget {
+  /** Cached cost summed over every member record (removed included). */
+  readonly cost: number;
+  /** Cached total tokens summed over every member record (removed included). */
+  readonly tokens: number;
+  /** Configured team cost cap, or null when the caller did not provide it. */
+  readonly maxCostUsd: number | null;
+  /** Configured team token cap, or null when the caller did not provide it. */
+  readonly maxTokens: number | null;
+  /** True when a provided team cap has been reached. */
+  readonly exceeded: boolean;
+}
+
 export interface TeamStateCapacity {
   /** Members in `starting` or `running`. */
   readonly running: number;
@@ -111,6 +126,8 @@ export interface TeamState {
     readonly delivered: number;
     readonly failed: number;
   };
+  /** Optional for v1 payloads produced before team budgets existed. */
+  readonly budget?: TeamStateBudget;
   readonly warnings: readonly TeamStateWarning[];
   readonly truncated: TeamStateTruncation;
 }
@@ -124,6 +141,12 @@ export interface TeamStateOptions {
    * persisted flag is projected as-is.
    */
   maxMemberCostUsd?: number;
+  /** Config `maxMemberTokens`; combined with the cost cap for `budgetExceeded`. */
+  maxMemberTokens?: number;
+  /** Config `maxTeamCostUsd`; surfaced in `budget`. */
+  maxTeamCostUsd?: number;
+  /** Config `maxTeamTokens`; surfaced in `budget`. */
+  maxTeamTokens?: number;
 }
 
 const TASK_STATUS_ORDER: Readonly<Record<TaskStatus, number>> = {
@@ -189,8 +212,10 @@ export function projectTeamState(
         ...(member.worktreeBranch
           ? { worktreeBranch: member.worktreeBranch }
           : {}),
-        ...(options.maxMemberCostUsd !== undefined
-          ? memberOverBudget(member.cost, options.maxMemberCostUsd)
+        ...(options.maxMemberCostUsd !== undefined ||
+        options.maxMemberTokens !== undefined
+          ? memberOverBudget(member.cost, options.maxMemberCostUsd ?? 0) ||
+            tokenOverBudget(member.tokens, options.maxMemberTokens ?? 0)
             ? { budgetExceeded: true }
             : {}
           : member.budgetExceeded
@@ -240,6 +265,24 @@ export function projectTeamState(
 
   const title = capText(team.title, TEAM_STATE_LIMITS.title);
 
+  // Team budget totals include removed tombstones (their spend is still team
+  // spend), matching the service's team_budget summary.
+  let budgetCost = 0;
+  let budgetTokens = 0;
+  for (const member of team.members) {
+    budgetCost += member.cost ?? 0;
+    budgetTokens += totalTokens(member.tokens);
+  }
+  const maxTeamCostUsd = options.maxTeamCostUsd;
+  const maxTeamTokens = options.maxTeamTokens;
+  const budgetExceeded =
+    (maxTeamCostUsd !== undefined &&
+      maxTeamCostUsd > 0 &&
+      budgetCost >= maxTeamCostUsd) ||
+    (maxTeamTokens !== undefined &&
+      maxTeamTokens > 0 &&
+      budgetTokens >= maxTeamTokens);
+
   return {
     schemaVersion: TEAM_STATE_SCHEMA_VERSION,
     teamID: team.id,
@@ -270,6 +313,13 @@ export function projectTeamState(
       ).length,
       failed: team.messages.filter((message) => message.status === "failed")
         .length,
+    },
+    budget: {
+      cost: budgetCost,
+      tokens: budgetTokens,
+      maxCostUsd: maxTeamCostUsd ?? null,
+      maxTokens: maxTeamTokens ?? null,
+      exceeded: budgetExceeded,
     },
     warnings,
     truncated: {

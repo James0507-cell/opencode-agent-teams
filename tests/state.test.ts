@@ -323,6 +323,66 @@ describe("projectTeamState", () => {
     ).toBe(true);
   });
 
+  test("projects team budget totals including removed members and provided caps", () => {
+    const team = makeTeam();
+    team.members = [
+      member("worker", {
+        cost: 0.25,
+        tokens: {
+          input: 100,
+          output: 50,
+          reasoning: 25,
+          cacheRead: 10,
+          cacheWrite: 5,
+        }, // 190 tokens
+      }),
+      member("gone", {
+        status: "removed",
+        cost: 0.5,
+        tokens: {
+          input: 300,
+          output: 10,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        }, // 310 tokens
+      }),
+    ];
+
+    const noCaps = projectTeamState(team);
+    expect(noCaps.budget).toEqual({
+      cost: 0.75,
+      tokens: 500,
+      maxCostUsd: null,
+      maxTokens: null,
+      exceeded: false,
+    });
+
+    const capped = projectTeamState(team, {
+      maxTeamCostUsd: 0.75,
+      maxTeamTokens: 10_000,
+      maxMemberTokens: 200,
+    });
+    expect(capped.budget).toEqual({
+      cost: 0.75,
+      tokens: 500,
+      maxCostUsd: 0.75,
+      maxTokens: 10_000,
+      exceeded: true,
+    });
+    // 190 tokens is under the 200-token member cap: the team cap does not
+    // flag individual members.
+    expect(
+      capped.members.find((m) => m.name === "worker")?.budgetExceeded,
+    ).toBeUndefined();
+
+    const memberTokenCap = projectTeamState(team, { maxMemberTokens: 190 });
+    expect(
+      memberTokenCap.members.find((m) => m.name === "worker")
+        ?.budgetExceeded,
+    ).toBe(true);
+  });
+
   test("capacity limit is optional and does not affect running count", () => {
     const team = makeTeam();
     team.members = [member("worker")];

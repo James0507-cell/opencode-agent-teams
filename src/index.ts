@@ -31,7 +31,7 @@ export default Plugin.define({
     );
     if (!config.enabled) return;
     console.warn(
-      `[agent-teams] effective config: maxMembers=${config.maxMembers} maxMemberCostUsd=${config.maxMemberCostUsd} wakeOnTaskReady=${config.wakeOnTaskReady} waitTimeoutMs=${config.waitTimeoutMs}; state and locks are single-process — do not run two servers against the same project`,
+      `[agent-teams] effective config: maxMembers=${config.maxMembers} maxMemberCostUsd=${config.maxMemberCostUsd} maxMemberTokens=${config.maxMemberTokens} maxTeamCostUsd=${config.maxTeamCostUsd} maxTeamTokens=${config.maxTeamTokens} wakeOnTaskReady=${config.wakeOnTaskReady} waitTimeoutMs=${config.waitTimeoutMs}; state and locks are single-process — do not run two servers against the same project`,
     );
 
     const store = new PluginStorageTeamStore(ctx.storage);
@@ -67,6 +67,9 @@ export default Plugin.define({
             maxMembers: config.maxMembers,
             permission: ctx.permission as unknown as PermissionLike,
             maxMemberCostUsd: config.maxMemberCostUsd,
+            maxMemberTokens: config.maxMemberTokens,
+            maxTeamCostUsd: config.maxTeamCostUsd,
+            maxTeamTokens: config.maxTeamTokens,
           }),
         );
         disposeRpc = () => registration.dispose();

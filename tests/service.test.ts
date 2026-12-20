@@ -2446,6 +2446,193 @@ describe("team service", () => {
     ).resolves.toMatchObject({ to: "reviewer" });
   });
 
+  test("a per-member token cap fails, interrupts, and refuses further work (cost-less provider)", async () => {
+    const { runtime, store, service } = setup(3, { maxMemberTokens: 1_000 });
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Review",
+    });
+
+    await service.handleEvent({
+      type: "session.usage.updated",
+      data: {
+        sessionID: reviewer.member.sessionID,
+        cost: 0,
+        tokens: {
+          input: 100,
+          output: 300,
+          reasoning: 100,
+          cacheRead: 400,
+          cacheWrite: 100,
+        },
+      },
+    });
+
+    const member = (await store.get("ses_lead"))?.members[0];
+    expect(member?.budgetExceeded).toBe(true);
+    expect(member?.status).toBe("failed");
+    expect(member?.lastError).toBe("Token cap exceeded: 1000 >= 1000 tokens.");
+    expect(runtime.interrupts).toContain(reviewer.member.sessionID);
+    await expect(
+      service.send("ses_lead", { to: "reviewer", message: "more work" }),
+    ).rejects.toMatchObject({ code: "MEMBER_BUDGET_EXCEEDED" });
+
+    const summary = await service.list("ses_lead");
+    expect(summary.budget).toEqual({
+      cost: 0,
+      tokens: 1000,
+      maxCostUsd: 0,
+      maxTokens: 0,
+      exceeded: false,
+    });
+    expect(summary.members[0]?.budgetExceeded).toBe(true);
+
+    // Raising the token cap clears the flag and cap error via the same
+    // reconciliation the cost cap uses.
+    const relaxed = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMemberTokens: 5_000 },
+      now: () => 200,
+    });
+    await relaxed.hydrate();
+    const after = await store.get("ses_lead");
+    expect(after?.members[0]?.budgetExceeded).toBeUndefined();
+    expect(after?.members[0]?.lastError).toBeUndefined();
+    expect(after?.members[0]?.status).toBe("inactive");
+    await expect(
+      relaxed.send("ses_lead", { to: "reviewer", message: "more work" }),
+    ).resolves.toMatchObject({ to: "reviewer" });
+  });
+
+  test("an exhausted team token budget refuses new teammate work and keeps lead coordination", async () => {
+    const { runtime, service } = setup(3, { maxTeamTokens: 1_000 });
+    const alpha = await service.spawn("ses_lead", { name: "alpha", task: "A" });
+    const beta = await service.spawn("ses_lead", { name: "beta", task: "B" });
+    const tokens = (input: number) => ({
+      input,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+
+    await service.handleEvent({
+      type: "session.usage.updated",
+      data: { sessionID: alpha.member.sessionID, cost: 0, tokens: tokens(600) },
+    });
+    let summary = await service.list("ses_lead");
+    expect(summary.budget).toEqual({
+      cost: 0,
+      tokens: 600,
+      maxCostUsd: 0,
+      maxTokens: 1_000,
+      exceeded: false,
+    });
+
+    await service.handleEvent({
+      type: "session.usage.updated",
+      data: { sessionID: beta.member.sessionID, cost: 0, tokens: tokens(500) },
+    });
+    summary = await service.list("ses_lead");
+    expect(summary.budget).toMatchObject({ tokens: 1_100, exceeded: true });
+
+    // Spawn, teammate-directed sends, teammate-owned task creation, claims
+    // and reassignment to teammates are refused.
+    await expect(
+      service.spawn("ses_lead", { name: "gamma", task: "C" }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+    await expect(
+      service.send("ses_lead", { to: "alpha", message: "more" }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+    await expect(
+      service.createTask("ses_lead", { subject: "more", owner: "alpha" }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+
+    // Lead coordination stays available: teammate → lead reports, lead-owned
+    // tasks, and lead claims.
+    const report = await service.send(alpha.member.sessionID, {
+      to: "lead",
+      message: "done",
+    });
+    expect(report.messageID).toBe("msg-1");
+    const leadOwned = await service.createTask("ses_lead", {
+      subject: "wrap up",
+      owner: "lead",
+    });
+    expect(leadOwned.task.owner?.name).toBe("lead");
+    const unowned = await service.createTask("ses_lead", {
+      subject: "claimable",
+    });
+    await expect(
+      service.updateTask(beta.member.sessionID, {
+        id: unowned.task.id,
+        generation: unowned.task.generation,
+        revision: unowned.task.revision,
+        action: "claim",
+      }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+    await expect(
+      service.updateTask("ses_lead", {
+        id: unowned.task.id,
+        generation: unowned.task.generation,
+        revision: unowned.task.revision,
+        action: "reassign",
+        owner: "beta",
+      }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+    const leadClaimed = await service.updateTask("ses_lead", {
+      id: unowned.task.id,
+      generation: unowned.task.generation,
+      revision: unowned.task.revision,
+      action: "claim",
+    });
+    expect(leadClaimed.task.status).toBe("in_progress");
+
+    // Removing a member does not reset team spend: the tombstone's usage
+    // still counts, so the cap stays exhausted (and sends to the removed
+    // member fail as MEMBER_NOT_FOUND before budget checks).
+    await service.removeMember("ses_lead", "alpha", { deleteSession: true });
+    summary = await service.list("ses_lead");
+    expect(summary.budget.tokens).toBe(1_100);
+    expect(summary.budget.exceeded).toBe(true);
+    await expect(
+      service.send("ses_lead", { to: "beta", message: "more" }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+  });
+
+  test("a team cost cap refuses new work once aggregate member cost reaches it", async () => {
+    const { service } = setup(3, { maxTeamCostUsd: 1.0 });
+    const alpha = await service.spawn("ses_lead", { name: "alpha", task: "A" });
+    await service.handleEvent({
+      type: "session.usage.updated",
+      data: {
+        sessionID: alpha.member.sessionID,
+        cost: 1.25,
+        tokens: {
+          input: 1,
+          output: 1,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+        },
+      },
+    });
+
+    const summary = await service.list("ses_lead");
+    expect(summary.budget).toMatchObject({
+      cost: 1.25,
+      maxCostUsd: 1,
+      exceeded: true,
+    });
+    // The team cap is admission control; the member is not failed by it.
+    expect(summary.members[0]?.budgetExceeded).toBeUndefined();
+    expect(summary.members[0]?.status).toBe("running");
+    await expect(
+      service.spawn("ses_lead", { name: "beta", task: "B" }),
+    ).rejects.toMatchObject({ code: "TEAM_BUDGET_EXCEEDED" });
+  });
+
   test("re-arms the budget flag from persisted cost when the cap is lowered", async () => {
     const { runtime, store } = setup();
     const first = new TeamService({

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import tui, {
+  budgetLabel,
   formatUpdatedTime,
   nextAnchoredSessionID,
   payloadKey,
@@ -39,6 +40,28 @@ describe("TUI part", () => {
     expect(looksUnavailable("status code 404")).toBe(true);
     expect(looksUnavailable("status code: 404")).toBe(true);
     expect(looksUnavailable("404 not found")).toBe(true);
+  });
+
+  test("formats the team budget label with caps and an exceeded marker", () => {
+    expect(budgetLabel(undefined)).toBeUndefined();
+    expect(
+      budgetLabel({
+        cost: 0,
+        tokens: 0,
+        maxCostUsd: null,
+        maxTokens: null,
+        exceeded: false,
+      }),
+    ).toBe("$0.0000 · 0 tokens");
+    expect(
+      budgetLabel({
+        cost: 0.5,
+        tokens: 1_200,
+        maxCostUsd: 1,
+        maxTokens: 1_000,
+        exceeded: true,
+      }),
+    ).toBe("$0.5000 / $1.00 · 1200 / 1000 tokens · EXCEEDED");
   });
 
   test("payloadKey identifies unchanged polls so the dialog does not repaint", () => {

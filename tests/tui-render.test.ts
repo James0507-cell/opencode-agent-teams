@@ -542,6 +542,32 @@ describe("TUI dialog interactions", () => {
     }
   });
 
+  test("renders the team budget line with an exceeded marker", async () => {
+    const harness = await makeHarness({
+      ...makeState([member("alice")]),
+      budget: {
+        cost: 0.25,
+        tokens: 1_500,
+        maxCostUsd: 1,
+        maxTokens: 1_000,
+        exceeded: true,
+      },
+    });
+    const rendered = await renderLatest(harness);
+    try {
+      await rendered.waitForFrame(
+        (text) =>
+          text.includes("BUDGET") &&
+          text.includes("$0.2500 / $1.00") &&
+          text.includes("1500 / 1000 tokens") &&
+          text.includes("EXCEEDED"),
+        { maxPasses: 200 },
+      );
+    } finally {
+      await rendered.dispose();
+    }
+  });
+
   test("x remove maps the cleanup choice to RPC options and reopens", async () => {
     const harness = await makeHarness(
       makeState([member("alice", "running", { worktree: "/wt/alice" })]),
