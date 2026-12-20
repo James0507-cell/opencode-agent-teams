@@ -3,6 +3,7 @@ import {
   createTask,
   dependenciesSatisfied,
   findTask,
+  pruneDeletedTasks,
   updateTask,
   visibleTasks,
   writeScopeWarnings,
@@ -511,5 +512,31 @@ describe("task board", () => {
     expect(visibleTasks(team)).toHaveLength(0);
     createTask(team, { subject: "C" }, 5, 1);
     expect(team.tasks).toHaveLength(2);
+  });
+
+  test("deleted-task eviction removes the oldest deletions by time, not creation order", () => {
+    const team = setup();
+    const first = createTask(team, { subject: "first" }, 10, 1_000);
+    for (let index = 0; index < 100; index += 1) {
+      const task = createTask(team, { subject: `older-${index}` }, 1_000 + index, 1_000);
+      updateTask(
+        team,
+        { id: task.id, revision: 1, action: "delete" },
+        lead,
+        2_000 + index,
+      );
+    }
+    // The first-created task is deleted last: its tombstone is the newest.
+    updateTask(team, { id: first.id, revision: 1, action: "delete" }, lead, 5_000);
+    expect(team.tasks.filter((task) => task.status === "deleted")).toHaveLength(
+      101,
+    );
+
+    expect(pruneDeletedTasks(team)).toBe(true);
+
+    const ids = team.tasks.map((task) => task.id);
+    expect(ids).toContain("task-1");
+    expect(ids).not.toContain("task-2");
+    expect(ids).toHaveLength(100);
   });
 });

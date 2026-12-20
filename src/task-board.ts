@@ -538,8 +538,15 @@ export function pruneDeletedTasks(
 ): boolean {
   const deleted = team.tasks.filter((task) => task.status === "deleted");
   if (deleted.length <= keep) return false;
+  // Evict the oldest deletions first (`updatedAt` is set when the task is
+  // deleted), matching removed-member eviction; array order is creation
+  // order, which would discard a freshly deleted old task before older
+  // tombstones. Array.prototype.sort is stable, so ties keep board order.
   const evict = new Set(
-    deleted.slice(0, deleted.length - keep).map((task) => task.id),
+    [...deleted]
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, deleted.length - keep)
+      .map((task) => task.id),
   );
   team.tasks = team.tasks.filter((task) => !evict.has(task.id));
   return true;

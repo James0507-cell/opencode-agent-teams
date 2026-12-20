@@ -71,6 +71,27 @@ class FailingPutStore extends MemoryTeamStore {
   }
 }
 
+class FailingGetAfterPutStore extends MemoryTeamStore {
+  failNextGetAfterPut = false;
+  private armed = false;
+
+  async put(team: Parameters<MemoryTeamStore["put"]>[0]) {
+    await super.put(team);
+    if (this.failNextGetAfterPut) {
+      this.failNextGetAfterPut = false;
+      this.armed = true;
+    }
+  }
+
+  async get(teamID: string) {
+    if (this.armed) {
+      this.armed = false;
+      throw new Error("transient get failure in notifyTaskOwners");
+    }
+    return super.get(teamID);
+  }
+}
+
 class FailingListRetainedStore extends MemoryTeamStore {
   failListRetainedArtifacts = false;
 
@@ -2546,6 +2567,69 @@ describe("team service", () => {
     const unparseable = await service.getResult("ses_lead", "reviewer");
     expect(unparseable.valid).toBe(false);
     expect(unparseable.errors?.[0]?.message).toContain("not valid JSON");
+  });
+
+  test("structured result parsing accepts a JSON fence after another code block", async () => {
+    const { runtime, service } = setup();
+    const reviewer = await service.spawn("ses_lead", {
+      name: "reviewer",
+      task: "Return a summary",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+        additionalProperties: false,
+      },
+    });
+    runtime.lastReplies.set(
+      reviewer.member.sessionID,
+      "```ts\nconst x = 1;\n```\nFinal result:\n```json\n{\"summary\":\"done\"}\n```",
+    );
+    const result = await service.getResult("ses_lead", "reviewer");
+    expect(result.valid).toBe(true);
+    expect(result.json).toEqual({ summary: "done" });
+    expect(result.source).toBe("last_reply");
+  });
+
+  test("a post-commit notification lookup failure does not fail the committed task mutation", async () => {
+    const store = new FailingGetAfterPutStore();
+    const runtime = new FakeRuntime();
+    const service = new TeamService({
+      store,
+      runtime,
+      config: { ...DEFAULT_CONFIG, maxMembers: 3, maxTasks: 10 },
+      now: () => 100,
+      newGeneration: () => "gen-1",
+    });
+    await service.spawn("ses_lead", { name: "reviewer", task: "Review" });
+    const created = await service.createTask("ses_lead", {
+      subject: "Task A",
+    });
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    let result: Awaited<ReturnType<TeamService["updateTask"]>>;
+    try {
+      store.failNextGetAfterPut = true;
+      result = await service.updateTask("ses_lead", {
+        id: created.task.id,
+        generation: created.task.generation,
+        revision: created.task.revision,
+        action: "reassign",
+        owner: "reviewer",
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+    // The committed mutation is returned as success with no notified owners.
+    expect(result.task.status).toBe("in_progress");
+    expect(result.task.owner?.name).toBe("reviewer");
+    expect(result.notified).toBeUndefined();
+    const stored = await store.get("ses_lead");
+    expect(stored?.tasks[0]?.status).toBe("in_progress");
+    expect(stored?.tasks[0]?.revision).toBe(2);
+    // No wake-up prompt was delivered because the lookup failed before send.
+    expect(
+      runtime.prompts.filter((prompt) => prompt.metadata?.teamMessageID),
+    ).toHaveLength(0);
   });
 
   test("schema member completion requires a valid result payload", async () => {
