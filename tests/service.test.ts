@@ -2591,6 +2591,44 @@ describe("team service", () => {
     expect(result.source).toBe("last_reply");
   });
 
+  test("structured result parsing accepts inline unlabeled JSON fences", async () => {
+    const { runtime, service } = setup();
+    const flagger = await service.spawn("ses_lead", {
+      name: "flagger",
+      task: "Return a boolean",
+      resultSchema: { type: "boolean" },
+    });
+    runtime.lastReplies.set(flagger.member.sessionID, "```true```");
+    const truthy = await service.getResult("ses_lead", "flagger");
+    expect(truthy.valid).toBe(true);
+    expect(truthy.json).toBe(true);
+
+    const counter = await service.spawn("ses_lead", {
+      name: "counter",
+      task: "Return a number",
+      resultSchema: { type: "number" },
+    });
+    runtime.lastReplies.set(counter.member.sessionID, "```42```");
+    expect((await service.getResult("ses_lead", "counter")).json).toBe(42);
+
+    const objector = await service.spawn("ses_lead", {
+      name: "objector",
+      task: "Return an object",
+      resultSchema: {
+        type: "object",
+        required: ["summary"],
+        properties: { summary: { type: "string" } },
+      },
+    });
+    runtime.lastReplies.set(
+      objector.member.sessionID,
+      "Result: ```{\"summary\":\"done\"}```",
+    );
+    const object = await service.getResult("ses_lead", "objector");
+    expect(object.valid).toBe(true);
+    expect(object.json).toEqual({ summary: "done" });
+  });
+
   test("a post-commit notification lookup failure does not fail the committed task mutation", async () => {
     const store = new FailingGetAfterPutStore();
     const runtime = new FakeRuntime();

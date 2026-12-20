@@ -4310,24 +4310,45 @@ function stableHash(value: string): string {
 }
 
 function parseJsonText(text: string): unknown | undefined {
-  const candidates: string[] = [text.trim()];
-  const fences: Array<{ language: string; body: string }> = [];
+  const fences: Array<{ language: string; body: string; raw: string }> = [];
   // Collect every fenced block (not just the first): a reply may include an
-  // illustrative code block before the actual ```json result.
-  const fencePattern = /```([a-zA-Z0-9_-]*)[ \t]*\r?\n?([\s\S]*?)```/g;
-  for (const match of text.matchAll(fencePattern)) {
-    fences.push({
-      language: (match[1] ?? "").toLowerCase(),
-      body: (match[2] ?? "").trim(),
-    });
+  // illustrative code block before the actual ```json result. A language tag
+  // is only recognized as a "json" prefix or a bare first line (e.g. "ts"),
+  // so an inline unlabeled value fence such as ```true``` or ```42``` stays
+  // a value candidate instead of being mistaken for a language tag.
+  for (const match of text.matchAll(/```([\s\S]*?)```/g)) {
+    const raw = (match[1] ?? "").trim();
+    if (!raw) continue;
+    const inlineJson = /^json\b\s*([\s\S]+)$/i.exec(raw);
+    if (inlineJson) {
+      fences.push({
+        language: "json",
+        body: inlineJson[1]!.trim(),
+        raw,
+      });
+      continue;
+    }
+    const newline = raw.indexOf("\n");
+    if (newline >= 0) {
+      const firstLine = raw.slice(0, newline).trim();
+      const rest = raw.slice(newline + 1).trim();
+      if (rest && /^[A-Za-z][A-Za-z0-9_+.-]*$/.test(firstLine)) {
+        fences.push({ language: firstLine.toLowerCase(), body: rest, raw });
+        continue;
+      }
+    }
+    fences.push({ language: "", body: raw, raw });
   }
-  // JSON-labelled blocks first, then unlabelled/other fences in order.
+  // Candidate order: JSON-labelled blocks first, then the raw and stripped
+  // bodies of the other fences, then the whole reply text.
+  const candidates: string[] = [];
   for (const fence of fences) {
-    if (fence.language === "json" && fence.body) candidates.push(fence.body);
+    if (fence.language === "json") candidates.push(fence.body);
   }
   for (const fence of fences) {
-    if (fence.language !== "json" && fence.body) candidates.push(fence.body);
+    if (fence.language !== "json") candidates.push(fence.raw, fence.body);
   }
+  candidates.push(text.trim());
   for (const candidate of candidates) {
     if (!candidate) continue;
     try {
