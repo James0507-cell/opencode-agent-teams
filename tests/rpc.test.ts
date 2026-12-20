@@ -393,6 +393,31 @@ describe("team control RPC handlers", () => {
     expect(team?.messages).toEqual([]);
   });
 
+  test("remove reports the removed worktree path on success", async () => {
+    const { service, handlers } = setup();
+    const worker = await service.spawn("ses_lead", {
+      name: "worker",
+      task: "Work",
+      worktree: true,
+    });
+    const worktree = worker.member.worktree!;
+
+    const result = await handlers.remove({
+      teamID: "ses_lead",
+      name: "worker",
+      generation: "gen-1",
+      deleteSession: true,
+      removeWorktree: true,
+    });
+
+    expect(result.found).toBe(true);
+    expect(result.worktreeRemoved).toBe(worktree);
+    expect(result.errors).toBeUndefined();
+    const validation =
+      await TeamActionOutputStandard["~standard"].validate(result);
+    if (validation.issues) throw new Error(JSON.stringify(validation.issues));
+  });
+
   test("remove surfaces session and worktree cleanup errors", async () => {
     const { runtime, service, handlers } = setup();
     await service.spawn("ses_lead", {

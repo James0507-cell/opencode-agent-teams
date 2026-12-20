@@ -34,7 +34,10 @@ describe("TUI part", () => {
     expect(looksUnavailable("task-404 is not ready")).toBe(false);
     // Explicit transport 404 wording still counts.
     expect(looksUnavailable("HTTP 404")).toBe(true);
+    expect(looksUnavailable("HTTP/1.1 404")).toBe(true);
     expect(looksUnavailable("status: 404")).toBe(true);
+    expect(looksUnavailable("status code 404")).toBe(true);
+    expect(looksUnavailable("status code: 404")).toBe(true);
     expect(looksUnavailable("404 not found")).toBe(true);
   });
 

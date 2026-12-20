@@ -145,6 +145,7 @@ const TeamActionOutputSchema = Schema.Struct({
   messageID: Schema.optionalKey(Schema.String),
   deletedSessions: Schema.optionalKey(Schema.Array(Schema.String)),
   errors: Schema.optionalKey(Schema.Array(Schema.String)),
+  worktreeRemoved: Schema.optionalKey(Schema.String),
 });
 
 export type TeamMemberActionInput = typeof TeamMemberActionInputSchema.Type;
@@ -361,6 +362,9 @@ export function createTeamRpcHandlers(
       return {
         ...(await current(input.teamID)),
         ...(errors.length > 0 ? { errors } : {}),
+        ...(result.worktreeRemoved
+          ? { worktreeRemoved: result.worktreeRemoved }
+          : {}),
       };
     },
     async disband(input, context) {

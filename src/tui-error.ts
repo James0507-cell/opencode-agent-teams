@@ -24,10 +24,10 @@ export function errorText(error: unknown): string {
 }
 
 export function looksUnavailable(message: string): boolean {
-  // The plain "404" alternative must not match digits inside identifiers
-  // (e.g. a session ID such as "ses_404abc"): only explicit HTTP/status
-  // 404 wording counts as transport unavailability.
-  return /rpc\.(method_not_found|unavailable)|method[_ ]not[_ ]found|not available|unknown rpc|\b(?:http|status)\s*[:=]?\s*404\b|\b404\s+not\s+found\b/i.test(
+  // A bare "404" must not match digits inside identifiers (e.g. a session
+  // ID such as "ses_404abc"): only explicit transport wording (HTTP,
+  // HTTP/1.1, status, status code) or "404 not found" counts.
+  return /rpc\.(method_not_found|unavailable)|method[_ ]not[_ ]found|not available|unknown rpc|\b(?:http(?:\/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*404\b|\b404\s+not\s+found\b/i.test(
     message,
   );
 }
