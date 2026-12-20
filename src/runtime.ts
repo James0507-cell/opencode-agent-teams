@@ -253,13 +253,25 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
         (createdDirectory === undefined ||
           !samePath(createdDirectory, input.location.directory))
       ) {
-        await ctx.session.move(
-          {
-            sessionID: session.id as Session.ID,
-            directory: input.location.directory,
-          },
-          input.signal ? { signal: input.signal } : undefined,
-        );
+        try {
+          await ctx.session.move(
+            {
+              sessionID: session.id as Session.ID,
+              directory: input.location.directory,
+            },
+            input.signal ? { signal: input.signal } : undefined,
+          );
+        } catch (error) {
+          // The child already exists at the parent's location: remove it
+          // best-effort before rethrowing so a failed worktree spawn never
+          // leaves an orphaned child session behind. The move failure wins.
+          try {
+            await ctx.session.remove({ sessionID: session.id as Session.ID });
+          } catch {
+            // Cleanup is best-effort; the move failure is reported.
+          }
+          throw error;
+        }
       }
       return { sessionID: session.id };
     },

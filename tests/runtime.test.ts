@@ -323,8 +323,8 @@ describe("OpenCode runtime adapter", () => {
     expect(calls.sessionMove).toEqual([]);
   });
 
-  test("propagates a failed move so a worktree spawn is not reported as isolated", async () => {
-    const { ctx } = makeContext();
+  test("propagates a failed move, removes the created child, and does not report isolation", async () => {
+    const { ctx, calls } = makeContext();
     const runtime = createOpenCodeRuntime(ctx as any);
 
     await expect(
@@ -335,6 +335,46 @@ describe("OpenCode runtime adapter", () => {
         location: { directory: "/worktrees/unmovable" },
       }),
     ).rejects.toThrow("move failed");
+    expect(calls.sessionMove).toEqual([
+      { sessionID: "ses_child", directory: "/worktrees/unmovable" },
+    ]);
+    // The child was created before the move failed: it must be removed
+    // best-effort so a failed worktree spawn leaves no orphaned session.
+    expect(calls.remove).toEqual([{ sessionID: "ses_child" }]);
+  });
+
+  test("moves a child whose created location differs from the requested one, but not for equivalent paths", async () => {
+    const { ctx, calls } = makeContext();
+    let returned = "/project";
+    (ctx.session as { create: unknown }).create = async (
+      input: unknown,
+      options: unknown,
+    ) => {
+      calls.create.push(input);
+      calls.createOptions.push(options);
+      return { id: "ses_child", location: { directory: returned } };
+    };
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    await runtime.createChild({
+      parentID: "ses_parent",
+      agent: "general",
+      title: "Child title",
+      location: { directory: "/worktrees/reviewer" },
+    });
+    expect(calls.sessionMove).toEqual([
+      { sessionID: "ses_child", directory: "/worktrees/reviewer" },
+    ]);
+
+    calls.sessionMove.length = 0;
+    returned = "/worktrees/reviewer";
+    await runtime.createChild({
+      parentID: "ses_parent",
+      agent: "general",
+      title: "Child title",
+      location: { directory: "/worktrees/reviewer/" },
+    });
+    expect(calls.sessionMove).toEqual([]);
   });
 
   test("creates and removes worktrees through the project worktree API", async () => {
