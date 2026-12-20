@@ -1208,14 +1208,22 @@ export default Plugin.define({
 
     const subscribe = (handler: () => void) =>
       context.data.listen((event) => {
-        // OpenCode 2.4.5 emits session.status/session.idle. Tolerate a
-        // session.updated alias for hosts that add it without changing
-        // this plugin.
+        // OpenCode 2.4.5 emits session.status/session.idle; 2.6.4 emits the
+        // execution lifecycle events (started/succeeded/failed/interrupted)
+        // plus session.deleted and session.usage.updated. Tolerate both sets
+        // and keep polling as the fallback; handler refreshes are debounced
+        // and unchanged payloads are deduped.
         const type = event.details.type as string;
         if (
           type === "session.status" ||
           type === "session.idle" ||
-          type === "session.updated"
+          type === "session.updated" ||
+          type === "session.execution.started" ||
+          type === "session.execution.succeeded" ||
+          type === "session.execution.failed" ||
+          type === "session.execution.interrupted" ||
+          type === "session.deleted" ||
+          type === "session.usage.updated"
         ) {
           handler();
         }

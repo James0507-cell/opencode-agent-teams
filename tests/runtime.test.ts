@@ -32,7 +32,12 @@ function makeContext(conversation?: FakeContextMessage[]) {
     vcsGetOptions: [] as unknown[],
     sessionList: [] as unknown[],
     worktreeList: [] as unknown[],
+    sessionMove: [] as unknown[],
+    sessionMoveOptions: [] as unknown[],
   };
+  // Simulates hosts that honor `location` at session.create time (2.4.5)
+  // versus hosts that ignore it when parentID is set (2.6.4).
+  const behavior = { honorLocation: false };
 
   const ctx = {
     location: { directory: "/project", project: { id: "prj_1" } },
@@ -77,6 +82,13 @@ function makeContext(conversation?: FakeContextMessage[]) {
         if ((input as { directory: string }).directory === "/missing") {
           throw { _tag: "WorktreeNotFoundError" };
         }
+        if ((input as { directory: string }).directory === "/gone") {
+          throw {
+            _tag: "Worktree.DirectoryUnavailableError",
+            name: "Worktree.DirectoryUnavailableError",
+            message: "",
+          };
+        }
       },
     },
     agent: {
@@ -85,6 +97,10 @@ function makeContext(conversation?: FakeContextMessage[]) {
         const agentID = (input as { agentID: string }).agentID;
         if (agentID === "missing") {
           throw { _tag: "AgentNotFoundError" };
+        }
+        if (agentID === "missing-plain") {
+          // OpenCode 2.6.4 shape: plain Error, no tag, no status.
+          throw new Error("Agent not found: missing-plain");
         }
         if (agentID === "broken") {
           throw new Error("network unavailable");
@@ -128,7 +144,17 @@ function makeContext(conversation?: FakeContextMessage[]) {
       create: async (input: unknown, options: unknown) => {
         calls.create.push(input);
         calls.createOptions.push(options);
-        return { id: "ses_child" };
+        const location = (input as { location?: unknown }).location;
+        return behavior.honorLocation && location
+          ? { id: "ses_child", location }
+          : { id: "ses_child" };
+      },
+      move: async (input: unknown, options: unknown) => {
+        calls.sessionMove.push(input);
+        calls.sessionMoveOptions.push(options);
+        if ((input as { directory?: string }).directory === "/worktrees/unmovable") {
+          throw new Error("move failed");
+        }
       },
       prompt: async (input: unknown, options: unknown) => {
         calls.prompt.push(input);
@@ -166,7 +192,7 @@ function makeContext(conversation?: FakeContextMessage[]) {
     },
   };
 
-  return { ctx, calls };
+  return { ctx, calls, behavior };
 }
 
 describe("OpenCode runtime adapter", () => {
@@ -179,6 +205,8 @@ describe("OpenCode runtime adapter", () => {
       mode: "subagent",
     });
     expect(await runtime.getAgent("missing")).toBeUndefined();
+    // OpenCode 2.6.4 rejects an unknown agent with a plain Error.
+    expect(await runtime.getAgent("missing-plain")).toBeUndefined();
     await expect(runtime.getAgent("broken")).rejects.toThrow("network unavailable");
   });
 
@@ -271,6 +299,82 @@ describe("OpenCode runtime adapter", () => {
       location: { directory: "/worktrees/reviewer" },
     });
     expect(calls.createOptions[0]).toMatchObject({ signal: controller.signal });
+    // The fake create ignored location (2.6.4 behavior), so the child is moved.
+    expect(calls.sessionMove).toEqual([
+      { sessionID: "ses_child", directory: "/worktrees/reviewer" },
+    ]);
+    expect(calls.sessionMoveOptions[0]).toMatchObject({
+      signal: controller.signal,
+    });
+  });
+
+  test("does not move a child when create already honored the requested location", async () => {
+    const { ctx, calls, behavior } = makeContext();
+    behavior.honorLocation = true;
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    await runtime.createChild({
+      parentID: "ses_parent",
+      agent: "general",
+      title: "Child title",
+      location: { directory: "/worktrees/reviewer" },
+    });
+
+    expect(calls.sessionMove).toEqual([]);
+  });
+
+  test("propagates a failed move, removes the created child, and does not report isolation", async () => {
+    const { ctx, calls } = makeContext();
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    await expect(
+      runtime.createChild({
+        parentID: "ses_parent",
+        agent: "general",
+        title: "Child title",
+        location: { directory: "/worktrees/unmovable" },
+      }),
+    ).rejects.toThrow("move failed");
+    expect(calls.sessionMove).toEqual([
+      { sessionID: "ses_child", directory: "/worktrees/unmovable" },
+    ]);
+    // The child was created before the move failed: it must be removed
+    // best-effort so a failed worktree spawn leaves no orphaned session.
+    expect(calls.remove).toEqual([{ sessionID: "ses_child" }]);
+  });
+
+  test("moves a child whose created location differs from the requested one, but not for equivalent paths", async () => {
+    const { ctx, calls } = makeContext();
+    let returned = "/project";
+    (ctx.session as { create: unknown }).create = async (
+      input: unknown,
+      options: unknown,
+    ) => {
+      calls.create.push(input);
+      calls.createOptions.push(options);
+      return { id: "ses_child", location: { directory: returned } };
+    };
+    const runtime = createOpenCodeRuntime(ctx as any);
+
+    await runtime.createChild({
+      parentID: "ses_parent",
+      agent: "general",
+      title: "Child title",
+      location: { directory: "/worktrees/reviewer" },
+    });
+    expect(calls.sessionMove).toEqual([
+      { sessionID: "ses_child", directory: "/worktrees/reviewer" },
+    ]);
+
+    calls.sessionMove.length = 0;
+    returned = "/worktrees/reviewer";
+    await runtime.createChild({
+      parentID: "ses_parent",
+      agent: "general",
+      title: "Child title",
+      location: { directory: "/worktrees/reviewer/" },
+    });
+    expect(calls.sessionMove).toEqual([]);
   });
 
   test("creates and removes worktrees through the project worktree API", async () => {
@@ -318,6 +422,9 @@ describe("OpenCode runtime adapter", () => {
     // Already-removed is success (#37): cleanup retries must be idempotent,
     // mirroring session removal.
     await runtime.removeWorktree("/missing");
+    // OpenCode 2.6.4 reports an already-gone directory as
+    // Worktree.DirectoryUnavailableError, which must also count as success.
+    await runtime.removeWorktree("/gone");
 
     const controller = new AbortController();
     controller.abort();
