@@ -191,6 +191,35 @@ describe("team store", () => {
     expect(loaded?.tasks[0]?.claimedAt).toBe(20);
   });
 
+  test("preserves retiredUsage through normalizeTeam and PluginStorageTeamStore reads", async () => {
+    const team = createTeamRecord("ses_lead", "My team", 10);
+    team.retiredUsage = { cost: 0.5, tokens: 200 };
+
+    const normalized = normalizeTeam(JSON.parse(JSON.stringify(team)));
+    expect(normalized?.retiredUsage).toEqual({ cost: 0.5, tokens: 200 });
+
+    const storage = new FakeStorage();
+    const store = new PluginStorageTeamStore(storage);
+    await store.put(team);
+    expect((await store.get("ses_lead"))?.retiredUsage).toEqual({
+      cost: 0.5,
+      tokens: 200,
+    });
+
+    const base = JSON.parse(JSON.stringify(team));
+    for (const bad of [
+      { cost: -1, tokens: 5 },
+      { cost: 0.5, tokens: -1 },
+      { cost: 0.5 },
+      "nope",
+      { cost: 0, tokens: 0 },
+    ]) {
+      expect(
+        normalizeTeam({ ...base, retiredUsage: bad })?.retiredUsage,
+      ).toBeUndefined();
+    }
+  });
+
   test("normalizes nested records, drops invalid entries, and recovers counters", () => {
     const normalized = normalizeTeam({
       id: "ses_lead",

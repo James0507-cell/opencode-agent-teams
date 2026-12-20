@@ -1376,10 +1376,12 @@ export class TeamService {
     if (initialTarget.sessionID === initialActor.sessionID) {
       throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
     }
-    this.assertTargetBudget(team, initialTarget.name);
+    // Team-budget admission is checked before the per-member cap so the
+    // reported code is consistent across every new-work path (#73).
     if (initialTarget.name !== "lead") {
       this.assertTeamAdmission(team, "sending work to a teammate");
     }
+    this.assertTargetBudget(team, initialTarget.name);
 
     const stored = await this.locks.run(team.id, async () => {
       const current = await this.reload(team.id);
@@ -1389,10 +1391,10 @@ export class TeamService {
       if (currentTarget.sessionID === actor.sessionID) {
         throw new TeamError("MESSAGE_TO_SELF", "Cannot send a message to yourself.");
       }
-      this.assertTargetBudget(current, currentTarget.name);
       if (currentTarget.name !== "lead") {
         this.assertTeamAdmission(current, "sending work to a teammate");
       }
+      this.assertTargetBudget(current, currentTarget.name);
       this.assertTargetQueueSpace(current, currentTarget);
       const id = `msg-${current.nextMessageNumber}`;
       current.nextMessageNumber += 1;
@@ -1655,10 +1657,10 @@ export class TeamService {
               { messageID, target: message.to.name },
             );
           }
-          this.assertTargetBudget(current, message.to.name);
           if (message.to.name !== "lead") {
             this.assertTeamAdmission(current, "resending work to a teammate");
           }
+          this.assertTargetBudget(current, message.to.name);
           if (message.status === "failed") {
             this.assertTargetQueueSpace(current, message.to);
             message.status = "queued";
@@ -3741,8 +3743,10 @@ export class TeamService {
    * the team total would make the cap trivially evadable.
    */
   private teamBudgetSummary(team: TeamRecord): TeamBudgetSummary {
-    let cost = 0;
-    let tokens = 0;
+    // Retired usage (evicted tombstones, #73) plus every surviving member
+    // record: totals never drop when tombstones are pruned.
+    let cost = team.retiredUsage?.cost ?? 0;
+    let tokens = team.retiredUsage?.tokens ?? 0;
     for (const member of team.members) {
       cost += member.cost ?? 0;
       tokens += totalTokens(member.tokens);
@@ -4113,6 +4117,24 @@ export class TeamService {
     );
     if (evictedArtifacts.length > 0) {
       await this.store.putRetainedArtifacts(evictedArtifacts);
+    }
+    // Team budget accounting must not depend on tombstone retention (#73):
+    // move the evicted rows' cached usage into the team's cumulative retired
+    // total before the rows disappear.
+    const evictedCost = evictedMembers.reduce(
+      (sum, member) => sum + (member.cost ?? 0),
+      0,
+    );
+    const evictedTokens = evictedMembers.reduce(
+      (sum, member) => sum + totalTokens(member.tokens),
+      0,
+    );
+    if (evictedCost > 0 || evictedTokens > 0) {
+      const retired = team.retiredUsage ?? { cost: 0, tokens: 0 };
+      team.retiredUsage = {
+        cost: retired.cost + evictedCost,
+        tokens: retired.tokens + evictedTokens,
+      };
     }
     const names = new Set(team.reservedNames ?? []);
     for (const member of evictedMembers) {
