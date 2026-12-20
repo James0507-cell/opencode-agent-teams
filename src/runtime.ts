@@ -420,11 +420,33 @@ export function createOpenCodeRuntime(ctx: Plugin.Context): TeamRuntime {
     },
 
     async listSessions(signal) {
-      const output = (await ctx.session.list(
-        { directory: ctx.location.directory as never },
-        signal ? { signal } : undefined,
-      )) as unknown;
-      const rows = sessionListRows(output);
+      // OpenCode 2.6.4 pages session.list (default: newest 50) and returns
+      // cursor.next on non-final pages. Follow it so the orphan sweep,
+      // verified-missing checks, and retained-artifact GC see every session
+      // instead of just the newest page. Hosts that return everything in one
+      // response (no cursor.next) keep the single-page behavior.
+      const rows: ReturnType<typeof sessionListRows> = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_SESSION_LIST_PAGES; page += 1) {
+        const output = (await ctx.session.list(
+          {
+            directory: ctx.location.directory,
+            ...(cursor ? { cursor } : {}),
+          } as never,
+          signal ? { signal } : undefined,
+        )) as unknown;
+        rows.push(...sessionListRows(output));
+        const next = sessionListCursor(output);
+        if (!next || seenCursors.has(next)) break;
+        seenCursors.add(next);
+        cursor = next;
+        if (page === MAX_SESSION_LIST_PAGES - 1) {
+          console.error(
+            `[agent-teams] session listing stopped after ${MAX_SESSION_LIST_PAGES} pages; inventory may be incomplete`,
+          );
+        }
+      }
       return rows.map((row) => ({
         id: row.id,
         ...(row.parentID ? { parentID: row.parentID } : {}),
@@ -500,6 +522,23 @@ function sessionListRows(
     });
   }
   return rows;
+}
+
+/** Defensive bound on followed session.list pages (50/page by default). */
+const MAX_SESSION_LIST_PAGES = 200;
+
+/**
+ * Next-page cursor from a session.list response, when the host paginates.
+ * 2.6.4 returns `cursor: { previous, next }`; a plain string cursor is also
+ * accepted as next for hosts that use that shape. Absent/null → no more pages.
+ */
+function sessionListCursor(output: unknown): string | undefined {
+  if (typeof output !== "object" || output === null) return undefined;
+  const cursor = (output as { cursor?: unknown }).cursor;
+  if (typeof cursor === "string") return cursor.length > 0 ? cursor : undefined;
+  if (typeof cursor !== "object" || cursor === null) return undefined;
+  const next = (cursor as { next?: unknown }).next;
+  return typeof next === "string" && next.length > 0 ? next : undefined;
 }
 
 function worktreeListRows(output: unknown): Array<{ directory: string }> {
